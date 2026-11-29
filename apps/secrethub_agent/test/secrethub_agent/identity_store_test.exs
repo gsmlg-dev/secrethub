@@ -49,6 +49,14 @@ defmodule SecretHub.Agent.IdentityStoreTest do
     assert {:error, :missing_trusted_material} = IdentityStore.load(tmp_dir)
   end
 
+  test "load rejects a non-object connect-info file", %{tmp_dir: tmp_dir} do
+    state_dir = Path.join(tmp_dir, "agent-state")
+    assert :ok = IdentityStore.write(state_dir, valid_material())
+    assert :ok = File.write(Path.join(state_dir, "connect-info.json"), "[]")
+
+    assert {:error, :invalid_trusted_material} = IdentityStore.load(state_dir)
+  end
+
   test "load rejects broad private-key permissions", %{tmp_dir: tmp_dir} do
     state_dir = Path.join(tmp_dir, "agent-state")
     assert :ok = IdentityStore.write(state_dir, valid_material())

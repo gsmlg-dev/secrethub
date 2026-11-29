@@ -498,26 +498,12 @@ defmodule SecretHub.Agent.EndpointManager do
   end
 
   defp persisted_tls_for_material(%URI{} = uri, %IdentityStore{} = material) do
-    trusted_endpoint =
-      connect_info_value(
-        material.connect_info,
-        "trusted_websocket_endpoint",
-        :trusted_websocket_endpoint
-      )
+    trusted_endpoint = material.connect_info["trusted_websocket_endpoint"]
 
     if matching_tls_origin?(uri, trusted_endpoint) do
-      ca_pem =
-        material.ca_chain_pem ||
-          connect_info_value(material.connect_info, "core_ca_cert_pem", :core_ca_cert_pem)
-
-      case pem_certificates_der(ca_pem) do
+      case pem_certificates_der(material.ca_chain_pem) do
         [_ | _] = cacerts ->
-          expected_server_name =
-            connect_info_value(
-              material.connect_info,
-              "expected_core_server_name",
-              :expected_core_server_name
-            )
+          expected_server_name = material.connect_info["expected_core_server_name"]
 
           {:ok, maybe_put_sni([cacerts: cacerts], expected_server_name)}
 
@@ -589,7 +575,7 @@ defmodule SecretHub.Agent.EndpointManager do
 
   defp maybe_put_sni(ssl_opts, _server_name), do: ssl_opts
 
-  defp pem_certificates_der(pem) when is_binary(pem) do
+  defp pem_certificates_der(pem) do
     pem
     |> :public_key.pem_decode()
     |> Enum.flat_map(fn
@@ -599,14 +585,6 @@ defmodule SecretHub.Agent.EndpointManager do
   rescue
     _ -> []
   end
-
-  defp pem_certificates_der(_pem), do: []
-
-  defp connect_info_value(connect_info, string_key, atom_key) when is_map(connect_info) do
-    Map.get(connect_info, string_key) || Map.get(connect_info, atom_key)
-  end
-
-  defp connect_info_value(_connect_info, _string_key, _atom_key), do: nil
 
   defp schedule_health_check(interval) do
     Process.send_after(self(), :health_check, interval)

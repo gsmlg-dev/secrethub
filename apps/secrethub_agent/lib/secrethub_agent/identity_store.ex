@@ -63,7 +63,7 @@ defmodule SecretHub.Agent.IdentityStore do
          {:ok, certificate_pem} <- read_text(state_dir, :certificate_pem),
          {:ok, private_key_pem} <- read_text(state_dir, :private_key_pem),
          {:ok, ca_chain_pem} <- read_text(state_dir, :ca_chain_pem),
-         {:ok, connect_info} <- read_json(state_dir, :connect_info),
+         {:ok, connect_info} when is_map(connect_info) <- read_json(state_dir, :connect_info),
          {:ok, identity} <- read_json(state_dir, :identity),
          {:ok, agent_id} <- fetch_agent_id(identity),
          :ok <- validate_auth_floor(identity) do
@@ -76,6 +76,9 @@ defmodule SecretHub.Agent.IdentityStore do
          connect_info: connect_info,
          identity: identity
        }}
+    else
+      {:ok, _invalid_connect_info} -> {:error, :invalid_trusted_material}
+      {:error, _} = error -> error
     end
   end
 
