@@ -4,7 +4,7 @@ defmodule SecretHub.Agent.MixProject do
   def project do
     [
       app: :secrethub_agent,
-      version: "1.0.0-rc.34",
+      version: "1.0.0-rc.35",
       build_path: "../../_build",
       config_path: "../../config/config.exs",
       deps_path: "../../deps",
