@@ -9,9 +9,12 @@ defmodule SecretHub.Web.AgentRuntimeChannel do
 
   alias SecretHub.Core.AccessAudit
   alias SecretHub.Core.Agents
+  alias SecretHub.Core.Agents.CertificateRenewal
   alias SecretHub.Core.Agents.ConnectionManager
   alias SecretHub.Core.AgentSecretWrites
+  alias SecretHub.Core.AuthorizationVersions
   alias SecretHub.Core.HostCredentials
+  alias SecretHub.Core.PKI.ClientAuth.Notifier
   alias SecretHub.Core.Repo
   alias SecretHub.Core.RuntimeAuthorization
   alias SecretHub.Core.RuntimePrincipal
@@ -26,8 +29,7 @@ defmodule SecretHub.Web.AgentRuntimeChannel do
     with {:ok, agent_id} <- fetch_assign(socket, :agent_id),
          {:ok, cert_serial} <- fetch_assign(socket, :certificate_serial),
          {:ok, cert_fingerprint} <- fetch_assign(socket, :certificate_fingerprint),
-         {:ok, cert_id} <- fetch_assign(socket, :certificate_id),
-         :ok <- authorize_join(agent_id, cert_id, Map.get(payload, "runtime_capabilities", [])) do
+         {:ok, cert_id} <- fetch_assign(socket, :certificate_id) do
       metadata = %{
         certificate_id: cert_id,
         certificate_fingerprint: cert_fingerprint,
@@ -35,51 +37,66 @@ defmodule SecretHub.Web.AgentRuntimeChannel do
         peer: socket.assigns[:peer]
       }
 
-      :ok = ConnectionManager.register_connection(agent_id, cert_serial, self(), metadata)
-      :ok = SecretHub.Core.PKI.ClientAuth.Notifier.subscribe()
-      :ok = Phoenix.PubSub.subscribe(SecretHub.Web.PubSub, "authorization:uds_auth_floor")
-      :ok = Phoenix.PubSub.subscribe(SecretHub.Web.PubSub, "ssh:policy")
+      capabilities = Map.get(payload, "runtime_capabilities", [])
 
-      capabilities =
-        payload
-        |> Map.get("runtime_capabilities", [])
-        |> Enum.filter(
-          &(&1 in [
-              "uds_auth_v2",
-              "ssh_lookup_v1",
-              "ssh_signing_v1",
-              "access_audit_v1",
-              "local_socket_read_v1",
-              "host_credentials_v1",
-              "secret_write_v1"
-            ])
-        )
-        |> Enum.uniq()
-        |> Enum.sort()
-
-      socket = assign(socket, :runtime_capabilities, capabilities)
-
-      {:ok,
-       %{
-         status: "accepted",
-         minimum_uds_auth_version: UpgradeGates.minimum_uds_auth_version(),
-         runtime_capabilities: capabilities,
-         agent_id: agent_id,
-         certificate_serial: cert_serial,
-         certificate_fingerprint: cert_fingerprint,
-         certificate_id: cert_id
-       }, socket}
+      with :ok <- subscribe_runtime_topics(),
+           {:ok, minimum_uds_auth_version} <-
+             admit_connection(agent_id, metadata, capabilities) do
+        finish_join(socket, metadata, agent_id, capabilities, minimum_uds_auth_version)
+      else
+        {:error, reason} -> {:error, join_error(reason)}
+      end
     else
       {:error, :missing_assign} -> {:error, %{reason: "mtls_required"}}
-      {:error, :incompatible_version} -> {:error, %{reason: "INCOMPATIBLE_VERSION"}}
-      {:error, :invalid_capabilities} -> {:error, %{reason: "INCOMPATIBLE_VERSION"}}
-      {:error, reason} -> {:error, runtime_unauthorized_payload(reason)}
     end
   rescue
     _ -> {:error, %{reason: "UNAVAILABLE"}}
   end
 
   def join(_topic, _payload, _socket), do: {:error, %{reason: "unknown_topic"}}
+
+  defp subscribe_runtime_topics do
+    :ok = Notifier.subscribe()
+    :ok = Phoenix.PubSub.subscribe(SecretHub.Web.PubSub, "authorization:uds_auth_floor")
+    Phoenix.PubSub.subscribe(SecretHub.Web.PubSub, "ssh:policy")
+  end
+
+  defp finish_join(socket, metadata, agent_id, capabilities, minimum_uds_auth_version) do
+    capabilities =
+      capabilities
+      |> Enum.filter(
+        &(&1 in [
+            "uds_auth_v2",
+            "ssh_lookup_v1",
+            "ssh_signing_v1",
+            "access_audit_v1",
+            "local_socket_read_v1",
+            "host_credentials_v1",
+            "secret_write_v1",
+            "agent_certificate_renewal_v1"
+          ])
+      )
+      |> Enum.uniq()
+      |> Enum.sort()
+
+    socket = assign(socket, :runtime_capabilities, capabilities)
+
+    {:ok,
+     %{
+       status: "accepted",
+       minimum_uds_auth_version: minimum_uds_auth_version,
+       runtime_capabilities: capabilities,
+       agent_id: agent_id,
+       certificate_serial: metadata.certificate_serial,
+       certificate_fingerprint: metadata.certificate_fingerprint,
+       certificate_id: metadata.certificate_id
+     }, socket}
+  end
+
+  defp join_error(reason) when reason in [:incompatible_version, :invalid_capabilities],
+    do: %{reason: "INCOMPATIBLE_VERSION"}
+
+  defp join_error(reason), do: runtime_unauthorized_payload(reason)
 
   @impl true
   def handle_in("agent:hello", payload, socket) do
@@ -100,6 +117,37 @@ defmodule SecretHub.Web.AgentRuntimeChannel do
        {:ok, %{status: "alive", timestamp: DateTime.utc_now() |> DateTime.truncate(:second)}},
        socket}
     end)
+  end
+
+  def handle_in("agent:certificate:renew", payload, socket) do
+    with_runtime_authorized(socket, fn ->
+      with true <- "agent_certificate_renewal_v1" in socket.assigns.runtime_capabilities,
+           %{"csr_pem" => csr_pem} when map_size(payload) == 1 <- payload,
+           {:ok, certificate} <-
+             CertificateRenewal.issue(
+               socket.assigns.agent_id,
+               socket.assigns.certificate_id,
+               csr_pem
+             ) do
+        {:reply,
+         {:ok,
+          %{
+            certificate_pem: certificate.certificate_pem,
+            certificate_id: certificate.id,
+            certificate_fingerprint: certificate.fingerprint,
+            certificate_serial: certificate.serial_number,
+            valid_until: certificate.valid_until
+          }}, socket}
+      else
+        false -> {:reply, {:error, %{reason: "renewal_unavailable"}}, socket}
+        {:error, reason} -> {:reply, {:error, %{reason: renewal_error(reason)}}, socket}
+        _ -> {:reply, {:error, %{reason: "invalid_request"}}, socket}
+      end
+    end)
+  rescue
+    exception ->
+      Logger.warning("Agent certificate renewal failed", reason: exception.__struct__)
+      {:reply, {:error, %{reason: "renewal_unavailable"}}, socket}
   end
 
   def handle_in("audit:batch", payload, socket) do
@@ -357,17 +405,19 @@ defmodule SecretHub.Web.AgentRuntimeChannel do
   end
 
   @impl true
-  def terminate(reason, socket) do
-    if agent_id = socket.assigns[:agent_id] do
+  def terminate(reason, %{assigns: %{agent_id: agent_id, certificate_id: cert_id}})
+      when is_binary(agent_id) and is_binary(cert_id) do
+    connection_lock(agent_id, fn ->
       case ConnectionManager.unregister_connection_for_pid(agent_id, self(), reason) do
-        :ok -> Agents.mark_disconnected(agent_id)
-        :missing -> Agents.mark_disconnected(agent_id)
+        status when status in [:ok, :missing] -> Agents.mark_disconnected(agent_id, cert_id)
         :stale -> :ok
       end
-    end
+    end)
 
     :ok
   end
+
+  def terminate(_reason, _socket), do: :ok
 
   defp fetch_assign(socket, key) do
     case socket.assigns[key] do
@@ -378,21 +428,52 @@ defmodule SecretHub.Web.AgentRuntimeChannel do
 
   defp authorize_join(agent_id, cert_id, capabilities) do
     Repo.transaction(fn ->
-      with {:ok, _} <- Agents.mark_trusted_connected(agent_id, cert_id),
+      # Auth-floor changes lock the epoch before locking any Agent rows.
+      AuthorizationVersions.lock_global()
+
+      with :ok <- CertificateRenewal.activate_for_join(agent_id, cert_id),
+           {:ok, _} <- Agents.mark_trusted_connected(agent_id, cert_id),
            :ok <-
              UpgradeGates.record_agent_runtime_capabilities(
                %{agent_id: agent_id, certificate_id: cert_id},
                capabilities
              ) do
-        :ok
+        UpgradeGates.minimum_uds_auth_version()
       else
         {:error, reason} -> Repo.rollback(reason)
       end
     end)
-    |> case do
-      {:ok, :ok} -> :ok
-      {:error, reason} -> {:error, reason}
-    end
+  end
+
+  defp admit_connection(agent_id, metadata, capabilities) do
+    # Order admission and registry writes for this Agent inside this Core instance.
+    connection_lock(agent_id, fn ->
+      with {:ok, minimum_uds_auth_version} <-
+             authorize_join(agent_id, metadata.certificate_id, capabilities),
+           :ok <-
+             ConnectionManager.register_connection(
+               agent_id,
+               metadata.certificate_serial,
+               self(),
+               metadata
+             ) do
+        {:ok, minimum_uds_auth_version}
+      end
+    end)
+  end
+
+  defp connection_lock(agent_id, callback) do
+    :global.trans({{__MODULE__, agent_id}, self()}, callback, [node()])
+  end
+
+  defp renewal_error(reason)
+       when reason in [:invalid_csr, :renewal_pending, :runtime_not_authorized],
+       do: Atom.to_string(reason)
+
+  defp renewal_error(reason) do
+    failure = if is_atom(reason), do: reason, else: :persistence_failure
+    Logger.warning("Agent certificate renewal unavailable", reason: failure)
+    "renewal_unavailable"
   end
 
   defp local_read_reply(socket, payload) do

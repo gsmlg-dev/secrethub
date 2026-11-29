@@ -21,22 +21,32 @@ defmodule SecretHub.E2E.CoreAgentFlowTest do
     CertVerifier,
     Connection,
     IdentityStore,
+    RuntimeBootstrapper,
     TrustedConnection,
     UDSServer
   }
 
   alias SecretHub.Core.Agents.{ConnectionManager, Enrollment}
-  alias SecretHub.Core.PKI.{AppCertificates, CA, CSR}
+  alias SecretHub.Core.PKI.{AppCertificates, CA, CSR, Issuer}
   alias SecretHub.Core.{Agents, Apps, Policies, Secrets, UpgradeGates}
   alias SecretHub.Core.Repo
   alias SecretHub.Core.RuntimeDatabaseFixture
   alias SecretHub.Core.Vault.SealState
   alias SecretHub.E2E.Helpers
   alias SecretHub.Shared.Crypto.AgentCSRProof
-  alias SecretHub.Shared.Schemas.AgentEnrollment
-  alias SecretHub.Web.{AgentChannel, AgentRuntimeChannel, AgentTrustedSocket, UserSocket}
+  alias SecretHub.Shared.Schemas.{AgentEnrollment, Certificate}
+
+  alias SecretHub.Web.{
+    AgentChannel,
+    AgentEndpoint,
+    AgentRuntimeChannel,
+    AgentTrustedSocket,
+    UnifiedAgentTLSFixture,
+    UserSocket
+  }
+
   alias SecretHub.Web.AgentEndpointManager
-  alias X509.Certificate.Extension
+  alias X509.Certificate.{Extension, Validity}
 
   @endpoint SecretHub.Web.Endpoint
   @cli_timeout 20_000
@@ -374,6 +384,139 @@ defmodule SecretHub.E2E.CoreAgentFlowTest do
     GenServer.stop(conn)
     flush_mailbox()
     Process.flag(:trap_exit, false)
+  end
+
+  @tag :tmp_dir
+  @tag timeout: 90_000
+  test "Agent automatically rotates a near-expiry client certificate over real mTLS", %{
+    tmp_dir: tmp_dir
+  } do
+    on_exit(fn -> File.rm_rf!(tmp_dir) end)
+
+    %{
+      certificate: previous,
+      enrollment: enrollment,
+      pending_token: pending_token,
+      tls_private_key: key
+    } =
+      issue_valid_agent_certificate!(due_for_renewal: true)
+
+    agent_id = enrollment.agent_id
+    original = Agents.get_agent(agent_id)
+    assert original.certificate_id == previous.id
+    secret_path = "e2e.runtime.rotation.#{System.unique_integer([:positive])}"
+    secret_data = %{"value" => "certificate rotation test"}
+    create_runtime_readable_secret!(agent_id, secret_path, secret_data)
+
+    {fixture, port} = start_loopback_agent_endpoint!(tmp_dir)
+    assert {:ok, connect_info} = Enrollment.connect_info(enrollment.id, pending_token)
+    connect_info = Map.new(connect_info, fn {k, v} -> {Atom.to_string(k), v} end)
+    state_dir = persist_agent_identity!(tmp_dir, enrollment, previous, key, connect_info)
+
+    old_tls = [
+      certfile:
+        to_charlist(private_fixture_file!(tmp_dir, "old-client.pem", previous.certificate_pem)),
+      keyfile:
+        to_charlist(
+          private_fixture_file!(tmp_dir, "old-client-key.pem", X509.PrivateKey.to_pem(key))
+        )
+    ]
+
+    assert {:ok, peer} = UnifiedAgentTLSFixture.connect(fixture, port, old_tls)
+    assert UnifiedAgentTLSFixture.upgrade(peer) =~ "HTTP/1.1 101"
+    serial = previous.serial_number
+
+    assert [
+             _,
+             _,
+             "agent:runtime",
+             "phx_reply",
+             %{
+               "status" => "ok",
+               "response" => %{"agent_id" => ^agent_id, "certificate_serial" => ^serial}
+             }
+           ] =
+             UnifiedAgentTLSFixture.join_runtime(peer)
+
+    assert {:ok, %{status: :finalized}} =
+             Enrollment.finalize(enrollment.id, pending_token, %{"status" => "trusted_connected"})
+
+    :ok = :ssl.close(peer)
+
+    start_supervised!({Task.Supervisor, name: SecretHub.Agent.HostCredentials.Tasks})
+    options = [core_url: "https://localhost:#{port}", state_dir: state_dir]
+    start_supervised!({RuntimeBootstrapper, options})
+
+    {renewed, live} =
+      await!("a replacement certificate authenticated the same Agent", 15_000, fn ->
+        agent = Agents.get_agent(agent_id)
+
+        with true <- agent.certificate_id != previous.id,
+             {:ok, %{metadata: %{certificate_id: cert_id}} = live} <-
+               ConnectionManager.get_connection(agent_id),
+             true <- cert_id == agent.certificate_id do
+          {Repo.get!(Certificate, cert_id), live}
+        else
+          _not_yet -> nil
+        end
+      end)
+
+    assert {:ok, material} = IdentityStore.load(state_dir)
+    assert material.agent_id == agent_id
+    assert material.certificate_pem == renewed.certificate_pem
+    assert material.ca_chain_pem == connect_info["core_ca_cert_pem"]
+    assert live.metadata.certificate_fingerprint == renewed.fingerprint
+    assert live.cert_serial == renewed.serial_number
+    assert renewed.entity_id == agent_id
+    assert renewed.enrollment_id == enrollment.id
+    refute renewed.fingerprint == previous.fingerprint
+    refute renewed.serial_number == previous.serial_number
+    assert DateTime.compare(renewed.valid_until, previous.valid_until) == :gt
+    renewed_key = X509.PrivateKey.from_pem!(material.private_key_pem) |> X509.PublicKey.derive()
+
+    assert renewed_key ==
+             X509.Certificate.public_key(X509.Certificate.from_pem!(material.certificate_pem))
+
+    refute renewed_key == X509.PublicKey.derive(key)
+
+    assert {:ok, old_peer} = UnifiedAgentTLSFixture.connect(fixture, port, old_tls)
+    assert UnifiedAgentTLSFixture.upgrade(old_peer) =~ "HTTP/1.1 403"
+    :ok = :ssl.close(old_peer)
+
+    await!("a heartbeat on the rotated runtime session", 35_000, fn ->
+      case ConnectionManager.get_connection(agent_id) do
+        {:ok, %{socket_pid: pid, last_seen_at: seen}} ->
+          pid == live.socket_pid && DateTime.compare(seen, live.connected_at) == :gt
+
+        _disconnected ->
+          false
+      end
+    end)
+
+    assert {:ok, response} = Connection.get_static_secret(Connection, secret_path, 5_000)
+    assert runtime_secret_data(response) == secret_data
+
+    # Stop the runtime connection as well as the bootstrapper to match a full
+    # Agent service restart. The persisted certificate is the only handoff.
+    :ok = stop_supervised(RuntimeBootstrapper)
+    :ok = stop_registered_process(Connection)
+    assert Process.whereis(Connection) == nil
+    start_supervised!({RuntimeBootstrapper, options})
+
+    await!("a fresh connection after restarting with the stored certificate", 10_000, fn ->
+      case ConnectionManager.get_connection(agent_id) do
+        {:ok, %{socket_pid: pid, cert_serial: serial}} ->
+          pid != live.socket_pid && serial == renewed.serial_number
+
+        _disconnected ->
+          false
+      end
+    end)
+
+    assert {:ok, %{certificate_pem: certificate_pem}} = IdentityStore.load(state_dir)
+    assert certificate_pem == renewed.certificate_pem
+    assert Agents.get_agent(agent_id).id == original.id
+    assert Enrollment.list_pending() == []
   end
 
   # ─── Scenario 10: CLI Against Core ─────────────────────────
@@ -745,13 +888,13 @@ defmodule SecretHub.E2E.CoreAgentFlowTest do
     socket
   end
 
-  defp issue_valid_agent_certificate! do
+  defp issue_valid_agent_certificate!(opts \\ []) do
     ssh_private_key = :public_key.generate_key({:rsa, 2048, 65_537})
     ssh_public_key = :ssh_file.extract_public_key(ssh_private_key)
     tls_private_key = :public_key.generate_key({:rsa, 2048, 65_537})
     fingerprint = CSR.ssh_fingerprint(ssh_public_key)
 
-    generate_active_ca!()
+    ca = generate_active_ca!()
 
     {:ok, %{enrollment: enrollment, pending_token: pending_token}} =
       @pending_attrs
@@ -788,6 +931,13 @@ defmodule SecretHub.E2E.CoreAgentFlowTest do
           )
       end
 
+    certificate =
+      if Keyword.get(opts, :due_for_renewal, false) do
+        make_certificate_due_for_renewal!(certificate, ca)
+      else
+        certificate
+      end
+
     [{:Certificate, cert_der, :not_encrypted}] =
       :public_key.pem_decode(certificate.certificate_pem)
 
@@ -795,6 +945,7 @@ defmodule SecretHub.E2E.CoreAgentFlowTest do
       certificate: certificate,
       cert_der: cert_der,
       enrollment: issued,
+      pending_token: pending_token,
       tls_private_key: tls_private_key
     }
   end
@@ -825,14 +976,101 @@ defmodule SecretHub.E2E.CoreAgentFlowTest do
   end
 
   defp generate_active_ca! do
-    {:ok, %{cert_record: cert}} =
+    {:ok, ca} =
       CA.generate_root_ca(
         "Core Agent E2E Test Root CA #{System.unique_integer([:positive])}",
         "SecretHub Test",
         key_size: 2048
       )
 
-    cert
+    ca
+  end
+
+  defp make_certificate_due_for_renewal!(certificate, ca) do
+    # An authentic, still-valid client leaf already past its renewal deadline.
+    # Preserve the existing certificate's enrolled identity and key.
+    previous = X509.Certificate.from_pem!(certificate.certificate_pem)
+    now = DateTime.utc_now()
+    validity = Validity.new(DateTime.add(now, -3, :day), DateTime.add(now, 10, :minute))
+
+    extensions =
+      for name <- [:basic_constraints, :key_usage, :ext_key_usage, :subject_alt_name] do
+        {name, X509.Certificate.extension(previous, name)}
+      end
+
+    pem =
+      X509.Certificate.new(
+        X509.Certificate.public_key(previous),
+        X509.Certificate.subject(previous),
+        X509.Certificate.from_pem!(ca.certificate),
+        X509.PrivateKey.from_pem!(ca.private_key),
+        validity: validity,
+        extensions: extensions
+      )
+      |> X509.Certificate.to_pem()
+
+    assert {:ok, attrs} = Certificate.from_pem(pem)
+    certificate |> Certificate.changeset(attrs) |> Repo.update!()
+  end
+
+  defp start_loopback_agent_endpoint!(tmp_dir) do
+    assert {:ok, material} = Issuer.issue_server_certificate("localhost", ["localhost"])
+
+    fixture = %{
+      cert: private_fixture_file!(tmp_dir, "server.pem", material.certificate_pem),
+      key: private_fixture_file!(tmp_dir, "server-key.pem", material.private_key_pem),
+      ca: private_fixture_file!(tmp_dir, "ca.pem", material.ca_certificate_pem)
+    }
+
+    previous_config = Application.get_env(:secrethub_web, AgentEndpoint)
+    previous_url = Application.get_env(:secrethub_web, :agent_trusted_endpoint)
+    Application.put_env(:secrethub_web, AgentEndpoint, UnifiedAgentTLSFixture.config(fixture))
+
+    on_exit(fn ->
+      stop_registered_process(Connection)
+      Supervisor.terminate_child(SecretHub.Web.Supervisor, AgentEndpoint)
+      Supervisor.delete_child(SecretHub.Web.Supervisor, AgentEndpoint)
+      restore_app_env(:secrethub_web, AgentEndpoint, previous_config)
+      restore_app_env(:secrethub_web, :agent_trusted_endpoint, previous_url)
+    end)
+
+    assert :ok = AgentEndpointManager.ensure_started()
+    assert {:ok, {{127, 0, 0, 1}, port}} = AgentEndpoint.server_info(:https)
+
+    Application.put_env(
+      :secrethub_web,
+      :agent_trusted_endpoint,
+      "wss://localhost:#{port}/agent/socket/websocket"
+    )
+
+    {fixture, port}
+  end
+
+  defp private_fixture_file!(tmp_dir, name, contents) do
+    path = Path.join(tmp_dir, name)
+    File.write!(path, "")
+    File.chmod!(path, 0o600)
+    File.write!(path, contents)
+    path
+  end
+
+  defp await!(message, timeout, fun) do
+    deadline = System.monotonic_time(:millisecond) + timeout
+    await_until!(message, deadline, fun)
+  end
+
+  defp await_until!(message, deadline, fun) do
+    case fun.() do
+      result when result not in [nil, false] ->
+        result
+
+      _not_yet ->
+        if System.monotonic_time(:millisecond) >= deadline,
+          do: flunk("Timed out awaiting #{message}")
+
+        Process.sleep(50)
+        await_until!(message, deadline, fun)
+    end
   end
 
   defp openssh_public_key(public_key) do

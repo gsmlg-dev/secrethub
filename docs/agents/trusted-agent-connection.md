@@ -1,7 +1,7 @@
 # Trusted Agent-Core Connection Design
 
 **Date:** 2026-05-24
-**Status:** First implementation slice implemented
+**Status:** Trusted enrollment, runtime connections, and Agent client certificate renewal
 
 This note records the agreed design for the trusted connection between SecretHub Agents and SecretHub Core. It supersedes older agent runtime documentation that describes AppRole or pending-token runtime access.
 
@@ -35,13 +35,13 @@ The result was that the trusted Agent-to-Core runtime connection did not work re
    through the CSRF-protected management API using the existing active signing CA.
 9. Recovery behavior is explicit:
    - Missing local material: enter enrollment mode.
-   - Expired certificate: attempt renewal when the current material is still known to Core; otherwise re-enroll.
+   - Expired certificate: use operator-approved re-enrollment. Automatic renewal requires a still-valid certificate.
    - Revoked certificate: do not silently recover. Require operator approval for a new enrollment.
    - Unknown certificate fingerprint: re-enroll and surface the event as suspicious for operator approval.
    - Changed machine identity: create a new pending enrollment.
 10. Enrollment finalizes only after the Agent connects over mTLS, joins `agent:runtime`, and receives an accepted reply from Core.
 11. The Agent persists trusted material in a state directory and auto-loads it on startup. Explicit path configuration remains an override.
-12. Renewal uses only the dedicated mTLS trust surface. Primary renewal is an `agent:runtime` channel RPC.
+12. The Agent requests renewal on its authenticated `agent:runtime` channel. Core derives the Agent and enrollment from the current certificate and signs a fresh Agent-generated key.
 13. TLS handshake and application authorization have separate responsibilities:
    - TLS handshake requires and chain-validates the client certificate.
    - Phoenix/Core verification checks stored fingerprint, certificate state, certificate type, EKU, SANs, enrollment binding, and Agent status.
@@ -77,7 +77,13 @@ Build the vertical happy path:
 7. Add a startup coordinator that loads material or enrolls, then starts trusted runtime.
 8. Finalize enrollment only after `agent:runtime` join returns accepted.
 
-Out of scope for this first slice: automatic renewal implementation, multi-endpoint failover rewrite, and operator UX for suspicious re-enrollment. Those items depend on the vertical path being reliable first.
+## Client certificate renewal
+
+Core and Agent negotiate `agent_certificate_renewal_v1` at runtime join. At 70 percent of the current leaf's signed validity period, the Agent persists a new private key and signed CSR in its private state directory. It sends only `{"csr_pem": "..."}` in the `agent:certificate:renew` event. A retry with the same key returns the staged certificate.
+
+The Agent checks the certificate against its new key, the original Agent identity and the trusted CA, then persists the certificate before reconnecting with it. When Core admits that connection it binds the replacement and revokes the previous leaf in one transaction. The Agent can resume an interrupted handover from durable state. The enrollment, SSH host identity and SSH access grants span the handover.
+
+Core records issuance and activation as `auth.agent_certificate_renewal_issued` and `auth.agent_certificate_renewal_activated`. See the [deployment guide](../deployment/agent-deployment-guide.md#agent-mtls-certificate-rotation) for fleet verification.
 
 ## State Directory
 

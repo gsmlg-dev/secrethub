@@ -41,7 +41,8 @@ defmodule SecretHub.Agent.Connection do
   alias Phoenix.SocketClient
   alias Phoenix.SocketClient.{Channel, Message}
   alias SecretHub.Agent.AccessAudit.Journal
-  alias SecretHub.Agent.{Cache, IdentityStore, UDSServer}
+  alias SecretHub.Agent.{Cache, CertificateRenewal, IdentityStore, UDSServer}
+  alias SecretHub.Shared.Schemas.Certificate
 
   @type state :: %{
           socket: pid() | nil,
@@ -87,6 +88,7 @@ defmodule SecretHub.Agent.Connection do
   def runtime_event(:get_dynamic_secret), do: "secret:read"
   def runtime_event(:renew_lease), do: "secret:lease_renew"
   def runtime_event(:heartbeat), do: "agent:heartbeat"
+  def runtime_event(:renew_certificate), do: "agent:certificate:renew"
   def runtime_event(:pull_trust_bundle), do: "pki:client_auth_bundle:get"
   def runtime_event(:submit_bundle_receipt), do: "pki:client_auth_bundle:receipt"
   def runtime_event({:credential, operation}), do: "credential:" <> operation
@@ -94,6 +96,26 @@ defmodule SecretHub.Agent.Connection do
 
   @credential_operations ~w(get put delete list)
   @credential_tasks SecretHub.Agent.HostCredentials.Tasks
+
+  @doc false
+  def certificate_renewal_ready?(server) do
+    GenServer.call(server, :certificate_renewal_ready)
+  catch
+    :exit, _ -> false
+  end
+
+  @doc false
+  def renew_certificate(server, csr_pem, timeout \\ 10_000) do
+    GenServer.call(server, {:renew_certificate, csr_pem, timeout}, timeout + 500)
+  catch
+    :exit, {:timeout, _} -> {:error, :timeout}
+    :exit, _ -> {:error, :not_connected}
+  end
+
+  @doc false
+  def use_renewed_certificate(server, material) do
+    GenServer.cast(server, {:use_renewed_certificate, material})
+  end
 
   @doc """
   Forwards one Agent-scoped host credential operation to Core. Requests run
@@ -273,6 +295,8 @@ defmodule SecretHub.Agent.Connection do
       agent_id: agent_id,
       state_dir: Keyword.get(opts, :state_dir),
       minimum_uds_auth_version: 1,
+      certificate_renewal_capable: false,
+      renewal_fallback: nil,
       ssh_capabilities: [],
       access_audit_capable: false,
       local_socket_read_capable: false,
@@ -517,6 +541,18 @@ defmodule SecretHub.Agent.Connection do
     {:reply, state.connection_status, state}
   end
 
+  def handle_call(:certificate_renewal_ready, _from, state) do
+    {:reply, certificate_renewal_ready(state), state}
+  end
+
+  def handle_call({:renew_certificate, csr_pem, timeout}, from, state) do
+    if certificate_renewal_ready(state) do
+      start_credential_push(state, from, :renew_certificate, %{"csr_pem" => csr_pem}, timeout)
+    else
+      {:reply, {:error, :renewal_unavailable}, state}
+    end
+  end
+
   @impl true
   def handle_cast({:sync_uds_runtime, server}, state) when is_pid(server) do
     if state.connection_status == :connected do
@@ -534,6 +570,34 @@ defmodule SecretHub.Agent.Connection do
     end
 
     {:noreply, state}
+  end
+
+  def handle_cast(
+        {:use_renewed_certificate, %IdentityStore{certificate_pem: pem}},
+        %{renewal_fallback: %{certificate_pem: pem}} = state
+      ),
+      do: {:noreply, state}
+
+  def handle_cast(
+        {:use_renewed_certificate, %IdentityStore{agent_id: agent_id, certificate_pem: pem}},
+        %{agent_id: agent_id, cert_pem: pem} = state
+      ) do
+    if state.connection_status == :connected, do: confirm_certificate_renewal(state)
+    {:noreply, state}
+  end
+
+  def handle_cast(
+        {:use_renewed_certificate, %IdentityStore{agent_id: agent_id} = material},
+        %{agent_id: agent_id, state_dir: state_dir} = state
+      )
+      when is_binary(state_dir) do
+    with true <- IdentityStore.renewal_candidate?(state_dir, material.certificate_pem),
+         {:ok, private_key} <- X509.PrivateKey.from_pem(material.private_key_pem) do
+      state = %{state | renewal_fallback: nil, retry_count: 0}
+      {:noreply, switch_certificate(state, material.certificate_pem, private_key)}
+    else
+      _ -> {:noreply, state}
+    end
   end
 
   # Application-level heartbeat interval; also acts as a liveness watchdog
@@ -565,67 +629,52 @@ defmodule SecretHub.Agent.Connection do
     {:noreply, state}
   end
 
-  def handle_info(:connect, state) do
-    Logger.info("Attempting to connect to Core", agent_id: state.agent_id)
-
-    state = stop_socket(state)
-
-    case connect_to_core(state) do
-      {:ok, socket} ->
-        # Socket connects asynchronously; schedule join attempt
-        Process.send_after(self(), {:try_join, 0}, 100)
-
-        {:noreply,
-         %{state | socket: socket, connection_status: :connecting, reconnect_timer: nil}}
-
-      {:error, reason} ->
-        Logger.error("Failed to connect to Core: #{safe_reason(reason)}",
-          agent_id: state.agent_id
-        )
-
-        schedule_reconnect(state)
+  def handle_info(:connect, %{socket: nil} = state) do
+    if state.renewal_fallback == nil and staged_certificate?(state) and
+         CertificateRenewal.expired?(state.cert_pem) do
+      fallback_to_previous_certificate(state)
+    else
+      connect_runtime(state)
     end
   end
+
+  def handle_info(:connect, state), do: {:noreply, state}
 
   # Maximum join attempts while waiting for socket connection (5 seconds total)
   @max_join_attempts 50
 
   @impl true
-  def handle_info({:try_join, attempts}, state) when attempts >= @max_join_attempts do
+  def handle_info({:try_join, socket, attempts}, %{socket: socket} = state)
+      when attempts >= @max_join_attempts do
     Logger.error("Timed out waiting for socket connection", agent_id: state.agent_id)
     schedule_reconnect(%{state | connection_status: :disconnected})
   end
 
-  def handle_info({:try_join, attempts}, state) do
-    if state.socket && SocketClient.connected?(state.socket) do
-      case join_channel(state.socket, state) do
-        {:ok, response, channel} ->
-          Logger.info("Successfully connected to Core",
-            agent_id: state.agent_id,
-            channel: connection_topic(state)
-          )
+  def handle_info({:try_join, socket, attempts}, %{socket: socket} = state) do
+    cond do
+      SocketClient.connected?(socket) ->
+        try_runtime_join(socket, state)
 
-          accept_runtime_join(state, response, channel)
+      is_map(state.renewal_fallback) and rejected_socket?(socket) ->
+        schedule_reconnect(state, :certificate_rejected)
 
-        {:error, reason} ->
-          Logger.error("Failed to join channel: #{safe_reason(reason)}",
-            agent_id: state.agent_id
-          )
+      state.renewal_fallback == nil and staged_certificate?(state) and rejected_socket?(socket) ->
+        fallback_to_previous_certificate(state)
 
-          schedule_reconnect(state)
-      end
-    else
-      # Socket not connected yet, retry
-      Process.send_after(self(), {:try_join, attempts + 1}, 100)
-      {:noreply, state}
+      true ->
+        # Socket not connected yet, retry
+        Process.send_after(self(), {:try_join, socket, attempts + 1}, 100)
+        {:noreply, state}
     end
   end
+
+  def handle_info({:try_join, _socket, _attempts}, state), do: {:noreply, state}
 
   @impl true
   def handle_info(%Message{event: "agent:uds_auth_floor", payload: payload}, state) do
     case accept_runtime_floor(state, payload) do
       {:ok, next} -> {:noreply, next}
-      _ -> schedule_reconnect(stop_socket(%{state | connection_status: :disconnected}))
+      _ -> schedule_reconnect(state)
     end
   end
 
@@ -682,18 +731,19 @@ defmodule SecretHub.Agent.Connection do
   end
 
   @impl true
-  def handle_info({:chan_close, _channel, reason}, state) do
+  def handle_info({:chan_close, channel, reason}, %{channel: channel} = state) do
     Logger.warning("WebSocket connection closed: #{safe_reason(reason)}",
       agent_id: state.agent_id
     )
 
-    schedule_reconnect(stop_socket(%{state | connection_status: :disconnected}))
+    failure = if reason == :unauthorized, do: :certificate_rejected, else: :transport
+    schedule_reconnect(state, failure)
   end
 
   @impl true
   def handle_info({:DOWN, ref, :process, _pid, reason}, %{channel_ref: ref} = state) do
     Logger.warning("Runtime channel terminated: #{safe_reason(reason)}", agent_id: state.agent_id)
-    schedule_reconnect(stop_socket(%{state | connection_status: :disconnected}))
+    schedule_reconnect(state)
   end
 
   def handle_info({:DOWN, _ref, :process, _pid, _reason}, state), do: {:noreply, state}
@@ -733,7 +783,7 @@ defmodule SecretHub.Agent.Connection do
         agent_id: state.agent_id
       )
 
-      schedule_reconnect(stop_socket(%{state | connection_status: :disconnected}))
+      schedule_reconnect(state)
     end
   end
 
@@ -742,7 +792,7 @@ defmodule SecretHub.Agent.Connection do
   @impl true
   def handle_info({:EXIT, pid, reason}, %{socket: pid} = state) do
     Logger.warning("Socket client exited: #{safe_reason(reason)}", agent_id: state.agent_id)
-    schedule_reconnect(stop_socket(%{state | socket: nil, connection_status: :disconnected}))
+    schedule_reconnect(%{state | socket: nil})
   end
 
   # Exits from already-replaced socket trees and other linked helpers are
@@ -750,11 +800,13 @@ defmodule SecretHub.Agent.Connection do
   def handle_info({:EXIT, _pid, _reason}, state), do: {:noreply, state}
 
   @impl true
-  def handle_info(:reconnect, state) do
+  def handle_info({:timeout, ref, :reconnect}, %{reconnect_timer: ref} = state) do
     Logger.info("Reconnecting to Core", agent_id: state.agent_id)
     send(self(), :connect)
     {:noreply, %{state | reconnect_timer: nil}}
   end
+
+  def handle_info({:timeout, _ref, :reconnect}, state), do: {:noreply, state}
 
   def handle_info(_message, state) do
     Logger.debug("Ignoring unexpected connection message",
@@ -764,7 +816,109 @@ defmodule SecretHub.Agent.Connection do
     {:noreply, state}
   end
 
+  @impl true
+  def terminate(_reason, state) do
+    stop_socket(state)
+    :ok
+  end
+
   ## Private Functions
+
+  defp connect_runtime(state) do
+    Logger.info("Attempting to connect to Core", agent_id: state.agent_id)
+
+    case connect_to_core(state) do
+      {:ok, socket} ->
+        # Socket connects asynchronously; schedule join attempt
+        Process.send_after(self(), {:try_join, socket, 0}, 100)
+
+        {:noreply,
+         %{state | socket: socket, connection_status: :connecting, reconnect_timer: nil}}
+
+      {:error, reason} ->
+        Logger.error("Failed to connect to Core: #{safe_reason(reason)}",
+          agent_id: state.agent_id
+        )
+
+        schedule_reconnect(state)
+    end
+  end
+
+  defp try_runtime_join(socket, state) do
+    case join_channel(socket, state) do
+      {:ok, response, channel} ->
+        Logger.info("Successfully connected to Core",
+          agent_id: state.agent_id,
+          channel: connection_topic(state)
+        )
+
+        accept_runtime_join(state, response, channel)
+
+      {:error, %{"reason" => "runtime_not_authorized"}} ->
+        fallback_to_previous_certificate(state)
+
+      {:error, reason} ->
+        Logger.error("Failed to join channel: #{safe_reason(reason)}", agent_id: state.agent_id)
+        schedule_reconnect(state)
+    end
+  end
+
+  defp rejected_socket?(socket) do
+    match?(
+      %{last_error: {:unexpected_status, status}} when status in [401, 403],
+      SocketClient.connection_info(socket)
+    )
+  catch
+    :exit, _ -> false
+  end
+
+  defp staged_certificate?(%{state_dir: dir, cert_pem: pem})
+       when is_binary(dir) and is_binary(pem),
+       do: IdentityStore.renewal_candidate?(dir, pem)
+
+  defp staged_certificate?(_state), do: false
+
+  defp fallback_to_previous_certificate(
+         %{state_dir: dir, cert_pem: candidate, renewal_fallback: nil} = state
+       )
+       when is_binary(dir) and is_binary(candidate) do
+    with {:ok, original} <- IdentityStore.previous_for_renewal(dir, candidate),
+         {:ok, attrs} <- Certificate.from_pem(original.certificate_pem),
+         true <- DateTime.compare(attrs.valid_until, DateTime.utc_now()) == :gt,
+         {:ok, private_key} <- X509.PrivateKey.from_pem(original.private_key_pem) do
+      fallback = %{certificate_pem: candidate, private_key: state.private_key}
+      Logger.warning("Staged Agent certificate cannot connect; checking the previous leaf")
+
+      {:noreply,
+       switch_certificate(
+         %{state | renewal_fallback: fallback},
+         original.certificate_pem,
+         private_key
+       )}
+    else
+      _ -> schedule_reconnect(%{state | renewal_fallback: :attempted})
+    end
+  end
+
+  defp fallback_to_previous_certificate(%{renewal_fallback: fallback} = state)
+       when is_map(fallback),
+       do: schedule_reconnect(state, :certificate_rejected)
+
+  defp fallback_to_previous_certificate(state), do: schedule_reconnect(state)
+
+  defp switch_certificate(state, certificate_pem, private_key) do
+    state = stop_socket(state)
+    cancel_reconnect(state)
+    send(self(), :connect)
+
+    %{
+      state
+      | cert_pem: certificate_pem,
+        private_key: private_key,
+        connection_status: :disconnected,
+        reconnect_timer: nil
+    }
+  end
 
   defp schedule_runtime_heartbeat do
     Process.send_after(self(), :runtime_heartbeat, @runtime_heartbeat_interval)
@@ -793,7 +947,7 @@ defmodule SecretHub.Agent.Connection do
 
     if state.socket && Process.alive?(state.socket) do
       Process.unlink(state.socket)
-      Process.exit(state.socket, :shutdown)
+      stop_socket_supervisor(state.socket)
     end
 
     %{
@@ -802,10 +956,17 @@ defmodule SecretHub.Agent.Connection do
         channel: nil,
         channel_ref: nil,
         heartbeat_timer: nil,
+        certificate_renewal_capable: false,
         ssh_capabilities: [],
         access_audit_capable: false
     }
     |> Map.put(:local_socket_read_capable, false)
+  end
+
+  defp stop_socket_supervisor(socket) do
+    Supervisor.stop(socket, :shutdown, 5_000)
+  catch
+    :exit, _ -> Process.exit(socket, :kill)
   end
 
   defp connect_to_core(state) do
@@ -936,11 +1097,17 @@ defmodule SecretHub.Agent.Connection do
       {:ok, floor_state} ->
         next_state =
           floor_state
+          |> finish_certificate_renewal()
           |> Map.merge(%{
             channel: channel,
             channel_ref: Process.monitor(channel),
             heartbeat_timer: schedule_runtime_heartbeat(),
             connection_status: :connected,
+            certificate_renewal_capable:
+              CertificateRenewal.capability() in negotiated_ssh_capabilities(
+                [CertificateRenewal.capability()],
+                response
+              ),
             ssh_capabilities: negotiated_ssh_capabilities(ssh_capabilities(), response),
             access_audit_capable:
               "access_audit_v1" in negotiated_ssh_capabilities(["access_audit_v1"], response),
@@ -963,8 +1130,45 @@ defmodule SecretHub.Agent.Connection do
         {:noreply, next_state}
 
       {:error, _} ->
-        schedule_reconnect(stop_socket(state))
+        schedule_reconnect(state)
     end
+  end
+
+  defp finish_certificate_renewal(
+         %{renewal_fallback: %{certificate_pem: candidate}, state_dir: dir, cert_pem: previous} =
+           state
+       ) do
+    # The authenticated old runtime join is the authority for retaining the
+    # old credentials. A failed probe leaves the pending replacement intact.
+    case IdentityStore.defer_renewal(dir, previous, candidate) do
+      :ok -> Logger.info("Continuing the authorized previous Agent certificate session")
+      {:error, _} -> Logger.warning("Could not defer staged Agent certificate; will retry")
+    end
+
+    %{state | renewal_fallback: nil}
+  end
+
+  defp finish_certificate_renewal(state) do
+    confirm_certificate_renewal(state)
+    %{state | renewal_fallback: nil}
+  end
+
+  defp confirm_certificate_renewal(%{state_dir: dir, cert_pem: certificate})
+       when is_binary(dir) and is_binary(certificate) do
+    case IdentityStore.confirm_renewal(dir, certificate) do
+      :ok ->
+        :ok
+
+      {:error, _} ->
+        Logger.warning("Could not finalize local Agent certificate storage; will retry")
+    end
+  end
+
+  defp confirm_certificate_renewal(_), do: :ok
+
+  defp certificate_renewal_ready(state) do
+    state.connection_status == :connected and should_use_mtls?(state) and
+      Map.get(state, :certificate_renewal_capable, false)
   end
 
   @doc false
@@ -1029,6 +1233,7 @@ defmodule SecretHub.Agent.Connection do
   defp join_payload(state) do
     %{
       "runtime_capabilities" => [
+        CertificateRenewal.capability(),
         "uds_auth_v2",
         "access_audit_v1",
         "local_socket_read_v1",
@@ -1140,12 +1345,14 @@ defmodule SecretHub.Agent.Connection do
 
   @doc false
   def backoff_delay(retry_count) do
-    base_delay = min(1000 * :math.pow(2, retry_count), 60_000) |> round()
+    base_delay = min(1000 * :math.pow(2, min(retry_count, 6)), 60_000) |> round()
     jitter = round(base_delay * 0.25 * (:rand.uniform() - 0.5))
     max(100, base_delay + jitter)
   end
 
-  defp schedule_reconnect(state) do
+  defp schedule_reconnect(state, failure \\ :transport) do
+    state = state |> stop_socket() |> resume_candidate(failure)
+    cancel_reconnect(state)
     if Process.whereis(Cache), do: Cache.clear()
     retry_count = state.retry_count
     delay = backoff_delay(retry_count)
@@ -1156,7 +1363,7 @@ defmodule SecretHub.Agent.Connection do
       agent_id: state.agent_id
     )
 
-    timer = Process.send_after(self(), :reconnect, delay)
+    timer = :erlang.start_timer(delay, self(), :reconnect)
 
     {:noreply,
      %{
@@ -1166,6 +1373,23 @@ defmodule SecretHub.Agent.Connection do
          retry_count: retry_count + 1
      }}
   end
+
+  defp resume_candidate(
+         %{renewal_fallback: %{certificate_pem: candidate, private_key: key}} = state,
+         failure
+       ) do
+    # A transport failure did not tell us which certificate Core authorizes.
+    # It can probe the previous leaf again after reconnect backoff.
+    fallback = if failure == :certificate_rejected, do: :attempted, else: nil
+    %{state | cert_pem: candidate, private_key: key, renewal_fallback: fallback}
+  end
+
+  defp resume_candidate(state, _failure), do: state
+
+  defp cancel_reconnect(%{reconnect_timer: ref}) when is_reference(ref),
+    do: Process.cancel_timer(ref)
+
+  defp cancel_reconnect(_state), do: :ok
 
   defp safe_reason(reason) when is_atom(reason), do: Atom.to_string(reason)
   defp safe_reason({kind, _}) when is_atom(kind), do: Atom.to_string(kind)

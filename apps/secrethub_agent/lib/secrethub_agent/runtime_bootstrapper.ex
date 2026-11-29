@@ -9,7 +9,9 @@ defmodule SecretHub.Agent.RuntimeBootstrapper do
   require Logger
 
   alias SecretHub.Agent.{
+    CertificateRenewal,
     CertVerifier,
+    Connection,
     EndpointManager,
     Enrollment,
     IdentityStore,
@@ -19,6 +21,7 @@ defmodule SecretHub.Agent.RuntimeBootstrapper do
 
   @default_state_dir "~/.local/state/secrethub/agent"
   @default_connect_timeout_ms 10_000
+  @renewal_recheck_ms 60_000
   @finalize_retry_base_ms 1_000
   @finalize_retry_max_ms 60_000
   @allow_insecure_enrollment_default Mix.env() in [:dev, :test]
@@ -30,6 +33,9 @@ defmodule SecretHub.Agent.RuntimeBootstrapper do
     :enrollment_opts,
     :runtime_pid,
     :pending_finalization,
+    :renewal_timer,
+    :renewal_task,
+    renewal_failures: 0,
     enrollment_retry_count: 0
   ]
 
@@ -40,6 +46,9 @@ defmodule SecretHub.Agent.RuntimeBootstrapper do
           enrollment_opts: keyword(),
           runtime_pid: pid() | nil,
           pending_finalization: map() | nil,
+          renewal_timer: reference() | nil,
+          renewal_task: Task.t() | nil,
+          renewal_failures: non_neg_integer(),
           enrollment_retry_count: non_neg_integer()
         }
 
@@ -187,7 +196,7 @@ defmodule SecretHub.Agent.RuntimeBootstrapper do
       payload: inspect(payload)
     )
 
-    {:noreply, state}
+    {:noreply, schedule_renewal(state, 0)}
   end
 
   def handle_info({:runtime_accepted, payload}, state) do
@@ -201,7 +210,7 @@ defmodule SecretHub.Agent.RuntimeBootstrapper do
 
     case finalize_success(core_url, pending, state.state_dir) do
       :ok ->
-        {:noreply, %{state | pending_finalization: nil}}
+        {:noreply, schedule_renewal(%{state | pending_finalization: nil}, 0)}
 
       {:error, reason} ->
         {:noreply,
@@ -225,7 +234,7 @@ defmodule SecretHub.Agent.RuntimeBootstrapper do
 
     case finalize_success(core_url, pending, state.state_dir) do
       :ok ->
-        {:noreply, %{state | pending_finalization: nil}}
+        {:noreply, schedule_renewal(%{state | pending_finalization: nil}, 0)}
 
       {:error, reason} ->
         {:noreply,
@@ -330,6 +339,82 @@ defmodule SecretHub.Agent.RuntimeBootstrapper do
 
   def handle_info(:enrollment_retry, state), do: {:noreply, state}
 
+  def handle_info(:start_runtime_retry, state), do: handle_continue(:start_runtime, state)
+
+  def handle_info({:timeout, timer, :renew_runtime_certificate}, %{renewal_timer: timer} = state) do
+    {:noreply, check_certificate_renewal(%{state | renewal_timer: nil})}
+  end
+
+  def handle_info({:timeout, _timer, :renew_runtime_certificate}, state), do: {:noreply, state}
+
+  def handle_info({ref, result}, %{renewal_task: %Task{ref: ref}} = state) do
+    Process.demonitor(ref, [:flush])
+    {:noreply, complete_renewal(result, %{state | renewal_task: nil})}
+  end
+
+  def handle_info({:DOWN, ref, :process, _pid, _reason}, %{renewal_task: %Task{ref: ref}} = state) do
+    {:noreply, retry_renewal(%{state | renewal_task: nil}, :renewal_task_failed)}
+  end
+
+  defp check_certificate_renewal(%{state_dir: state_dir} = state) do
+    with {:ok, material} <- IdentityStore.load(state_dir) do
+      if IdentityStore.renewal_candidate?(state_dir, material.certificate_pem) do
+        complete_renewal({:ok, material}, state)
+      else
+        case CertificateRenewal.decision(state_dir, material) do
+          :renew -> request_renewal(state, material)
+          {:wait, delay} -> schedule_renewal(%{state | renewal_failures: 0}, delay)
+          {:error, reason} -> retry_renewal(state, reason)
+        end
+      end
+    else
+      {:error, reason} -> retry_renewal(state, reason)
+    end
+  end
+
+  defp request_renewal(%{runtime_pid: pid, state_dir: state_dir} = state, material) do
+    if Connection.certificate_renewal_ready?(pid) do
+      task =
+        Task.Supervisor.async_nolink(SecretHub.Agent.HostCredentials.Tasks, fn ->
+          CertificateRenewal.renew(state_dir, material, &Connection.renew_certificate(pid, &1))
+        end)
+
+      %{state | renewal_task: task}
+    else
+      schedule_renewal(state, @renewal_recheck_ms)
+    end
+  rescue
+    # Task.Supervisor raises when its bounded children are busy.
+    RuntimeError -> retry_renewal(state, :renewal_task_unavailable)
+  catch
+    :exit, _ -> retry_renewal(state, :renewal_task_unavailable)
+  end
+
+  defp complete_renewal({:ok, material}, state) do
+    Connection.use_renewed_certificate(state.runtime_pid, material)
+    schedule_renewal(%{state | renewal_failures: 0}, @renewal_recheck_ms)
+  end
+
+  defp complete_renewal({:error, reason}, state), do: retry_renewal(state, reason)
+
+  defp retry_renewal(state, reason) do
+    failures = min(state.renewal_failures + 1, 8)
+    delay = finalize_retry_delay_ms(failures)
+    Logger.warning("Agent mTLS certificate renewal will retry", reason: safe_reason(reason))
+    schedule_renewal(%{state | renewal_failures: failures}, delay)
+  end
+
+  defp schedule_renewal(%{renewal_task: nil} = state, delay) do
+    cancel_timer(state.renewal_timer)
+
+    timer =
+      :erlang.start_timer(min(delay, @renewal_recheck_ms), self(), :renew_runtime_certificate)
+
+    %{state | renewal_timer: timer}
+  end
+
+  defp schedule_renewal(state, _delay), do: state
+
   defp enroll_and_start_runtime(state) do
     endpoint = enrollment_endpoint(state)
 
@@ -403,10 +488,20 @@ defmodule SecretHub.Agent.RuntimeBootstrapper do
     bind_pki_identity(material.agent_id)
     configure_app_trust(material)
 
+    callback = callback || runtime_accepted_callback(self())
+
     case start_runtime_process(material, callback, state.state_dir) do
-      {:ok, pid} -> {:noreply, %{state | runtime_pid: pid}}
-      {:error, {:already_started, pid}} -> {:noreply, %{state | runtime_pid: pid}}
-      {:error, reason} -> {:stop, reason, state}
+      {:ok, pid} ->
+        {:noreply, schedule_renewal(%{state | runtime_pid: pid}, 0)}
+
+      {:error, {:already_started, _pid}} ->
+        # The old runtime is linked to its startup coordinator and can still
+        # be stopping when this coordinator is restarted.
+        Process.send_after(self(), :start_runtime_retry, @finalize_retry_base_ms)
+        {:noreply, state}
+
+      {:error, reason} ->
+        {:stop, reason, state}
     end
   end
 

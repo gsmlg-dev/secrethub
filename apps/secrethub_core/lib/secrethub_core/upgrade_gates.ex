@@ -74,7 +74,8 @@ defmodule SecretHub.Core.UpgradeGates do
               "access_audit_v1",
               "local_socket_read_v1",
               "host_credentials_v1",
-              "secret_write_v1"
+              "secret_write_v1",
+              "agent_certificate_renewal_v1"
             ])
         )
         |> Enum.uniq()

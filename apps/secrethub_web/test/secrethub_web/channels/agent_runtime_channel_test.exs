@@ -106,6 +106,168 @@ defmodule SecretHub.Web.AgentRuntimeChannelTest do
     assert connection.metadata.certificate_serial == certificate_serial
   end
 
+  test "renewal with shorter configured TTL preserves the old binding until mTLS join" do
+    original_ttl = Application.fetch_env(:secrethub_core, :agent_certificate_ttl_seconds)
+
+    on_exit(fn ->
+      case original_ttl do
+        {:ok, value} ->
+          Application.put_env(:secrethub_core, :agent_certificate_ttl_seconds, value)
+
+        :error ->
+          Application.delete_env(:secrethub_core, :agent_certificate_ttl_seconds)
+      end
+    end)
+
+    Application.put_env(:secrethub_core, :agent_certificate_ttl_seconds, 90 * 86_400)
+
+    %{certificate: old, cert_der: old_der, enrollment: enrollment} =
+      issue_valid_agent_certificate!()
+
+    Application.put_env(:secrethub_core, :agent_certificate_ttl_seconds, 86_400)
+
+    assert old.canonical_fingerprint == nil
+    agent_id = enrollment.agent_id
+
+    assert {:ok, socket} =
+             connect(AgentTrustedSocket, %{}, connect_info: %{peer_data: %{ssl_cert: old_der}})
+
+    assert {:ok, %{runtime_capabilities: ["agent_certificate_renewal_v1"]}, socket} =
+             subscribe_and_join(socket, AgentRuntimeChannel, "agent:runtime", %{
+               "runtime_capabilities" => ["agent_certificate_renewal_v1"]
+             })
+
+    key = X509.PrivateKey.new_ec(:secp256r1)
+    payload = %{"csr_pem" => renewal_csr(key)}
+
+    ref = push(socket, "agent:certificate:renew", payload)
+
+    assert_reply(
+      ref,
+      :ok,
+      %{
+        certificate_pem: pem,
+        certificate_id: replacement_id,
+        certificate_fingerprint: fingerprint,
+        certificate_serial: serial
+      },
+      2_000
+    )
+
+    replacement = X509.Certificate.from_pem!(pem)
+    assert {:ok, %{valid_until: new_expiry}} = Certificate.from_pem(pem)
+    assert DateTime.compare(new_expiry, old.valid_until) == :lt
+    assert X509.Certificate.public_key(replacement) == X509.PublicKey.derive(key)
+    assert X509.Certificate.subject(replacement, "CN") == [agent_id]
+
+    assert X509.Certificate.extension(replacement, :subject_alt_name) ==
+             X509.Certificate.extension(
+               X509.Certificate.from_pem!(old.certificate_pem),
+               :subject_alt_name
+             )
+
+    assert Agents.authorize_runtime(agent_id, old.id) == :ok
+    assert Agents.authorize_runtime(agent_id, replacement_id) == {:error, :certificate_mismatch}
+    assert Repo.get_by!(Agent, agent_id: agent_id).certificate_id == old.id
+    ref = push(socket, "agent:certificate:renew", payload)
+    assert_reply(ref, :ok, %{certificate_id: ^replacement_id, certificate_pem: ^pem}, 2_000)
+
+    other_key = X509.PrivateKey.new_ec(:secp256r1)
+
+    conflict = push(socket, "agent:certificate:renew", %{"csr_pem" => renewal_csr(other_key)})
+
+    assert_reply(conflict, :error, %{reason: "renewal_pending"}, 2_000)
+
+    invalid = push(socket, "agent:certificate:renew", %{"csr_pem" => "bad CSR"})
+    assert_reply(invalid, :error, %{reason: "invalid_csr"}, 2_000)
+
+    ref = push(socket, "agent:certificate:renew", Map.put(payload, "agent_id", "forged"))
+    assert_reply(ref, :error, %{reason: "invalid_request"}, 2_000)
+
+    [{:Certificate, replacement_der, :not_encrypted}] = :public_key.pem_decode(pem)
+
+    assert {:ok, rejected_socket} =
+             connect(AgentTrustedSocket, %{},
+               connect_info: %{peer_data: %{ssl_cert: replacement_der}}
+             )
+
+    assert {:error, %{reason: "INCOMPATIBLE_VERSION"}} =
+             subscribe_and_join(rejected_socket, AgentRuntimeChannel, "agent:runtime", %{
+               "runtime_capabilities" => "invalid"
+             })
+
+    assert Repo.get_by!(Agent, agent_id: agent_id).certificate_id == old.id
+    assert Agents.authorize_runtime(agent_id, old.id) == :ok
+    assert Repo.get!(Certificate, old.id).revoked == false
+    leave_renewal_channel(socket)
+
+    assert {:ok, replacement_socket} =
+             connect(AgentTrustedSocket, %{},
+               connect_info: %{peer_data: %{ssl_cert: replacement_der}}
+             )
+
+    assert {:ok, %{agent_id: ^agent_id, certificate_id: ^replacement_id}, replacement_socket} =
+             subscribe_and_join(replacement_socket, AgentRuntimeChannel, "agent:runtime")
+
+    assert Agents.authorize_runtime(agent_id, replacement_id) == :ok
+    assert {:error, :certificate_mismatch} = Agents.authorize_runtime(agent_id, old.id)
+    assert Repo.get!(Certificate, old.id).revoked
+
+    assert :error =
+             connect(AgentTrustedSocket, %{}, connect_info: %{peer_data: %{ssl_cert: old_der}})
+
+    assert Repo.get_by!(Agent, agent_id: agent_id).certificate_id == replacement_id
+    assert replacement_socket.assigns.certificate_fingerprint == fingerprint
+    assert replacement_socket.assigns.certificate_serial == serial
+    assert :ok = Agents.mark_disconnected(agent_id, old.id)
+    assert Repo.get_by!(Agent, agent_id: agent_id).status == :trusted_connected
+    leave_renewal_channel(replacement_socket)
+  end
+
+  test "a pending renewal cannot replace an expired, revoked, or superseded enrollment" do
+    %{certificate: old, cert_der: old_der, enrollment: enrollment} =
+      issue_valid_agent_certificate!()
+
+    agent_id = enrollment.agent_id
+
+    assert {:ok, socket} =
+             connect(AgentTrustedSocket, %{}, connect_info: %{peer_data: %{ssl_cert: old_der}})
+
+    assert {:ok, _, socket} =
+             subscribe_and_join(socket, AgentRuntimeChannel, "agent:runtime", %{
+               "runtime_capabilities" => ["agent_certificate_renewal_v1"]
+             })
+
+    key = X509.PrivateKey.new_ec(:secp256r1)
+    ref = push(socket, "agent:certificate:renew", %{"csr_pem" => renewal_csr(key)})
+    assert_reply(ref, :ok, %{certificate_pem: pem}, 2_000)
+    [{:Certificate, replacement_der, :not_encrypted}] = :public_key.pem_decode(pem)
+
+    leave_renewal_channel(socket)
+
+    expired_at = DateTime.utc_now() |> DateTime.add(-1, :second) |> DateTime.truncate(:second)
+    expired = old |> Ecto.Changeset.change(valid_until: expired_at) |> Repo.update!()
+    assert_pending_join_rejected(replacement_der, agent_id, old.id)
+
+    revoked =
+      expired
+      |> Ecto.Changeset.change(valid_until: old.valid_until, revoked: true)
+      |> Repo.update!()
+
+    assert_pending_join_rejected(replacement_der, agent_id, old.id)
+    revoked |> Ecto.Changeset.change(revoked: false) |> Repo.update!()
+
+    agent = Repo.get_by!(Agent, agent_id: agent_id)
+
+    agent
+    |> Ecto.Changeset.change(
+      metadata: Map.put(agent.metadata, "current_enrollment_id", Ecto.UUID.generate())
+    )
+    |> Repo.update!()
+
+    assert_pending_join_rejected(replacement_der, agent_id, old.id)
+  end
+
   test "negotiated audit ingestion binds identity, commits before ack and deduplicates replay" do
     %{cert_der: cert_der, enrollment: enrollment} = issue_valid_agent_certificate!()
 
@@ -1807,6 +1969,25 @@ defmodule SecretHub.Web.AgentRuntimeChannelTest do
     assert_reply(ref3, :ok, bundle2, 1_000)
     assert bundle2["last_accepted_sequence"] == 100
   end
+
+  defp leave_renewal_channel(socket) do
+    Process.unlink(socket.channel_pid)
+    monitor = Process.monitor(socket.channel_pid)
+    assert_reply(leave(socket), :ok, _, 2_000)
+    assert_receive {:DOWN, ^monitor, :process, _pid, _reason}, 2_000
+  end
+
+  defp assert_pending_join_rejected(cert_der, agent_id, old_id) do
+    assert {:ok, socket} =
+             connect(AgentTrustedSocket, %{}, connect_info: %{peer_data: %{ssl_cert: cert_der}})
+
+    assert {:error, %{reason: "runtime_not_authorized"}} =
+             subscribe_and_join(socket, AgentRuntimeChannel, "agent:runtime")
+
+    assert Repo.get_by!(Agent, agent_id: agent_id).certificate_id == old_id
+  end
+
+  defp renewal_csr(key), do: X509.CSR.new(key, "/CN=ignored") |> X509.CSR.to_pem()
 
   defp issue_valid_agent_certificate! do
     ssh_private_key = :public_key.generate_key({:rsa, 2048, 65_537})

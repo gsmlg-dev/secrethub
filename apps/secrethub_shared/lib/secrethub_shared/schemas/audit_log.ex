@@ -382,6 +382,8 @@ defmodule SecretHub.Shared.Schemas.AuditLog do
       # Authentication events
       "auth.agent_bootstrap",
       "auth.agent_certificate_issued",
+      "auth.agent_certificate_renewal_issued",
+      "auth.agent_certificate_renewal_activated",
       "auth.agent_login",
       "auth.admin_login",
       "auth.app_certificate_issuance_allowed",

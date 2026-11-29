@@ -3,6 +3,12 @@ defmodule SecretHub.Agent.IdentityStore do
   Persists and loads trusted Agent runtime identity material.
   """
 
+  alias SecretHub.Agent.{CertificateRenewal, TLSIdentity}
+  alias SecretHub.Shared.Schemas.Certificate
+
+  @renewal_file "agent-certificate-renewal.json"
+  @rejected_renewal_retry_seconds 300
+
   @derive {Inspect, except: [:private_key_pem]}
   defstruct [
     :agent_id,
@@ -35,7 +41,7 @@ defmodule SecretHub.Agent.IdentityStore do
   """
   @spec write(Path.t(), map()) :: :ok | {:error, term()}
   def write(state_dir, material) when is_map(material) do
-    :global.trans({{__MODULE__, Path.expand(state_dir)}, self()}, fn ->
+    locked(state_dir, fn ->
       do_write(state_dir, material)
     end)
   end
@@ -58,6 +64,28 @@ defmodule SecretHub.Agent.IdentityStore do
   """
   @spec load(Path.t()) :: {:ok, t()} | {:error, :missing_trusted_material | term()}
   def load(state_dir) do
+    load(state_dir, &sync_directory/1)
+  end
+
+  @doc false
+  def load(state_dir, ensure_durable) do
+    locked(state_dir, fn -> do_load(state_dir, ensure_durable) end)
+  end
+
+  defp do_load(state_dir, ensure_durable \\ &sync_directory/1) do
+    with {:ok, material} <- load_original(state_dir),
+         {:ok, journal} <- read_renewal(state_dir),
+         :ok <- ensure_renewal_durable(state_dir, journal, ensure_durable) do
+      apply_renewal(material, journal)
+    end
+  end
+
+  # A writer may have been interrupted after the rename but before fsync.
+  # Both the CSR's key and the staged leaf must survive the next Core action.
+  defp ensure_renewal_durable(_dir, nil, _sync), do: :ok
+  defp ensure_renewal_durable(dir, _journal, sync), do: sync.(dir)
+
+  defp load_original(state_dir) do
     with :ok <- ensure_trusted_files(state_dir),
          :ok <- ensure_secure_permissions(state_dir),
          {:ok, certificate_pem} <- read_text(state_dir, :certificate_pem),
@@ -87,7 +115,13 @@ defmodule SecretHub.Agent.IdentityStore do
   """
   @spec delete_trusted_material(Path.t()) :: :ok | {:error, term()}
   def delete_trusted_material(state_dir) do
-    Enum.reduce_while(@trusted_files, :ok, fn {_key, {file, _mode}}, :ok ->
+    locked(state_dir, fn -> delete_material_files(state_dir) end)
+  end
+
+  defp delete_material_files(state_dir) do
+    files = [@renewal_file | Enum.map(@trusted_files, fn {_key, {file, _mode}} -> file end)]
+
+    Enum.reduce_while(files, :ok, fn file, :ok ->
       path = Path.join(state_dir, file)
 
       case File.rm(path) do
@@ -98,13 +132,231 @@ defmodule SecretHub.Agent.IdentityStore do
     end)
   end
 
+  @doc false
+  def begin_renewal(state_dir, %__MODULE__{} = current, generate) do
+    locked(state_dir, fn ->
+      with {:ok, %{certificate_pem: certificate}} when certificate == current.certificate_pem <-
+             do_load(state_dir),
+           {:ok, journal} <- read_renewal(state_dir) do
+        begin_renewal(state_dir, current, journal, generate)
+      else
+        {:ok, _} -> {:error, :stale_certificate}
+        {:error, _} = error -> error
+      end
+    end)
+  end
+
+  defp begin_renewal(state_dir, current, nil, generate) do
+    with {:ok, %TLSIdentity{} = request} <- generate.() do
+      journal = %{
+        "agent_id" => current.agent_id,
+        "previous_fingerprint" => Certificate.fingerprint_from_pem(current.certificate_pem),
+        "csr_pem" => request.csr_pem,
+        "private_key_pem" => request.private_key_pem
+      }
+
+      with :ok <- write_renewal(state_dir, journal), do: {:ok, request}
+    end
+  end
+
+  defp begin_renewal(_dir, _current, %{"csr_pem" => csr, "private_key_pem" => key}, _generate),
+    do: {:ok, %TLSIdentity{csr_pem: csr, private_key_pem: key}}
+
+  @doc false
+  def save_renewal(state_dir, %__MODULE__{} = current, csr_pem, certificate, metadata) do
+    locked(state_dir, fn ->
+      with {:ok, %{certificate_pem: previous}} when previous == current.certificate_pem <-
+             do_load(state_dir),
+           {:ok, %{"csr_pem" => ^csr_pem} = journal} <- read_renewal(state_dir),
+           :ok <- retry_replacement(journal, certificate),
+           staged =
+             journal
+             |> Map.drop(["rejected_fingerprint", "retry_after"])
+             |> Map.merge(%{"certificate_pem" => certificate, "metadata" => metadata}),
+           :ok <- write_renewal(state_dir, staged) do
+        do_load(state_dir)
+      else
+        {:ok, _} -> {:error, :stale_certificate}
+        {:error, _} = error -> error
+      end
+    end)
+  end
+
+  @doc false
+  def renewal_candidate?(state_dir, certificate_pem) do
+    match?({:ok, %{"certificate_pem" => ^certificate_pem}}, read_renewal(state_dir))
+  end
+
+  @doc false
+  def confirm_renewal(state_dir, certificate_pem) do
+    locked(state_dir, fn ->
+      case read_renewal(state_dir) do
+        {:ok, %{"certificate_pem" => ^certificate_pem, "previous_fingerprint" => previous}} ->
+          compact_renewal(state_dir, previous)
+
+        {:ok, _} ->
+          :ok
+
+        {:error, _} = error ->
+          error
+      end
+    end)
+  end
+
+  @doc false
+  def previous_for_renewal(state_dir, candidate) do
+    locked(state_dir, fn ->
+      with {:ok, original, _journal} <- find_previous_for_renewal(state_dir, candidate) do
+        {:ok, original}
+      end
+    end)
+  end
+
+  @doc false
+  def defer_renewal(state_dir, accepted_original, candidate) do
+    locked(state_dir, fn ->
+      with {:ok, %{certificate_pem: ^accepted_original}, journal} <-
+             find_previous_for_renewal(state_dir, candidate) do
+        request =
+          journal
+          |> Map.drop(["certificate_pem", "metadata"])
+          |> Map.merge(%{
+            "rejected_fingerprint" => Certificate.fingerprint_from_pem(candidate),
+            "retry_after" => System.system_time(:second) + @rejected_renewal_retry_seconds
+          })
+
+        write_renewal(state_dir, request)
+      else
+        {:ok, _, _} -> {:error, :stale_certificate}
+        {:error, _} = error -> error
+      end
+    end)
+  end
+
+  defp retry_replacement(
+         %{"rejected_fingerprint" => fingerprint, "retry_after" => retry_after},
+         candidate
+       )
+       when is_integer(retry_after) do
+    if System.system_time(:second) < retry_after and
+         Certificate.fingerprint_from_pem(candidate) == fingerprint do
+      {:error, :replacement_recently_rejected}
+    else
+      :ok
+    end
+  end
+
+  defp retry_replacement(_journal, _candidate), do: :ok
+
+  defp find_previous_for_renewal(state_dir, candidate) do
+    with {:ok, original} <- load_original(state_dir),
+         {:ok, %{"certificate_pem" => ^candidate, "previous_fingerprint" => previous} = journal} <-
+           read_renewal(state_dir),
+         true <- original.agent_id == journal["agent_id"],
+         true <- Certificate.fingerprint_from_pem(original.certificate_pem) == previous do
+      {:ok, original, journal}
+    else
+      _ -> {:error, :previous_certificate_unavailable}
+    end
+  end
+
+  defp compact_renewal(state_dir, previous) do
+    with {:ok, material} <- do_load(state_dir),
+         :ok <- atomic_write(state_dir, "agent-cert.pem", material.certificate_pem, 0o644),
+         :ok <- atomic_write(state_dir, "agent-key.pem", material.private_key_pem, 0o600),
+         {:ok, encoded} <- Jason.encode(material.identity),
+         :ok <- atomic_identity_write(state_dir, encoded),
+         :ok <- File.rm(Path.join(state_dir, @renewal_file)),
+         :ok <- sync_directory(state_dir) do
+      CertificateRenewal.clear_trigger(state_dir, previous)
+    end
+  end
+
+  defp read_renewal(state_dir) do
+    path = Path.join(state_dir, @renewal_file)
+
+    case File.lstat(path) do
+      {:ok, %{type: :regular, mode: mode, size: size}}
+      when Bitwise.band(mode, 0o777) == 0o600 and size in 1..65_536 ->
+        with {:ok, data} <- File.read(path),
+             {:ok, journal} <- Jason.decode(data),
+             true <- valid_renewal_record?(journal) do
+          {:ok, journal}
+        else
+          _ -> {:error, :invalid_certificate_renewal_state}
+        end
+
+      {:error, :enoent} ->
+        {:ok, nil}
+
+      _ ->
+        {:error, :invalid_certificate_renewal_state}
+    end
+  end
+
+  defp valid_renewal_record?(
+         %{
+           "agent_id" => id,
+           "previous_fingerprint" => previous,
+           "csr_pem" => csr,
+           "private_key_pem" => key
+         } = journal
+       )
+       when is_binary(id) and is_binary(previous) and is_binary(csr) and is_binary(key) do
+    case journal do
+      %{"certificate_pem" => certificate, "metadata" => metadata} ->
+        is_binary(certificate) and is_map(metadata)
+
+      %{"certificate_pem" => _} ->
+        false
+
+      _ ->
+        true
+    end
+  end
+
+  defp valid_renewal_record?(_), do: false
+
+  defp apply_renewal(material, nil), do: {:ok, material}
+
+  defp apply_renewal(material, journal) do
+    current = Certificate.fingerprint_from_pem(material.certificate_pem)
+    replacement = Map.get(journal, "certificate_pem")
+
+    if journal["agent_id"] == material.agent_id and
+         (journal["previous_fingerprint"] == current or
+            (is_binary(replacement) and material.certificate_pem == replacement)) do
+      case journal do
+        %{"certificate_pem" => pem, "private_key_pem" => key, "metadata" => metadata} ->
+          {:ok,
+           %{
+             material
+             | certificate_pem: pem,
+               private_key_pem: key,
+               identity: Map.merge(material.identity, metadata)
+           }}
+
+        _ ->
+          {:ok, material}
+      end
+    else
+      {:error, :invalid_certificate_renewal_state}
+    end
+  end
+
+  defp write_renewal(state_dir, journal) do
+    with {:ok, encoded} <- Jason.encode(journal) do
+      atomic_write(state_dir, @renewal_file, encoded, 0o600)
+    end
+  end
+
   def persist_minimum_uds_auth_version(state_dir, floor) when floor in [1, 2] do
-    :global.trans({{__MODULE__, Path.expand(state_dir)}, self()}, fn ->
-      with {:ok, material} <- load(state_dir),
-           current = Map.get(material.identity, "minimum_uds_auth_version", 1),
+    locked(state_dir, fn ->
+      with {:ok, _material} <- do_load(state_dir),
+           {:ok, identity} <- read_json(state_dir, :identity),
+           current = Map.get(identity, "minimum_uds_auth_version", 1),
            next = max(current, floor),
-           {:ok, encoded} <-
-             Jason.encode(Map.put(material.identity, "minimum_uds_auth_version", next)),
+           {:ok, encoded} <- Jason.encode(Map.put(identity, "minimum_uds_auth_version", next)),
            :ok <- atomic_identity_write(state_dir, encoded) do
         {:ok, next}
       end
@@ -112,6 +364,9 @@ defmodule SecretHub.Agent.IdentityStore do
   end
 
   def persist_minimum_uds_auth_version(_, _), do: {:error, :invalid_auth_floor}
+
+  defp locked(state_dir, fun),
+    do: :global.trans({{__MODULE__, Path.expand(state_dir)}, self()}, fun)
 
   defp preserve_auth_floor(state_dir, material) do
     case read_json(state_dir, :identity) do
@@ -153,31 +408,42 @@ defmodule SecretHub.Agent.IdentityStore do
   defp validate_auth_floor(_), do: {:error, :invalid_auth_floor}
 
   defp atomic_identity_write(state_dir, encoded) do
-    path = Path.join(state_dir, "identity.json")
+    atomic_write(state_dir, "identity.json", encoded, 0o644)
+  end
+
+  defp atomic_write(state_dir, filename, contents, mode) do
+    path = Path.join(state_dir, filename)
     temporary = path <> "." <> Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false)
 
     try do
       with {:ok, fd} <- :file.open(to_charlist(temporary), [:write, :binary, :raw, :exclusive]) do
         result =
           try do
-            with :ok <- :file.write(fd, encoded), do: :file.sync(fd)
+            with :ok <- File.chmod(temporary, mode),
+                 :ok <- :file.write(fd, contents) do
+              :file.sync(fd)
+            end
           after
             :file.close(fd)
           end
 
         with :ok <- result,
-             :ok <- File.chmod(temporary, 0o644),
-             :ok <- File.rename(temporary, path),
-             {:ok, directory} <- :file.open(to_charlist(state_dir), [:read, :raw, :directory]) do
-          try do
-            :file.sync(directory)
-          after
-            :file.close(directory)
-          end
+             :ok <- File.rename(temporary, path) do
+          sync_directory(state_dir)
         end
       end
     after
       File.rm(temporary)
+    end
+  end
+
+  defp sync_directory(state_dir) do
+    with {:ok, directory} <- :file.open(to_charlist(state_dir), [:read, :raw, :directory]) do
+      try do
+        :file.sync(directory)
+      after
+        :file.close(directory)
+      end
     end
   end
 

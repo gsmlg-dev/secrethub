@@ -46,8 +46,8 @@ defmodule SecretHub.Core.PKI.Issuer do
     end
   end
 
-  def issue_agent_certificate_from_csr(enrollment, csr) do
-    with {:ok, ca, ca_key} <- active_signing_ca_with_key(),
+  def issue_agent_certificate_from_csr(enrollment, csr, previous_certificate \\ nil) do
+    with {:ok, ca, ca_key} <- active_signing_ca_with_key(previous_certificate),
          cert <- build_certificate(enrollment, csr, ca, ca_key),
          cert_pem <- X509.Certificate.to_pem(cert),
          {:ok, attrs} <- Certificate.from_pem(cert_pem) do
@@ -70,25 +70,41 @@ defmodule SecretHub.Core.PKI.Issuer do
         ssh_host_key_fingerprint: enrollment.ssh_host_key_fingerprint,
         entity_id: enrollment.agent_id,
         entity_type: "agent",
-        metadata: %{
-          "san_uri" => get_in(enrollment.required_csr_fields, ["san", "uri"]) || [],
-          "san_dns" => get_in(enrollment.required_csr_fields, ["san", "dns"]) || [],
-          "extended_key_usage" => ["clientAuth"]
-        }
+        metadata: agent_certificate_metadata(enrollment, previous_certificate)
       })
       |> Repo.insert()
     end
   end
 
-  defp active_signing_ca_with_key do
+  defp agent_certificate_metadata(enrollment, previous_certificate) do
+    metadata = %{
+      "san_uri" => get_in(enrollment.required_csr_fields, ["san", "uri"]) || [],
+      "san_dns" => get_in(enrollment.required_csr_fields, ["san", "dns"]) || [],
+      "extended_key_usage" => ["clientAuth"]
+    }
+
+    case previous_certificate do
+      nil -> metadata
+      %Certificate{id: id} -> Map.put(metadata, "replaces_certificate_id", id)
+    end
+  end
+
+  defp active_signing_ca_with_key(previous_certificate \\ nil) do
     with {:ok, ca} <- RootCA.active_ca(),
+         :ok <- verify_renewal_issuer(ca, previous_certificate),
          {:ok, ca_key} <- decrypt_private_key(ca.private_key_encrypted) do
       {:ok, ca, ca_key}
     else
       {:error, :no_active_ca} -> {:error, :no_active_ca}
+      {:error, :issuer_changed} -> {:error, :issuer_changed}
       {:error, _reason} -> {:error, :ca_private_key_unavailable}
     end
   end
+
+  defp verify_renewal_issuer(_ca, nil), do: :ok
+
+  defp verify_renewal_issuer(%Certificate{id: id}, %Certificate{issuer_id: id}), do: :ok
+  defp verify_renewal_issuer(_ca, _previous_certificate), do: {:error, :issuer_changed}
 
   defp build_certificate(enrollment, csr, ca, ca_key) do
     san_uri =

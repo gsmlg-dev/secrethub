@@ -369,6 +369,7 @@ The state directory contains:
 | `connect-info.json` | Core-advertised runtime endpoint and connection settings |
 | `identity.json` | Core-issued Agent ID and identity metadata |
 | `pending.json` | Pending credential; mode `0600`, removed after finalization |
+| `agent-certificate-renewal.json` | In-progress renewal, including the new private key. Mode `0600`. The Agent removes it after handover. |
 
 Subsequent starts reuse this state. Preflight rejects partial or damaged
 identity instead of silently enrolling a replacement. Preserve the directory
@@ -377,6 +378,42 @@ for investigation and recovery; do not delete it to hide a startup failure.
 Confirm the Agent is connected in `/admin/agents` and its heartbeat advances.
 A running process, passing preflight, or local socket health check alone does
 not prove Core connectivity or authorization to read a secret.
+
+### Agent mTLS certificate rotation
+
+Upgrade Core first, then the Agents. When both negotiate
+`agent_certificate_renewal_v1`, the Agent automatically generates a new TLS
+key and requests a client certificate at 70 percent of the current certificate's
+lifetime (about day 21 for a 30-day certificate). Core needs an unsealed Vault
+and the original signing CA to issue the replacement. The Agent retries
+temporary failures using its persisted request. Keep the private state
+directory across restarts and upgrades so it can finish the handover.
+
+For an early rotation during rollout, run the following as the Agent service
+user in its private state directory. The marker applies only to
+the certificate whose DER SHA-256 it contains. The running Agent checks it
+within a minute.
+
+```bash
+cd /var/lib/secrethub-agent || exit 1
+umask 077
+python3 - <<'PY'
+import hashlib
+import ssl
+from pathlib import Path
+
+der = ssl.PEM_cert_to_DER_cert(Path("agent-cert.pem").read_text())
+with Path("renew-certificate").open("x") as marker:
+    print(hashlib.sha256(der).hexdigest(), file=marker)
+PY
+```
+
+Verify that `agent-cert.pem` has a new fingerprint and public key and that its
+validity matches the current issuance policy. Core should show the same Agent ID and enrollment, a fresh
+heartbeat, the replacement bound to the Agent and the old leaf revoked.
+Existing SSH authorizations should still work. An already expired or revoked
+leaf requires operator-approved re-enrollment. The Core listener's server
+certificate has a [separate provisioning procedure](runtime-server-certificate.md).
 
 ## Troubleshooting
 

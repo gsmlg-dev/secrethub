@@ -27,6 +27,7 @@ defmodule SecretHub.Core.Agents do
     :disconnected
   ]
   @runtime_authorized_statuses [:active, :trusted_connected]
+  @runtime_disconnectable_statuses [:active, :trusted_connected, :connect_info_delivered]
 
   @doc """
   Bootstrap a new agent using RoleID/SecretID authentication.
@@ -80,7 +81,7 @@ defmodule SecretHub.Core.Agents do
   def mark_disconnected(agent_id) do
     case Repo.get_by(Agent, agent_id: agent_id) do
       %Agent{status: status} = agent
-      when status in [:active, :trusted_connected, :connect_info_delivered] ->
+      when status in @runtime_disconnectable_statuses ->
         agent
         |> Ecto.Changeset.change(%{
           status: :disconnected,
@@ -94,6 +95,20 @@ defmodule SecretHub.Core.Agents do
       nil ->
         {:error, "Agent not found"}
     end
+  end
+
+  @doc "Mark a runtime channel disconnected only if its certificate is still bound."
+  def mark_disconnected(agent_id, certificate_id) when is_binary(certificate_id) do
+    now = DateTime.utc_now() |> DateTime.truncate(:second)
+
+    from(a in Agent,
+      where:
+        a.agent_id == ^agent_id and a.certificate_id == ^certificate_id and
+          a.status in ^@runtime_disconnectable_statuses
+    )
+    |> Repo.update_all(set: [status: :disconnected, last_seen_at: now, updated_at: now])
+
+    :ok
   end
 
   @doc """
