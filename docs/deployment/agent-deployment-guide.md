@@ -389,21 +389,25 @@ and the original signing CA to issue the replacement. The Agent retries
 temporary failures using its persisted request. Keep the private state
 directory across restarts and upgrades so it can finish the handover.
 
-For an early rotation during rollout, run the following as the Agent service
-user in its private state directory. The marker applies only to
-the certificate whose DER SHA-256 it contains. The running Agent checks it
-within a minute.
+For an early rotation, run the following in a root shell on the Agent host.
+Use the configured state directory. On NixOS, systemd can map the directory
+owner to the Agent UID only inside the service's mount namespace. Giving the
+marker the same owner as the directory makes it readable in that namespace.
+The Agent checks the marker within a minute and rotates the matching leaf.
 
 ```bash
 cd /var/lib/secrethub-agent || exit 1
 umask 077
 python3 - <<'PY'
 import hashlib
+import os
 import ssl
 from pathlib import Path
 
+owner = Path(".").stat()
 der = ssl.PEM_cert_to_DER_cert(Path("agent-cert.pem").read_text())
 with Path("renew-certificate").open("x") as marker:
+    os.fchown(marker.fileno(), owner.st_uid, owner.st_gid)
     print(hashlib.sha256(der).hexdigest(), file=marker)
 PY
 ```
