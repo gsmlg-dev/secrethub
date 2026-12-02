@@ -15,6 +15,7 @@ defmodule SecretHub.Shared.Schemas.AuditLog do
   use Ecto.Schema
   alias SecretHub.Shared.AccessAudit.{Checkpoint, Event}
   alias SecretHub.Shared.HumanAuditEvidence
+  alias SecretHub.Shared.Kubernetes.WorkloadRequest
   import Ecto.Changeset
 
   @primary_key {:id, :id, autogenerate: true}
@@ -341,6 +342,7 @@ defmodule SecretHub.Shared.Schemas.AuditLog do
     |> validate_hash_version_event_type()
     |> validate_access_audit_evidence()
     |> validate_access_retention_evidence()
+    |> validate_kubernetes_binding_evidence()
     |> validate_human_evidence()
     |> validate_upgrade_gate_evidence()
     |> validate_client_auth_pki_evidence()
@@ -409,6 +411,7 @@ defmodule SecretHub.Shared.Schemas.AuditLog do
       "policy.updated",
       "policy.deleted",
       "policy.bound",
+      "kubernetes.binding_changed",
       # SSH management and runtime views (no keys or signing payloads)
       "ssh.configuration",
       "ssh.identities",
@@ -491,7 +494,8 @@ defmodule SecretHub.Shared.Schemas.AuditLog do
       @upgrade_event_types ++
         @acme_events ++
         @client_auth_pki_event_types ++
-        ["access.observed", "access.retention_checkpoint"] ++ HumanAuditEvidence.events()
+        ["access.observed", "access.retention_checkpoint", "kubernetes.binding_changed"] ++
+        HumanAuditEvidence.events()
 
     cond do
       event_type in v2_supported_event_types and hash_version != 2 ->
@@ -504,6 +508,41 @@ defmodule SecretHub.Shared.Schemas.AuditLog do
         changeset
     end
   end
+
+  defp validate_kubernetes_binding_evidence(changeset) do
+    if get_field(changeset, :event_type) == "kubernetes.binding_changed" do
+      validate_kubernetes_binding_data(changeset, get_field(changeset, :event_data))
+    else
+      changeset
+    end
+  end
+
+  defp validate_kubernetes_binding_data(
+         changeset,
+         %{
+           "action" => action,
+           "kind" => kind,
+           "id" => id,
+           "revision" => revision,
+           "enabled" => enabled
+         } =
+           evidence
+       )
+       when map_size(evidence) == 5 and action in ~w(created updated policy_created) and
+              kind in ~w(clusters nodes workloads) and is_integer(revision) and revision > 0 and
+              is_boolean(enabled) do
+    if WorkloadRequest.uuid?(id), do: changeset, else: invalid_binding_evidence(changeset)
+  end
+
+  defp validate_kubernetes_binding_data(changeset, _), do: invalid_binding_evidence(changeset)
+
+  defp invalid_binding_evidence(changeset),
+    do:
+      add_error(
+        changeset,
+        :event_data,
+        "must contain exactly validated Kubernetes binding evidence"
+      )
 
   defp validate_access_audit_evidence(changeset) do
     if get_field(changeset, :event_type) == "access.observed" do

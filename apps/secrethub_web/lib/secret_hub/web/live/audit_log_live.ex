@@ -300,7 +300,7 @@ defmodule SecretHub.Web.AuditLogLive do
             <thead>
               <tr>
                 <th scope="col">Started (UTC)</th><th scope="col">Request / Agent</th><th scope="col">
-                  Application provenance
+                  Principal provenance
                 </th><th scope="col">Secret</th><th scope="col">Outcome / reason</th><th scope="col">
                   Attempts / cache
                 </th>
@@ -315,9 +315,13 @@ defmodule SecretHub.Web.AuditLogLive do
                   </div>
                 </td>
                 <td>
-                  <div class="font-mono">{request.application_id || "Unattributed"}</div>{identity_label(
-                    request.attribution
-                  )}
+                  <div :if={request.principal_type == "kubernetes_workload"} class="font-mono">
+                    {request.kubernetes_namespace || "Kubernetes workload"}
+                  </div>
+                  <div :if={!request.principal_type} class="font-mono">
+                    {request.application_id || "Unattributed"}
+                  </div>
+                  {identity_label(request.attribution)}
                   <div :if={request.identity_status == "unverified"}>Unverified identity</div>
                 </td>
                 <td class="font-mono">{request.secret_path || "Unknown"}</td>
@@ -376,11 +380,26 @@ defmodule SecretHub.Web.AuditLogLive do
                 "identity_status"
               ]}
             </div>
-            <div class="font-mono break-all">
+            <div
+              :if={observation.envelope["principal_type"] != "kubernetes_workload"}
+              class="font-mono break-all"
+            >
               Agent: {observation.envelope["agent_id"] || "None"}; application: {observation.envelope[
                 "application_id"
               ] || "Unattributed"}; secret: {observation.envelope["secret_path"] || "Unknown"}
             </div>
+            <dl
+              :if={observation.envelope["principal_type"] == "kubernetes_workload"}
+              class="font-mono break-all"
+            >
+              <div
+                :for={{field, label} <- workload_evidence_fields()}
+                :if={observation.envelope[field]}
+                class="flex flex-wrap gap-x-2"
+              >
+                <dt>{label}</dt><dd>{observation.envelope[field]}</dd>
+              </div>
+            </dl>
             <div>
               Outcome: {observation.envelope["outcome"]}; reason: {observation.envelope["reason_code"]}; cache: {observation.envelope[
                 "cache_status"
@@ -600,8 +619,24 @@ defmodule SecretHub.Web.AuditLogLive do
     do: "Independently Core-verified application certificate"
 
   defp identity_label("agent_certificate"), do: "Agent-attested application certificate"
+  defp identity_label("agent_kubernetes"), do: "Agent-attested Kubernetes workload"
   defp identity_label("token"), do: "Token identity; no verified application"
   defp identity_label(_), do: "Unverified / unattributed"
+
+  defp workload_evidence_fields do
+    [
+      {"agent_id", "Agent"},
+      {"secret_path", "Secret"},
+      {"workload_binding_id", "Workload binding"},
+      {"cluster_id", "Cluster"},
+      {"node_uid", "Node UID"},
+      {"kubernetes_namespace", "Kubernetes namespace"},
+      {"service_account_uid", "ServiceAccount UID"},
+      {"pod_uid", "Pod UID"},
+      {"client_correlation_id", "Mount"}
+    ]
+  end
+
   defp timestamp(nil), do: "Unknown"
   defp timestamp(%DateTime{} = datetime), do: DateTime.to_iso8601(datetime)
   defp timestamp(%NaiveDateTime{} = datetime), do: NaiveDateTime.to_iso8601(datetime) <> "Z"

@@ -4,7 +4,10 @@ defmodule SecretHub.Core.AccessAudit.Queries do
   alias SecretHub.Core.AccessAudit.{Observation, Producer, Request, Retention}
   alias SecretHub.Core.Repo
   alias SecretHub.Shared.Schemas.Agent
-  @filters ~w(application_id agent_id secret_path outcome reason_code from to cursor limit)
+  @uuid_filters ~w(application_id workload_binding_id cluster_id client_correlation_id)
+  @text_filters ~w(agent_id secret_path reason_code kubernetes_namespace)
+  @projection_filters @uuid_filters ++ @text_filters ++ ~w(outcome principal_type)
+  @filters @projection_filters ++ ~w(from to cursor limit)
   @outcomes ~w(success denied error unknown incomplete)
 
   def requests(filters \\ %{}) do
@@ -39,7 +42,11 @@ defmodule SecretHub.Core.AccessAudit.Queries do
   def applications(filters \\ %{}) do
     with {:ok, query, _} <- query(filters) do
       query =
-        from(r in query, where: not is_nil(r.application_id) and r.identity_status == "verified")
+        from(r in query,
+          where:
+            not is_nil(r.application_id) and r.identity_status == "verified" and
+              is_nil(r.principal_type)
+        )
 
       {:ok, grouped(query, [:application_id, :attribution])}
     end
@@ -223,7 +230,7 @@ defmodule SecretHub.Core.AccessAudit.Queries do
         )
 
       query =
-        ~w(application_id agent_id secret_path outcome reason_code)
+        @projection_filters
         |> Enum.map(&{&1, parsed[&1]})
         |> Enum.reject(fn {_, value} -> is_nil(value) end)
         |> Enum.reduce(query, &filter_request/2)
@@ -292,18 +299,23 @@ defmodule SecretHub.Core.AccessAudit.Queries do
          {:ok, from} <- datetime(parsed["from"], DateTime.add(to, -86_400)),
          true <- DateTime.compare(from, to) == :lt and DateTime.diff(to, from) <= 31 * 86_400,
          {:ok, limit} <- limit(parsed["limit"]),
-         true <- Enum.all?(~w(agent_id secret_path reason_code), &valid_text?(parsed[&1])),
+         true <- Enum.all?(@text_filters, &valid_text?(parsed[&1])),
          true <- is_nil(parsed["outcome"]) or parsed["outcome"] in @outcomes,
-         {:ok, app_id} <- uuid(parsed["application_id"]) do
-      {:ok,
-       parsed
-       |> Map.put("from", from)
-       |> Map.put("to", to)
-       |> Map.put("limit", limit)
-       |> Map.put("application_id", app_id)}
+         true <- parsed["principal_type"] in [nil, "kubernetes_workload"],
+         {:ok, parsed} <- parse_uuid_filters(parsed) do
+      {:ok, Map.merge(parsed, %{"from" => from, "to" => to, "limit" => limit})}
     else
       _ -> {:error, :invalid_filter}
     end
+  end
+
+  defp parse_uuid_filters(filters) do
+    Enum.reduce_while(@uuid_filters, {:ok, filters}, fn key, {:ok, acc} ->
+      case uuid(acc[key]) do
+        {:ok, id} -> {:cont, {:ok, Map.put(acc, key, id)}}
+        :error -> {:halt, :error}
+      end
+    end)
   end
 
   defp datetime(nil, default), do: {:ok, default}

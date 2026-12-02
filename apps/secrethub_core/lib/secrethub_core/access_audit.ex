@@ -15,6 +15,8 @@ defmodule SecretHub.Core.AccessAudit do
   @core_producer "00000000-0000-4000-8000-000000000001"
   @lock "secrethub:access-audit:v1"
   @max_request_observations 1000
+  @workload_identity_fields ~w(principal_type workload_binding_id cluster_id node_uid
+    kubernetes_namespace service_account_uid pod_uid)a
 
   defdelegate requests(filters \\ %{}), to: Queries
   defdelegate summary(filters \\ %{}), to: Queries
@@ -31,6 +33,28 @@ defmodule SecretHub.Core.AccessAudit do
 
   @doc "Rebuild one retained request projection from its immutable observations."
   defdelegate rebuild_request(namespace, request_id), to: Rebuild
+
+  @doc "Check that workload audit ingestion can persist its request projection."
+  def workload_schema_ready? do
+    case Repo.query(
+           """
+           SELECT EXISTS (
+             SELECT 1 FROM pg_attribute
+             WHERE attrelid = to_regclass('access_audit_requests')
+               AND attname = 'principal_type' AND NOT attisdropped
+           )
+           """,
+           [],
+           timeout: 2_000
+         ) do
+      {:ok, %{rows: [[true]]}} -> true
+      _ -> false
+    end
+  rescue
+    _ in [Postgrex.Error, DBConnection.ConnectionError] -> false
+  catch
+    :exit, _ -> false
+  end
 
   @doc "Validate and atomically ingest an authenticated Agent's bounded batch."
   def ingest(identity, events, health \\ nil)
@@ -126,16 +150,26 @@ defmodule SecretHub.Core.AccessAudit do
   defp validate_batch([], _, health) when is_map(health), do: {:ok, []}
 
   defp validate_batch(events, agent_id, _) when is_list(events) and length(events) in 1..100 do
-    if byte_size(Jason.encode!(events)) > 131_072 do
-      {:error, :batch_too_large}
-    else
-      validate_events(events, agent_id)
+    with :ok <- validate_batch_size(events),
+         {:ok, normalized} <- validate_events(events, agent_id),
+         :ok <- validate_workload_batch_size(normalized) do
+      {:ok, normalized}
     end
   rescue
     _ in [Protocol.UndefinedError, Jason.EncodeError] -> {:error, :invalid_batch}
   end
 
   defp validate_batch(_, _, _), do: {:error, :invalid_batch}
+
+  defp validate_workload_batch_size(events) do
+    if Enum.any?(events, &(&1["schema_version"] == 3)), do: validate_batch_size(events), else: :ok
+  end
+
+  defp validate_batch_size(events) do
+    if byte_size(Jason.encode!(events)) > Event.max_batch_bytes(),
+      do: {:error, :batch_too_large},
+      else: :ok
+  end
 
   defp validate_events(events, agent_id) do
     Enum.reduce_while(events, {:ok, []}, fn event, {:ok, acc} ->
@@ -331,7 +365,7 @@ defmodule SecretHub.Core.AccessAudit do
     attrs = projection_attrs(ns, request_id, observations)
 
     Repo.insert_all(Request, [attrs],
-      on_conflict: {:replace_all_except, [:id]},
+      on_conflict: {:replace, Map.keys(attrs) -- [:namespace, :request_id]},
       conflict_target: [:namespace, :request_id]
     )
   end
@@ -345,7 +379,7 @@ defmodule SecretHub.Core.AccessAudit do
     incomplete = is_nil(delivery) or delivery["outcome"] == "unknown"
     outcome = if incomplete, do: "incomplete", else: delivery["outcome"]
 
-    %{
+    attrs = %{
       namespace: ns,
       request_id: request_id,
       agent_id: identity["agent_id"],
@@ -370,6 +404,35 @@ defmodule SecretHub.Core.AccessAudit do
       delivery_outcome: field_or_nil(delivery, "outcome"),
       cache_status: cache_status(delivery, events)
     }
+
+    Map.merge(attrs, workload_projection(identity, core, events))
+  end
+
+  defp workload_projection(%{"schema_version" => 3} = identity, core, events) do
+    fields = Map.new(@workload_identity_fields, &{&1, identity[Atom.to_string(&1)]})
+
+    # The durable Core observation is authoritative for resolution. An Agent
+    # assertion can be retained before or without that observation arriving.
+    binding =
+      case core do
+        %{"schema_version" => 3, "identity_status" => "verified", "workload_binding_id" => id} ->
+          id
+
+        _ ->
+          nil
+      end
+
+    correlation =
+      field_or_nil(core, "client_correlation_id") ||
+        Enum.find_value(events, & &1["client_correlation_id"])
+
+    Map.merge(fields, %{workload_binding_id: binding, client_correlation_id: correlation})
+  end
+
+  defp workload_projection(_, _, events) do
+    if Enum.any?(events, &(&1["schema_version"] == 3)),
+      do: Map.new([:client_correlation_id | @workload_identity_fields], &{&1, nil}),
+      else: %{}
   end
 
   defp core_decision(events) do
@@ -396,6 +459,11 @@ defmodule SecretHub.Core.AccessAudit do
         events,
         &(&1["attribution"] == "agent_certificate" and &1["identity_status"] == "verified")
       ) ||
+      Enum.find(
+        events,
+        &(&1["source"] == "core" and &1["attribution"] == "agent_kubernetes")
+      ) ||
+      Enum.find(events, &(&1["attribution"] == "agent_kubernetes")) ||
       hd(events)
   end
 
@@ -418,7 +486,18 @@ defmodule SecretHub.Core.AccessAudit do
       conflicting_field?(events, "application_id") or
       conflicting_field?(events, "secret_id") or
       conflicting_field?(events, "secret_path") or
-      conflicting_field?(Enum.filter(events, &(&1["source"] == "agent")), "producer_id")
+      conflicting_field?(Enum.filter(events, &(&1["source"] == "agent")), "producer_id") or
+      contradictory_workload?(events)
+  end
+
+  defp contradictory_workload?(events) do
+    {workload, historical} = Enum.split_with(events, &(&1["schema_version"] == 3))
+
+    workload != [] and
+      (historical != [] or
+         Enum.any?([:client_correlation_id | @workload_identity_fields], fn field ->
+           conflicting_field?(workload, Atom.to_string(field))
+         end))
   end
 
   defp denied_same_attempt?(_, nil, _), do: false

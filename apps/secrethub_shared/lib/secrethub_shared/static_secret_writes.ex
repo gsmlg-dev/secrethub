@@ -47,6 +47,15 @@ defmodule SecretHub.Shared.StaticSecretWrites do
 
   def validate(_, _), do: {:error, :invalid_request}
 
+  @doc "Checks the current bounded static string-map contract for publication and CSI delivery."
+  def valid_data?(data) when is_map(data) and map_size(data) in 1..@max_fields do
+    Enum.all?(data, &valid_field?/1) and
+      Enum.reduce(data, 0, fn {key, value}, size -> size + byte_size(key) + byte_size(value) end) <=
+        @max_data_bytes and byte_size(Jason.encode!(data)) <= @max_data_bytes
+  end
+
+  def valid_data?(_), do: false
+
   defp allowed("secret_put"), do: ~w(path data expected_version description)
   defp allowed("secret_delete"), do: ~w(path expected_version)
 
@@ -65,10 +74,8 @@ defmodule SecretHub.Shared.StaticSecretWrites do
 
   defp body("secret_delete", _params), do: {:ok, %{}}
 
-  defp body("secret_put", %{"data" => data} = params)
-       when is_map(data) and map_size(data) in 1..@max_fields do
-    with true <- Enum.all?(data, &valid_field?/1),
-         true <- byte_size(Jason.encode!(data)) <= @max_data_bytes,
+  defp body("secret_put", %{"data" => data} = params) do
+    with true <- valid_data?(data),
          {:ok, description} <- description(params["description"]) do
       {:ok, %{"data" => data, "description" => description}}
     else

@@ -39,6 +39,23 @@ defmodule SecretHub.Shared.AccessAudit.TelemetryTest do
     assert :ok = Telemetry.emit(:journal_append_failure, %{count: 1}, %{source: "agent"})
   end
 
+  test "exports a bounded workload denial reason without workload identifiers" do
+    id = "workload-audit-test-#{System.unique_integer([:positive])}"
+    event = [:secrethub, :access_audit, :authorization, :result]
+    :telemetry.attach(id, event, &__MODULE__.forward/4, self())
+    on_exit(fn -> :telemetry.detach(id) end)
+
+    Telemetry.emit(:authorization_result, %{count: 1}, %{
+      source: "core",
+      operation: "read",
+      reason_code: "binding_denied",
+      pod_uid: "opaque-pod-id"
+    })
+
+    assert_receive {:event, ^event, %{count: 1}, metadata}
+    assert metadata == %{source: "core", operation: "read", reason_code: "binding_denied"}
+  end
+
   def forward(event, measurements, metadata, pid),
     do: send(pid, {:event, event, measurements, metadata})
 

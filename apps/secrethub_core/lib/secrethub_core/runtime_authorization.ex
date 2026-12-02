@@ -1,5 +1,5 @@
 defmodule SecretHub.Core.RuntimeAuthorization do
-  @moduledoc "Linearizable static reads with independent Agent and application policy gates."
+  @moduledoc "Linearizable static reads with independent Agent and delegated principal policy gates."
   import Ecto.Query
 
   alias SecretHub.Core.PKI.ManagedCertificates
@@ -30,6 +30,10 @@ defmodule SecretHub.Core.RuntimeAuthorization do
   }
 
   alias SecretHub.Shared.Schemas.Application, as: App
+
+  defdelegate authorize_workload_static_read(identity, payload),
+    to: SecretHub.Core.KubernetesWorkloadReads,
+    as: :authorize
 
   def authorize_static_read(principal, path, known_revision \\ nil, correlation \\ %{})
 
@@ -196,7 +200,8 @@ defmodule SecretHub.Core.RuntimeAuthorization do
     end
   end
 
-  defp read_static_secret(path, known_revision) do
+  @doc false
+  def read_static_secret(path, known_revision) do
     # Host credential payloads are released only through the credential facade,
     # which also checks the binding state and its typed credential grants.
     with false <- HostCredentials.reserved_path?(path),
@@ -389,9 +394,10 @@ defmodule SecretHub.Core.RuntimeAuthorization do
   defp identity_evidence(_, false),
     do: %{application_id: nil, identity_status: "unverified", attribution: "none"}
 
-  defp audit_secret_id(nil), do: nil
+  @doc false
+  def audit_secret_id(nil), do: nil
 
-  defp audit_secret_id(path) do
+  def audit_secret_id(path) do
     case Repo.get_by(Secret, secret_path: path) do
       nil -> nil
       secret -> secret.id

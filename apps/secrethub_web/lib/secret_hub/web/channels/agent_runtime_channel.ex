@@ -3,7 +3,7 @@ defmodule SecretHub.Web.AgentRuntimeChannel do
   Trusted Agent runtime protocol channel.
   """
 
-  use SecretHub.Web, :channel
+  use Phoenix.Channel, log_handle_in: false, log_join: false
   import Ecto.Query
   require Logger
 
@@ -14,6 +14,7 @@ defmodule SecretHub.Web.AgentRuntimeChannel do
   alias SecretHub.Core.AgentSecretWrites
   alias SecretHub.Core.AuthorizationVersions
   alias SecretHub.Core.HostCredentials
+  alias SecretHub.Core.KubernetesBindings
   alias SecretHub.Core.PKI.ClientAuth.Notifier
   alias SecretHub.Core.Repo
   alias SecretHub.Core.RuntimeAuthorization
@@ -21,8 +22,11 @@ defmodule SecretHub.Web.AgentRuntimeChannel do
   alias SecretHub.Core.Secrets
   alias SecretHub.Core.UpgradeGates
   alias SecretHub.Shared.AccessAudit.{Event, Telemetry}
+  alias SecretHub.Shared.Kubernetes.WorkloadRequest
   alias SecretHub.Shared.LaunchProfile
   alias SecretHub.Shared.Schemas.AuthorizationEpoch
+
+  @workload_capability WorkloadRequest.capability()
 
   @impl true
   def join("agent:runtime", payload, socket) when is_map(payload) do
@@ -73,10 +77,12 @@ defmodule SecretHub.Web.AgentRuntimeChannel do
             "local_socket_read_v1",
             "host_credentials_v1",
             "secret_write_v1",
+            @workload_capability,
             "agent_certificate_renewal_v1"
           ])
       )
       |> Enum.uniq()
+      |> filter_workload_capability()
       |> Enum.sort()
 
     socket = assign(socket, :runtime_capabilities, capabilities)
@@ -91,6 +97,16 @@ defmodule SecretHub.Web.AgentRuntimeChannel do
        certificate_fingerprint: metadata.certificate_fingerprint,
        certificate_id: metadata.certificate_id
      }, socket}
+  end
+
+  defp filter_workload_capability(capabilities) do
+    if @workload_capability in capabilities and
+         ("access_audit_v1" not in capabilities or not KubernetesBindings.ready?() or
+            not AccessAudit.workload_schema_ready?()) do
+      List.delete(capabilities, @workload_capability)
+    else
+      capabilities
+    end
   end
 
   defp join_error(reason) when reason in [:incompatible_version, :invalid_capabilities],
@@ -159,6 +175,9 @@ defmodule SecretHub.Web.AgentRuntimeChannel do
         not is_map(payload) or Enum.any?(Map.keys(payload), &(&1 not in ["events", "health"])) ->
           {:reply, {:error, %{reason: "invalid_event"}}, socket}
 
+        not workload_capable?(socket) and workload_audit?(payload) ->
+          {:reply, {:error, %{reason: "unsupported_schema"}}, socket}
+
         true ->
           audit_batch_reply(socket, payload)
       end
@@ -169,6 +188,21 @@ defmodule SecretHub.Web.AgentRuntimeChannel do
       # operational failure and the exception type to the server log.
       Logger.error("Access audit ingestion failed (#{inspect(error.__struct__)})")
       {:reply, {:error, %{reason: "audit_unavailable"}}, socket}
+  end
+
+  def handle_in("secret:read_workload", payload, socket) do
+    if workload_capable?(socket) do
+      identity = Map.take(socket.assigns, [:agent_id, :certificate_id])
+
+      case RuntimeAuthorization.authorize_workload_static_read(identity, payload) do
+        {:ok, values} -> {:reply, {:ok, values}, socket}
+        {:error, reason} -> {:reply, {:error, %{reason: Event.reason(reason, 3)}}, socket}
+      end
+    else
+      {:reply, {:error, %{reason: "capability_unavailable"}}, socket}
+    end
+  rescue
+    _ -> {:reply, {:error, %{reason: "internal_error"}}, socket}
   end
 
   def handle_in("secret:read_local", payload, socket) do
@@ -778,6 +812,17 @@ defmodule SecretHub.Web.AgentRuntimeChannel do
         {:reply, {:error, %{reason: disposition}}, socket}
     end
   end
+
+  defp workload_capable?(socket),
+    do: @workload_capability in (socket.assigns[:runtime_capabilities] || [])
+
+  defp workload_audit?(%{"events" => events}) when is_list(events),
+    do:
+      events
+      |> Enum.take(Event.max_batch_events())
+      |> Enum.any?(&match?(%{"schema_version" => 3}, &1))
+
+  defp workload_audit?(_), do: false
 
   defp audit_error(reason) when reason in [:event_conflict, :sequence_conflict],
     do: "event_conflict"

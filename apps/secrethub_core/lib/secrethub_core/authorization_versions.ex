@@ -14,6 +14,7 @@ defmodule SecretHub.Core.AuthorizationVersions do
     Application,
     AuthorizationEpoch,
     AuthorizationSubjectVersion,
+    KubernetesWorkloadBinding,
     Policy
   }
 
@@ -34,6 +35,12 @@ defmodule SecretHub.Core.AuthorizationVersions do
     if epoch && agent,
       do: %{global: epoch.version, agent: agent.version},
       else: repo.rollback(:authorization_unavailable)
+  end
+
+  @doc "Locks the verified workload after the Agent, under the existing epoch read lock."
+  def lock_workload_for_share(repo, workload_id) do
+    subject = KubernetesWorkloadBinding.subject(workload_id)
+    lock_subject(repo, subject, "FOR SHARE") || repo.rollback(:authorization_unavailable)
   end
 
   def bump_subjects(repo, subjects) do
@@ -72,6 +79,12 @@ defmodule SecretHub.Core.AuthorizationVersions do
       else: {:error, :missing_subject}
   end
 
+  def resolve_binding("kubernetes_workload:" <> id) do
+    if valid_uuid?(id) && Repo.get(KubernetesWorkloadBinding, id),
+      do: {:ok, KubernetesWorkloadBinding.subject(id)},
+      else: {:error, :missing_subject}
+  end
+
   def resolve_binding(value) when is_binary(value) do
     agents = Repo.all(from(a in Agent, where: a.agent_id == ^value, select: a.id))
 
@@ -94,7 +107,8 @@ defmodule SecretHub.Core.AuthorizationVersions do
   def report do
     subjects =
       Enum.map(Repo.all(Agent), &("agent:" <> &1.id)) ++
-        Enum.map(Repo.all(Application), &("application:" <> &1.id))
+        Enum.map(Repo.all(Application), &("application:" <> &1.id)) ++
+        Enum.map(Repo.all(KubernetesWorkloadBinding), &KubernetesWorkloadBinding.subject(&1.id))
 
     missing =
       Enum.reject(subjects, &Repo.get(AuthorizationSubjectVersion, &1))
@@ -235,6 +249,7 @@ defmodule SecretHub.Core.AuthorizationVersions do
 
   defp subject_order("agent:" <> id), do: {0, id}
   defp subject_order("application:" <> id), do: {1, id}
+  defp subject_order("kubernetes_workload:" <> id), do: {2, id}
 
   defp valid_uuid?(id),
     do: Regex.match?(~r/\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z/, id)

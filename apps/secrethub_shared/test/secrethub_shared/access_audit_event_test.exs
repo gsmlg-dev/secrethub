@@ -35,6 +35,72 @@ defmodule SecretHub.Shared.AccessAudit.EventTest do
     assert Event.canonical(result) == Event.canonical(Map.new(Enum.reverse(Map.to_list(result))))
   end
 
+  test "v3 keeps workload evidence distinct and normalizes exactly its seven added fields" do
+    attrs = %{"schema_version" => 3, "principal_type" => "kubernetes_workload"}
+    assert {:ok, normalized} = Event.validate(event(attrs))
+    assert {:ok, historical} = Event.validate(event())
+
+    fields =
+      ~w(principal_type workload_binding_id cluster_id node_uid kubernetes_namespace service_account_uid pod_uid)
+
+    assert (Map.keys(normalized) -- Map.keys(historical)) |> Enum.sort() == Enum.sort(fields)
+    assert normalized["principal_type"] == "kubernetes_workload"
+    assert Enum.all?(fields -- ["principal_type"], &is_nil(normalized[&1]))
+    assert Event.schema_version_for("read") == 1
+    assert {:error, :invalid_event} = Event.validate(event(%{"principal_type" => nil}))
+    assert {:error, :invalid_event} = Event.validate(event(Map.put(attrs, "pod_uid", "forged")))
+
+    assert {:error, :invalid_event} =
+             Map.put(event(attrs), :principal_type, "kubernetes_workload") |> Event.validate()
+  end
+
+  test "v3 rejects false identity or Core attribution and keeps verified UID bounds" do
+    attrs = %{
+      "schema_version" => 3,
+      "principal_type" => "kubernetes_workload",
+      "cluster_id" => Ecto.UUID.generate(),
+      "node_uid" => "opaque-node-id",
+      "kubernetes_namespace" => "apps-prod",
+      "service_account_uid" => "opaque-account-id",
+      "pod_uid" => "opaque-pod-id",
+      "identity_status" => "verified",
+      "attribution" => "agent_kubernetes",
+      "reason_code" => "projection_aborted",
+      "outcome" => "error",
+      "phase" => "response_failed"
+    }
+
+    assert {:ok, %{"application_id" => nil}} = Event.validate(event(attrs))
+
+    for invalid <- [
+          %{"pod_uid" => nil},
+          %{"node_uid" => String.duplicate("桜", 43)},
+          %{"service_account_uid" => "control\u0085character"},
+          %{"kubernetes_namespace" => "invalid.namespace"},
+          %{"cluster_id" => "not-a-uuid"},
+          %{"attribution" => "core_certificate"},
+          %{"phase" => "core_decision"},
+          %{"application_id" => Ecto.UUID.generate()},
+          %{"token" => "canary"},
+          %{"cache_status" => "hit"}
+        ] do
+      assert {:error, :invalid_event} = Event.validate(event(Map.merge(attrs, invalid)))
+    end
+
+    core =
+      Map.merge(attrs, %{
+        "source" => "core",
+        "phase" => "core_decision",
+        "outcome" => "success",
+        "reason_code" => "allowed"
+      })
+
+    assert {:error, :invalid_event} = Event.validate(event(core))
+
+    assert {:ok, _} =
+             Event.validate(event(Map.put(core, "workload_binding_id", Ecto.UUID.generate())))
+  end
+
   test "accepts independently Core-verified identity only from Core" do
     input =
       event(%{

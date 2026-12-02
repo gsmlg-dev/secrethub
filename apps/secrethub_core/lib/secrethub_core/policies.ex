@@ -138,6 +138,7 @@ defmodule SecretHub.Core.Policies do
       policy ->
         policy
         |> Policy.changeset(attrs)
+        |> protect_workload_scoping()
         |> Repo.update()
         |> case do
           {:ok, policy} = result ->
@@ -259,6 +260,7 @@ defmodule SecretHub.Core.Policies do
 
         policy
         |> Ecto.Changeset.change(entity_bindings: new_bindings)
+        |> protect_workload_scoping()
         |> Repo.update()
     end
   end
@@ -288,7 +290,13 @@ defmodule SecretHub.Core.Policies do
   """
   @spec evaluate_access(String.t(), String.t(), String.t(), map()) ::
           {:ok, Policy.t()} | {:error, String.t()}
-  def evaluate_access(entity_id, secret_path, operation, context \\ %{}) do
+  def evaluate_access(entity_id, secret_path, operation, context \\ %{})
+
+  # The legacy evaluator does not verify a delegated host or Kubernetes identity.
+  def evaluate_access("kubernetes_workload:" <> _id, _path, _operation, _context),
+    do: {:error, "No policy allows access"}
+
+  def evaluate_access(entity_id, secret_path, operation, context) do
     # Get all policies bound to this entity
     bindings =
       case SecretHub.Core.AuthorizationVersions.resolve_binding(entity_id) do
@@ -329,6 +337,19 @@ defmodule SecretHub.Core.Policies do
         )
 
         {:error, reason}
+    end
+  end
+
+  defp protect_workload_scoping(%Ecto.Changeset{data: policy} = changeset) do
+    if Ecto.Changeset.get_change(changeset, :entity_bindings) == [] and
+         Enum.any?(policy.entity_bindings, &match?("kubernetes_workload:" <> _, &1)) do
+      Ecto.Changeset.add_error(
+        changeset,
+        :entity_bindings,
+        "cannot make a workload policy global"
+      )
+    else
+      changeset
     end
   end
 

@@ -219,6 +219,11 @@ defmodule SecretHub.Web.Router do
     post "/host-credentials/:id/enable", HostCredentialController, :enable
     post "/host-credentials/:id/disable", HostCredentialController, :disable
     post "/host-credentials/:id/rebind", HostCredentialController, :rebind
+
+    post "/kubernetes/:kind", KubernetesBindingController, :create
+    get "/kubernetes/:kind/:id", KubernetesBindingController, :show
+    patch "/kubernetes/:kind/:id", KubernetesBindingController, :update
+    post "/kubernetes/workloads/:id/policies", KubernetesBindingController, :create_policy
   end
 
   # Vault mutations and CSRF state belong exclusively to management ingress.

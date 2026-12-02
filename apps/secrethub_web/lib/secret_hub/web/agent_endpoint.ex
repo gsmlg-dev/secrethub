@@ -5,9 +5,16 @@ defmodule SecretHub.Web.AgentEndpoint do
 
   use Phoenix.Endpoint, otp_app: :secrethub_web
 
+  alias SecretHub.Web.AgentRuntimeSerializer
+
   socket "/agent/socket", SecretHub.Web.AgentTrustedSocket,
     websocket: [
-      connect_info: [:peer_data]
+      connect_info: [:peer_data],
+      serializer: [
+        {AgentRuntimeSerializer.V1, "~> 1.0.0"},
+        {AgentRuntimeSerializer.V2, "~> 2.0.0"}
+      ],
+      max_frame_size: AgentRuntimeSerializer.max_frame_size()
     ],
     longpoll: false
 

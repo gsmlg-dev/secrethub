@@ -68,11 +68,12 @@ defmodule SecretHub.Core.PolicyEvaluator do
 
   defp validate_runtime_document(_), do: {:error, :malformed_policy}
 
-  defp valid_runtime_pattern?(pattern) when is_binary(pattern) do
+  @doc false
+  def valid_runtime_pattern?(pattern) when is_binary(pattern) do
     Regex.match?(~r/\A(?:[a-zA-Z0-9_-]+|\*{1,2})(?:\.(?:[a-zA-Z0-9_-]+|\*{1,2}))*\z/, pattern)
   end
 
-  defp valid_runtime_pattern?(_), do: false
+  def valid_runtime_pattern?(_), do: false
 
   defp validate_runtime_conditions(conditions, context) when is_map(conditions) do
     if Enum.all?(conditions, &valid_runtime_condition?(&1, context)),

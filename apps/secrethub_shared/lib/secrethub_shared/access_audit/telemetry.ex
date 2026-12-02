@@ -62,5 +62,5 @@ defmodule SecretHub.Shared.AccessAudit.Telemetry do
   defp valid_label?({:operation, v}), do: v in ~w(read invalid authenticate)
   defp valid_label?({:outcome, v}), do: v in ~w(success denied error unknown)
   defp valid_label?({:cache_status, v}), do: v in ~w(none miss hit validated invalidated)
-  defp valid_label?({:reason_code, v}), do: v in Event.reasons()
+  defp valid_label?({:reason_code, v}), do: v in Event.reasons(3)
 end

@@ -219,6 +219,37 @@ defmodule SecretHub.Web.AccessAuditLiveTest do
     assert html =~ "Received by Core"
   end
 
+  test "workload audit attributes Kubernetes verification to the Agent", ctx do
+    mount_id = Ecto.UUID.generate()
+
+    observation =
+      event(ctx, 1, "admitted", %{
+        "schema_version" => 3,
+        "principal_type" => "kubernetes_workload",
+        "application_id" => nil,
+        "identity_status" => "verified",
+        "attribution" => "agent_kubernetes",
+        "cluster_id" => Ecto.UUID.generate(),
+        "node_uid" => "node-ref",
+        "kubernetes_namespace" => "fixture-workloads",
+        "service_account_uid" => "account-ref",
+        "pod_uid" => "pod-ref",
+        "client_correlation_id" => mount_id
+      })
+
+    assert {:ok, _} = AccessAudit.ingest(ctx.identity, [observation])
+
+    page =
+      page(%{"id" => observation["request_id"], "namespace" => "agent:" <> ctx.identity.agent_id})
+      |> html()
+
+    assert page =~ "Agent-attested Kubernetes workload"
+    assert page =~ "fixture-workloads"
+    assert page =~ "pod-ref"
+    assert page =~ mount_id
+    refute page =~ "Independently Core-verified application certificate"
+  end
+
   test "empty, invalid window, invalid cursor and unavailable storage never fabricate zero activity" do
     empty = page(%{})
     assert html(empty) =~ "No retained requests in this window"

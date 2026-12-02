@@ -495,6 +495,107 @@ defmodule SecretHub.Core.AccessAuditTest do
     assert {:error, :invalid_retention_policy} = AccessAudit.retention_policy(aggregate_days: 29)
   end
 
+  test "historical and workload observations retain distinct signed identities after replay",
+       ctx do
+    assert AccessAudit.workload_schema_ready?()
+    cluster = Ecto.UUID.generate()
+    binding = Ecto.UUID.generate()
+    mount_id = Ecto.UUID.generate()
+    request_id = Ecto.UUID.generate()
+    attempt_id = Ecto.UUID.generate()
+
+    v1 = event(ctx, 1, "admitted")
+
+    v2 =
+      event(ctx, 2, "admitted", %{
+        "schema_version" => 2,
+        "operation" => "secret_write",
+        "application_id" => nil,
+        "identity_status" => "unverified",
+        "attribution" => "none"
+      })
+
+    workload = %{
+      "schema_version" => 3,
+      "principal_type" => "kubernetes_workload",
+      "application_id" => nil,
+      "cluster_id" => cluster,
+      "node_uid" => "node-uid",
+      "kubernetes_namespace" => "apps",
+      "service_account_uid" => "account-uid",
+      "pod_uid" => "pod-uid",
+      "request_id" => request_id,
+      "attempt_id" => attempt_id,
+      "client_correlation_id" => mount_id,
+      "identity_status" => "verified",
+      "attribution" => "agent_kubernetes"
+    }
+
+    assert {:ok, core} =
+             AccessAudit.record_core(
+               Map.merge(workload, %{
+                 "agent_id" => ctx.identity.agent_id,
+                 "phase" => "core_access",
+                 "outcome" => "success",
+                 "reason_code" => "allowed",
+                 "secret_path" => "audit.fixture.secret",
+                 "workload_binding_id" => binding
+               })
+             )
+
+    terminal =
+      event(
+        ctx,
+        3,
+        "response_failed",
+        Map.merge(workload, %{
+          "outcome" => "error",
+          "reason_code" => "projection_aborted",
+          "core_event_id" => core.event_id
+        })
+      )
+
+    events = [terminal, v2, v1]
+    assert {:ok, %{accepted: ids, duplicates: []}} = AccessAudit.ingest(ctx.identity, events)
+    assert {:ok, %{accepted: [], duplicates: ^ids}} = AccessAudit.ingest(ctx.identity, events)
+
+    assert {:ok, %{entries: [projection]}} =
+             AccessAudit.requests(%{client_correlation_id: mount_id})
+
+    assert %{
+             request_id: ^request_id,
+             workload_binding_id: ^binding,
+             cluster_id: ^cluster,
+             principal_type: "kubernetes_workload",
+             application_id: nil,
+             attribution: "agent_kubernetes",
+             kubernetes_namespace: "apps",
+             core_outcome: "success",
+             delivery_outcome: "error",
+             reason_code: "projection_aborted",
+             contradictory: false
+           } = projection
+
+    assert {:ok, [%{requests: 1, application_id: app}]} = AccessAudit.applications()
+    assert app == ctx.app
+
+    assert {:ok, %{workload_binding_id: ^binding}} =
+             AccessAudit.rebuild_request("agent:" <> ctx.identity.agent_id, request_id)
+
+    assert {:ok, :valid} = Audit.verify_chain()
+
+    assert_raise Postgrex.Error, ~r/Retained workload audit evidence/, fn ->
+      Ecto.Migrator.down(
+        Repo,
+        20_261_201_000_002,
+        SecretHub.Core.Repo.Migrations.AddWorkloadAccessAuditProjection,
+        log: false
+      )
+    end
+
+    assert AccessAudit.workload_schema_ready?()
+  end
+
   defp event(ctx, seq, phase, extra \\ %{}) do
     Map.merge(
       %{

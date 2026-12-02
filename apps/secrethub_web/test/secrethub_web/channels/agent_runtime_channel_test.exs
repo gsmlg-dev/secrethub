@@ -54,6 +54,58 @@ defmodule SecretHub.Web.AgentRuntimeChannelTest do
              )
   end
 
+  test "a legacy or partly capable peer gets an explicit workload rejection" do
+    %{cert_der: cert_der} = issue_valid_agent_certificate!()
+
+    assert {:ok, transport} =
+             connect(AgentTrustedSocket, %{}, connect_info: %{peer_data: %{ssl_cert: cert_der}})
+
+    assert {:ok, %{runtime_capabilities: capabilities}, socket} =
+             subscribe_and_join(transport, AgentRuntimeChannel, "agent:runtime", %{
+               "runtime_capabilities" => ["kubernetes_read_v1", "kubernetes_read_v1"]
+             })
+
+    refute "kubernetes_read_v1" in capabilities
+
+    assert_reply push(socket, "secret:read_workload", %{}), :error, %{
+      reason: "capability_unavailable"
+    }
+  end
+
+  test "v3 audit cannot be submitted on an access-audit-only connection" do
+    %{cert_der: cert_der} = issue_valid_agent_certificate!()
+
+    assert {:ok, transport} =
+             connect(AgentTrustedSocket, %{}, connect_info: %{peer_data: %{ssl_cert: cert_der}})
+
+    assert {:ok, %{runtime_capabilities: ["access_audit_v1"]}, socket} =
+             subscribe_and_join(transport, AgentRuntimeChannel, "agent:runtime", %{
+               "runtime_capabilities" => ["access_audit_v1"]
+             })
+
+    assert_reply push(socket, "audit:batch", %{"events" => [%{"schema_version" => 3}]}),
+                 :error,
+                 %{reason: "unsupported_schema"}
+  end
+
+  test "a migrated Core with typed authorization negotiates workload reads and rejects malformed claims" do
+    %{cert_der: cert_der} = issue_valid_agent_certificate!()
+    assert {:ok, _} = UpgradeGates.verify_typed_runtime_authorization(actor_id: "operator:test")
+
+    assert {:ok, transport} =
+             connect(AgentTrustedSocket, %{}, connect_info: %{peer_data: %{ssl_cert: cert_der}})
+
+    assert {:ok, %{runtime_capabilities: ["access_audit_v1", "kubernetes_read_v1"]}, socket} =
+             subscribe_and_join(transport, AgentRuntimeChannel, "agent:runtime", %{
+               "runtime_capabilities" => ["access_audit_v1", "kubernetes_read_v1"]
+             })
+
+    assert_reply push(socket, "secret:read_workload", %{"jwt" => "ignored-test-token"}),
+                 :error,
+                 %{reason: "invalid_workload"},
+                 2_000
+  end
+
   test "launch profile refuses lease renewal after verifying runtime certificate identity" do
     previous = Application.get_env(:secrethub_core, :launch_profile)
     Application.put_env(:secrethub_core, :launch_profile, :single_operator)
