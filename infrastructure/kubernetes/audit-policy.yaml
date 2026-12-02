@@ -1,0 +1,13 @@
+# Qualification fixture for a disposable cluster. Merge the first rule ahead
+# of any broader body-logging rules when adopting an existing audit policy.
+apiVersion: audit.k8s.io/v1
+kind: Policy
+omitStages: ["RequestReceived"]
+rules:
+  - level: Metadata
+    resources:
+      - group: authentication.k8s.io
+        resources: ["tokenreviews"]
+      - group: ""
+        resources: ["serviceaccounts/token"]
+  - level: RequestResponse

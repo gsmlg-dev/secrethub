@@ -1,0 +1,68 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: secrethub-reference-only-class
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["secrets-store.csi.x-k8s.io"]
+        apiVersions: ["v1", "v1alpha1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["secretproviderclasses"]
+  matchConditions:
+    - name: secrethub
+      expression: 'has(object.spec) && has(object.spec.provider) && object.spec.provider == "secrethub"'
+  validations:
+    - expression: '!has(object.spec.secretObjects) || size(object.spec.secretObjects) == 0'
+      message: SecretHub classes cannot request native Kubernetes Secret synchronization.
+    - expression: >-
+        has(object.spec.parameters) &&
+        size(object.spec.parameters) == 2 &&
+        "formatVersion" in object.spec.parameters &&
+        object.spec.parameters["formatVersion"] == "1" &&
+        "objects" in object.spec.parameters &&
+        size(object.spec.parameters["objects"]) <= 131072 &&
+        object.spec.parameters["objects"].matches("^\\s*\\[")
+      message: SecretHub classes require formatVersion 1 and a reference-only objects JSON array.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: secrethub-reference-only-class
+spec:
+  policyName: secrethub-reference-only-class
+  validationActions: ["Deny"]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: secrethub-read-only-volumes
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods"]
+  validations:
+    - expression: >-
+        !has(object.spec.volumes) || object.spec.volumes.all(v,
+          !has(v.csi) || v.csi.driver != "secrets-store.csi.k8s.io" ||
+          (has(v.csi.readOnly) && v.csi.readOnly &&
+            !has(v.csi.nodePublishSecretRef) &&
+            has(v.csi.volumeAttributes) &&
+            size(v.csi.volumeAttributes) == 1 &&
+            "secretProviderClass" in v.csi.volumeAttributes &&
+            size(v.csi.volumeAttributes["secretProviderClass"]) > 0 &&
+            size(v.csi.volumeAttributes["secretProviderClass"]) <= 253))
+      message: Each Secrets Store CSI volume must be read-only and carry only a class reference.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: secrethub-read-only-volumes
+spec:
+  policyName: secrethub-read-only-volumes
+  validationActions: ["Deny"]

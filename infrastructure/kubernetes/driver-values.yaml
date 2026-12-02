@@ -1,0 +1,37 @@
+# Upstream chart 1.6.2 at 10cd116be04e012b283c0811618b182b20741e89.
+# Supply linux.kubeletRootDir explicitly from the participating host.
+fullnameOverride: secrethub-csi-driver
+linux:
+  enabled: true
+  kubeletRootDir: ""
+  providersDir: /run/secrethub-csi-providers
+  additionalProvidersDirs: []
+  nodeSelector:
+    secrethub.dev/csi-node: "true"
+  image:
+    tag: v1.6.2
+  crds:
+    # A fresh install uses the CRDs shipped in the pinned chart. No CRD upgrade job is needed.
+    enabled: false
+  registrarImage:
+    tag: v2.16.0
+  registrar:
+    logVerbosity: 0
+  livenessProbeImage:
+    tag: v2.18.0
+windows:
+  enabled: false
+rbac:
+  install: true
+  pspEnabled: false
+syncSecret:
+  enabled: false
+maxCallRecvMsgSize: 1048576
+logVerbosity: 0
+enableSecretRotation: true
+# v1.6.2 checks target-directory mtime before verifying a successful first mount.
+# Retry every kubelet publish, including retries after an initial provider denial.
+rotationPollInterval: "0s"
+tokenRequests:
+  - audience: secrethub
+    expirationSeconds: 600

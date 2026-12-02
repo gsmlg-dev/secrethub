@@ -45,7 +45,7 @@
           mixDeps = beamPackages.fetchMixDeps {
             pname = "secrethub-mix-deps";
             inherit version src;
-            sha256 = "sha256-OojezTd56RSY+y1PlO9wAd5kQawa+fhcX9MVnMp9UcA=";
+            sha256 = "sha256-RjhZwgl/DkbVvB5TSy2GtkUwd0qWAL0n5JJuo/LsQB8=";
             mixEnv = "prod";
           };
 
@@ -230,6 +230,12 @@
               inherit pkgs;
               agentModule = self.nixosModules.agent;
             };
+
+            kubernetes-provider-systemd = import ./nix/tests/kubernetes-provider-systemd.nix {
+              inherit pkgs;
+              agentModule = self.nixosModules.agent;
+              agentPackage = self.packages.${system}.secrethub-agent;
+            };
           };
 
           # Dev shell (standalone alternative to devenv)
@@ -349,6 +355,22 @@
         let
           cfg = config.services.secrethub-agent;
           credentialSocketDir = "/run/secrethub-credentials";
+          csiDirectory = "/run/secrethub-csi-providers";
+          csiGroup = "secrethub-csi-provider";
+          csi = cfg.kubernetes;
+          csiCredentials = {
+            kubernetes-ca = csi.caFile;
+            kubernetes-reviewer-cert = csi.reviewerCertFile;
+            kubernetes-reviewer-key = csi.reviewerKeyFile;
+          };
+          runtimeCredential = lib.mkOption {
+            type = lib.types.nullOr lib.types.str;
+            default = null;
+          };
+          runtimeCredentialValid = path:
+            path != null && builtins.match "/[^[:cntrl:]]+" path != null
+            && !(lib.hasPrefix "/nix/store/" path) && !(lib.hasInfix "/../" path)
+            && !(lib.hasInfix "/./" path) && !(lib.hasInfix "//" path);
           providersEnabled = cfg.credentialProviders != { };
           # Identifiers only: binding IDs, fields and unit names, never values.
           providerConfig = pkgs.writeText "secrethub-credential-providers.json" (builtins.toJSON {
@@ -376,6 +398,10 @@
             && !(lib.hasPrefix "/run/secrethub-agent/" path);
           sshGroups = lib.optional cfg.ssh.lookup.enable cfg.ssh.lookup.group
             ++ lib.optional cfg.ssh.signing.enable cfg.ssh.signing.group;
+          csiSeparateFromSsh = dir:
+            dir != csiDirectory && !(lib.hasPrefix "${csiDirectory}/" dir)
+            && !(lib.hasPrefix "${dir}/" csiDirectory) && !(lib.hasInfix "/./" dir);
+          agentGroups = sshGroups ++ lib.optional csi.enable csiGroup;
           publicHelpers = pkgs.symlinkJoin {
             name = "secrethub-ssh-helpers";
             paths = [
@@ -428,6 +454,45 @@
                 HTTPS server. Null uses the normal CA trust store. The runtime
                 mTLS CA chain is supplied separately by Core during enrollment.
               '';
+            };
+
+            kubernetes = {
+              enable = lib.mkEnableOption "SecretHub Kubernetes Secrets Store CSI provider";
+              clusterId = lib.mkOption {
+                type = lib.types.str;
+                default = "";
+                description = "Operator-assigned UUID of the delegated Kubernetes cluster.";
+              };
+              nodeName = lib.mkOption {
+                type = lib.types.str;
+                default = "";
+                description = "Exact Kubernetes Node name authorized for this host Agent.";
+              };
+              nodeUid = lib.mkOption {
+                type = lib.types.str;
+                default = "";
+                description = "Exact UID of the delegated Kubernetes Node object.";
+              };
+              apiUrl = lib.mkOption {
+                type = lib.types.str;
+                default = "";
+                example = "https://kubernetes.example.com:6443";
+                description = "Fixed HTTPS origin for TokenReview and live resource verification.";
+              };
+              audience = lib.mkOption {
+                type = lib.types.str;
+                default = "secrethub";
+                description = "Dedicated service-account token audience, matching the CSIDriver configuration.";
+              };
+              caFile = runtimeCredential // {
+                description = "Absolute runtime path to the Kubernetes API PEM CA bundle, supplied through LoadCredential.";
+              };
+              reviewerCertFile = runtimeCredential // {
+                description = "Absolute runtime path to the dedicated Kubernetes reviewer PEM certificate, supplied through LoadCredential.";
+              };
+              reviewerKeyFile = runtimeCredential // {
+                description = "Absolute runtime path to the dedicated Kubernetes reviewer PEM private key. Use a quoted runtime path outside the Nix store.";
+              };
             };
 
             ssh = {
@@ -550,6 +615,29 @@
                 message = "services.secrethub-agent.enrollmentCaPath must be an absolute path.";
               }
               {
+                assertion = !csi.enable || (
+                  builtins.match "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}" csi.clusterId != null
+                  && builtins.match "[a-z0-9]([a-z0-9.-]*[a-z0-9])?" csi.nodeName != null
+                  && builtins.stringLength csi.nodeName <= 253
+                  && builtins.match "[^[:cntrl:]]{1,128}" csi.nodeUid != null
+                  && builtins.match "[^[:space:][:cntrl:]]{1,253}" csi.audience != null
+                  && builtins.match "https://[^/?#@[:space:]]+/?" csi.apiUrl != null
+                );
+                message = "services.secrethub-agent.kubernetes requires an exact cluster UUID, Node name and UID, dedicated audience and HTTPS API origin.";
+              }
+              {
+                assertion = !csi.enable || lib.all runtimeCredentialValid (lib.attrValues csiCredentials);
+                message = "services.secrethub-agent.kubernetes reviewer credentials and CA must use absolute runtime paths outside the Nix store.";
+              }
+              {
+                assertion = !csi.enable || (
+                  !(builtins.elem csiGroup sshGroups)
+                  && (!cfg.ssh.lookup.enable || csiSeparateFromSsh lookupDir)
+                  && (!cfg.ssh.signing.enable || csiSeparateFromSsh signingDir)
+                );
+                message = "services.secrethub-agent.kubernetes provider directory and group must be separate from shared SSH sockets and groups.";
+              }
+              {
                 assertion = !cfg.ssh.lookup.enable || socketDirectoryValid cfg.ssh.lookup.socketPath;
                 message = "services.secrethub-agent.ssh.lookup.socketPath must use a separate shared directory under /run and fit Linux socket limits.";
               }
@@ -587,7 +675,7 @@
               }
             ];
 
-            users.groups = lib.genAttrs sshGroups (_: { });
+            users.groups = lib.genAttrs agentGroups (_: { });
             users.users = lib.mkMerge [
               (lib.genAttrs cfg.ssh.sourceUsers (_: { extraGroups = sshGroups; }))
               (lib.mkIf cfg.ssh.lookup.enable { nobody.extraGroups = [ cfg.ssh.lookup.group ]; })
@@ -602,10 +690,14 @@
             warnings = lib.optional (cfg.agentId != null)
               "services.secrethub-agent.agentId is ignored; remove it because Core assigns the Agent identity.";
 
+            # The upstream driver's hostPath bind mount must survive Agent service stops.
+            systemd.tmpfiles.rules = lib.optional csi.enable "d ${csiDirectory} 0770 root ${csiGroup} -";
+
             systemd.services = {
              secrethub-agent = {
               description = "SecretHub Agent Service";
-              after = [ "network-online.target" "sshd-keygen.service" ];
+              after = [ "network-online.target" "sshd-keygen.service" ]
+                ++ lib.optional csi.enable "systemd-tmpfiles-setup.service";
               wants = [ "network-online.target" ]
                 ++ lib.optional config.services.openssh.enable "sshd-keygen.service";
               wantedBy = [ "multi-user.target" ];
@@ -633,6 +725,13 @@
                 SECRET_HUB_AGENT_ENROLLMENT_CA_PATH = "%d/enrollment-ca";
               } // lib.optionalAttrs providersEnabled {
                 SECRET_HUB_AGENT_CREDENTIAL_PROVIDERS = toString providerConfig;
+              } // lib.optionalAttrs csi.enable {
+                SECRET_HUB_AGENT_KUBERNETES_ENABLED = "true";
+                SECRET_HUB_AGENT_KUBERNETES_CLUSTER_ID = csi.clusterId;
+                SECRET_HUB_AGENT_KUBERNETES_NODE_NAME = csi.nodeName;
+                SECRET_HUB_AGENT_KUBERNETES_NODE_UID = csi.nodeUid;
+                SECRET_HUB_AGENT_KUBERNETES_API_URL = csi.apiUrl;
+                SECRET_HUB_AGENT_KUBERNETES_AUDIENCE = csi.audience;
               };
 
               serviceConfig = {
@@ -642,7 +741,7 @@
                 DynamicUser = true;
                 StateDirectory = "secrethub-agent";
                 StateDirectoryMode = "0700";
-                SupplementaryGroups = sshGroups;
+                SupplementaryGroups = agentGroups;
                 # Provider sockets live in their own private directory; PID 1
                 # connects as root, so services need no access to it.
                 RuntimeDirectory = [ "secrethub-agent" ]
@@ -653,7 +752,11 @@
                 WorkingDirectory = "/var/lib/secrethub-agent";
                 UMask = "0077";
                 LoadCredential = [ "ssh-host-key:${cfg.hostKeyPath}" ]
-                  ++ lib.optional (cfg.enrollmentCaPath != null) "enrollment-ca:${cfg.enrollmentCaPath}";
+                  ++ lib.optional (cfg.enrollmentCaPath != null) "enrollment-ca:${cfg.enrollmentCaPath}"
+                  ++ lib.optionals csi.enable (lib.mapAttrsToList (name: path: "${name}:${toString path}") csiCredentials);
+              } // lib.optionalAttrs csi.enable {
+                ReadWritePaths = [ csiDirectory ];
+                LimitCORE = 0;
               };
 
               preStart = ''

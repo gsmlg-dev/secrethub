@@ -42,6 +42,20 @@ let
     ssh.sourceUsers = [ "deploy" ];
   })).config;
   customSshService = customSsh.systemd.services.secrethub-agent;
+  kubernetesSettings = {
+    enable = true;
+    clusterId = "92fbf0b0-bf6e-431b-86fc-19a9e0b5f6d1";
+    nodeName = "node.example";
+    nodeUid = "node-uid";
+    apiUrl = "https://api.example.test:6443";
+    caFile = "/run/keys/kubernetes-ca.pem";
+    reviewerCertFile = "/run/keys/reviewer-cert.pem";
+    reviewerKeyFile = "/run/keys/reviewer-key.pem";
+  };
+  kubernetes = (evaluate (settings // { kubernetes = kubernetesSettings; })).config;
+  kubernetesService = kubernetes.systemd.services.secrethub-agent;
+  kubernetesDirectory = "/run/secrethub-csi-providers";
+  kubernetesGroup = "secrethub-csi-provider";
   agentFailures = config:
     lib.filter (item: !item.assertion && lib.hasPrefix "services.secrethub-agent." item.message) config.assertions;
   rejected = overrides:
@@ -118,6 +132,41 @@ let
       "SSH private keys must not come from the Nix store")
     (lib.assertMsg (agentFailures enabled == [ ])
       "The minimal supported Agent configuration must satisfy its assertions")
+
+    (lib.assertMsg (!(enabled.users.groups ? ${kubernetesGroup}) && !lib.any (lib.hasInfix kubernetesDirectory) enabled.systemd.tmpfiles.rules
+      && !(service.environment ? SECRET_HUB_AGENT_KUBERNETES_ENABLED))
+      "Disabled Kubernetes delivery must leave no CSI group, directory or runtime configuration")
+    (lib.assertMsg (agentFailures kubernetes == [ ] && kubernetes.users.groups ? ${kubernetesGroup}
+      && builtins.elem "d ${kubernetesDirectory} 0770 root ${kubernetesGroup} -" kubernetes.systemd.tmpfiles.rules
+      && builtins.elem "systemd-tmpfiles-setup.service" kubernetesService.after)
+      "CSI provider directory must be stable, support the dedicated group and be prepared before Agent startup")
+    (lib.assertMsg (kubernetesService.serviceConfig.DynamicUser && kubernetesService.serviceConfig.UMask == "0077"
+      && kubernetesService.serviceConfig.LimitCORE == 0 && kubernetesService.serviceConfig.SupplementaryGroups == [ kubernetesGroup ]
+      && kubernetesService.serviceConfig.ReadWritePaths == [ kubernetesDirectory ]
+      && kubernetesService.serviceConfig.RuntimeDirectory == service.serviceConfig.RuntimeDirectory
+      && !(kubernetesService.serviceConfig ? RuntimeDirectoryPreserve))
+      "CSI may grant only its separate directory while preserving DynamicUser and runtime-directory lifecycle")
+    (lib.assertMsg (kubernetesService.serviceConfig.LoadCredential == service.serviceConfig.LoadCredential ++ [
+      "kubernetes-ca:/run/keys/kubernetes-ca.pem"
+      "kubernetes-reviewer-cert:/run/keys/reviewer-cert.pem"
+      "kubernetes-reviewer-key:/run/keys/reviewer-key.pem"
+    ]) "Reviewer material must be passed through separately named systemd credential files")
+    (lib.assertMsg (kubernetesService.environment == service.environment // {
+      SECRET_HUB_AGENT_KUBERNETES_ENABLED = "true";
+      SECRET_HUB_AGENT_KUBERNETES_CLUSTER_ID = kubernetesSettings.clusterId;
+      SECRET_HUB_AGENT_KUBERNETES_NODE_NAME = kubernetesSettings.nodeName;
+      SECRET_HUB_AGENT_KUBERNETES_NODE_UID = kubernetesSettings.nodeUid;
+      SECRET_HUB_AGENT_KUBERNETES_API_URL = kubernetesSettings.apiUrl;
+      SECRET_HUB_AGENT_KUBERNETES_AUDIENCE = "secrethub";
+    }) "CSI must pass only nonsecret identity and endpoint settings through the service environment")
+    (lib.assertMsg (rejected { kubernetes.enable = true; }
+      && rejected { kubernetes = kubernetesSettings // { apiUrl = "https://user@api.example.test"; }; }
+      && rejected { kubernetes = kubernetesSettings // { reviewerKeyFile = "/nix/store/forbidden.pem"; }; }
+      && rejected { kubernetes = kubernetesSettings // { reviewerKeyFile = "/etc/../nix/store/forbidden.pem"; }; })
+      "An enabled CSI profile must explicitly set runtime credentials and a fixed HTTPS origin")
+    (lib.assertMsg (rejected { kubernetes = kubernetesSettings; ssh.lookup.enable = true; ssh.lookup.group = kubernetesGroup; }
+      && rejected { kubernetes = kubernetesSettings; ssh.signing.enable = true; ssh.signing.socketPath = "${kubernetesDirectory}/shared/agent.sock"; })
+      "An SSH socket or group cannot overlap the CSI provider directory and access group")
   ];
 in
 assert lib.all (result: result) checks;
