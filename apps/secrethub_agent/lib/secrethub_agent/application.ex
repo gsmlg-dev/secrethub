@@ -3,6 +3,7 @@ defmodule SecretHub.Agent.Application do
 
   use Application
   alias SecretHub.Agent.HostCredentials.Provider
+  alias SecretHub.Agent.Kubernetes.Runtime, as: KubernetesRuntime
   alias SecretHub.Shared.LaunchProfile
 
   @impl true
@@ -132,7 +133,7 @@ defmodule SecretHub.Agent.Application do
              state_dir: state_dir,
              max_connections: Application.get_env(:secrethub_agent, :max_connections, 100)
            ]}
-        ] ++ credential_provider_children()
+        ] ++ credential_provider_children() ++ KubernetesRuntime.children()
 
     children =
       Enum.reject(children, fn

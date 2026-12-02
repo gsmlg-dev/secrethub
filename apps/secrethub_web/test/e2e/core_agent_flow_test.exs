@@ -678,6 +678,93 @@ defmodule SecretHub.E2E.CoreAgentFlowTest do
     Process.flag(:trap_exit, false)
   end
 
+  @tag :tmp_dir
+  test "owner publication reconciles a committed CAS update after its acknowledgment is lost", %{
+    tmp_dir: tmp_dir
+  } do
+    %{certificate: certificate, enrollment: enrollment, tls_private_key: key} =
+      issue_valid_agent_certificate!()
+
+    path = "e2e.owner.publication.#{System.unique_integer([:positive])}"
+    agent = Agents.get_agent(enrollment.agent_id)
+
+    assert {:ok, _policy} =
+             Policies.create_policy(%{
+               name: path,
+               policy_document: %{
+                 "version" => "1.0",
+                 "allowed_secrets" => [path],
+                 "allowed_operations" => ["secret_write"]
+               },
+               entity_bindings: ["agent:" <> agent.id]
+             })
+
+    assert {:ok, _} = UpgradeGates.verify_typed_runtime_authorization(actor_id: "operator:e2e")
+    socket = start_owner_publication!(tmp_dir, enrollment, certificate, key)
+
+    assert %{"status" => "ok", "data" => %{"status" => "created", "version" => 1}} =
+             publish_secret!(socket, path, %{"value" => "fixture-initial"})
+
+    competing_values = [%{"value" => "fixture-writer-one"}, %{"value" => "fixture-writer-two"}]
+
+    writers =
+      Enum.map(competing_values, fn data ->
+        Task.async(fn ->
+          receive do
+            :publish -> publish_secret!(socket, path, data, 1)
+          end
+        end)
+      end)
+
+    Enum.each(writers, &send(&1.pid, :publish))
+    replies = writers |> Task.await_many(10_000) |> Enum.sort_by(& &1["status"])
+
+    assert [
+             %{"status" => "error", "error" => %{"code" => "CONFLICT"}},
+             %{"status" => "ok", "data" => %{"status" => "updated", "version" => 2}}
+           ] = replies
+
+    assert {:ok, winner, %{version: 2}} = Secrets.read_decrypted(path)
+    assert winner in competing_values
+
+    assert %{"status" => "ok", "data" => %{"status" => "unchanged", "version" => 2}} =
+             publish_secret!(socket, path, winner, 2)
+
+    assert %{"status" => "error", "error" => %{"code" => "CONFLICT"}} =
+             publish_secret!(socket, path, winner, 1)
+
+    ref = make_ref()
+    hook = {:hold_static_write_ack, ref}
+
+    :ok =
+      :telemetry.attach(
+        hook,
+        [:phoenix, :channel_handled_in],
+        &__MODULE__.hold_static_write_ack/4,
+        %{owner: self(), path: path, ref: ref}
+      )
+
+    on_exit(fn -> :telemetry.detach(hook) end)
+
+    committed = %{"value" => "fixture-committed-without-ack"}
+    publisher = Task.async(fn -> publish_secret!(socket, path, committed, 2) end)
+
+    assert_receive {:static_write_ack_held, ^ref, channel}, 7_000
+    assert {:ok, ^committed, %{id: secret_id, version: 3}} = Secrets.read_decrypted(path)
+    assert Task.yield(publisher, 0) == nil
+
+    assert %{"status" => "error", "error" => %{"code" => "UNCONFIRMED"}} =
+             Task.await(publisher, 10_000)
+
+    monitor = Process.monitor(channel)
+    Process.exit(channel, :kill)
+    assert_receive {:DOWN, ^monitor, :process, ^channel, :killed}, 5_000
+
+    assert {:ok, ^committed, %{version: 3}} = Secrets.read_decrypted(path)
+
+    assert [%{version_number: 2}, %{version_number: 1}] = Secrets.list_secret_versions(secret_id)
+  end
+
   # ─── Scenario 8: Health Endpoints ──────────────────────────
 
   test "S8: health endpoints respond" do
@@ -693,6 +780,95 @@ defmodule SecretHub.E2E.CoreAgentFlowTest do
   end
 
   # ─── Private Helpers ───────────────────────────────────────
+
+  @doc false
+  def hold_static_write_ack(
+        _,
+        _,
+        %{
+          event: "secret:write",
+          params: %{"path" => path, "expected_version" => 2},
+          socket: %Phoenix.Socket{channel: AgentRuntimeChannel}
+        },
+        %{owner: owner, path: path, ref: ref}
+      ) do
+    # The Phoenix hook runs after handle_in commits and before it sends the reply.
+    monitor = Process.monitor(owner)
+    send(owner, {:static_write_ack_held, ref, self()})
+
+    receive do
+      {:DOWN, ^monitor, :process, ^owner, _} -> exit(:shutdown)
+    after
+      15_000 -> exit(:shutdown)
+    end
+  end
+
+  def hold_static_write_ack(_, _, _, _), do: :ok
+
+  defp start_owner_publication!(tmp_dir, enrollment, certificate, key) do
+    {_fixture, port} = start_loopback_agent_endpoint!(tmp_dir)
+    assert {:ok, ca_chain_pem} = CA.get_ca_chain()
+
+    connect_info = %{
+      "trusted_websocket_endpoint" => "wss://localhost:#{port}/agent/socket/websocket",
+      "expected_core_server_name" => "localhost",
+      "core_ca_cert_pem" => ca_chain_pem
+    }
+
+    state_dir = persist_agent_identity!(tmp_dir, enrollment, certificate, key, connect_info)
+    socket_dir = Path.join(System.tmp_dir!(), "shpub_#{System.unique_integer([:positive])}")
+    File.mkdir!(socket_dir)
+    File.chmod!(socket_dir, 0o700)
+    on_exit(fn -> File.rm_rf!(socket_dir) end)
+    socket = Path.join(socket_dir, "agent.sock")
+    start_supervised!({SecretHub.Agent.AccessAudit.Journal, state_dir: state_dir})
+    start_supervised!({Task.Supervisor, name: SecretHub.Agent.HostCredentials.Tasks})
+    start_supervised!(CertVerifier)
+    start_supervised!(Cache)
+
+    start_supervised!(
+      {UDSServer, socket_path: socket, state_dir: state_dir, request_timeout: 2_500}
+    )
+
+    test_pid = self()
+
+    assert {:ok, _connection} =
+             TrustedConnection.start_link(
+               agent_id: enrollment.agent_id,
+               state_dir: state_dir,
+               connect_info: connect_info,
+               certificate_pem: certificate.certificate_pem,
+               private_key_pem: X509.PrivateKey.to_pem(key),
+               on_runtime_accepted: fn payload ->
+                 send(test_pid, {:publication_runtime, payload})
+               end
+             )
+
+    assert_receive {:publication_runtime, %{"runtime_capabilities" => capabilities}}, 15_000
+    assert "secret_write_v1" in capabilities
+    socket
+  end
+
+  defp publish_secret!(socket_path, path, data, expected_version \\ nil) do
+    options = [:binary, packet: :line, active: false]
+    assert {:ok, socket} = :gen_tcp.connect({:local, socket_path}, 0, options, 3_000)
+    request_id = Ecto.UUID.generate()
+    params = %{"path" => path, "data" => data}
+
+    params =
+      if expected_version, do: Map.put(params, "expected_version", expected_version), else: params
+
+    request = %{request_id: request_id, action: "secret_put", params: params}
+
+    try do
+      assert :ok = :gen_tcp.send(socket, Jason.encode!(request) <> "\n")
+      assert {:ok, frame} = :gen_tcp.recv(socket, 0, 8_000)
+      assert %{"request_id" => ^request_id} = reply = Jason.decode!(frame)
+      reply
+    after
+      :gen_tcp.close(socket)
+    end
+  end
 
   defp persist_agent_identity!(tmp_dir, enrollment, certificate, tls_private_key, connect_info) do
     state_dir = Path.join(tmp_dir, "agent-state")

@@ -59,6 +59,105 @@ defmodule SecretHub.Agent.AccessAudit.JournalTest do
     assert {:error, :invalid_reservation} = Journal.finish(request.reservation, attrs(), pid)
   end
 
+  test "unused v3 reservations can be released without delivery evidence", %{tmp_dir: dir} do
+    pid = journal(dir, max_events: 5, max_admissions: 1)
+    attrs = Map.merge(attrs(), %{schema_version: 3, principal_type: "kubernetes_workload"})
+    assert {:ok, one} = Journal.admit(attrs, pid)
+    assert {:error, :journal_full} = Journal.admit(attrs, pid)
+    assert :ok = Journal.release(one.reservation, pid)
+    assert {:error, :invalid_reservation} = Journal.append(one.reservation, attrs, pid)
+    assert {:ok, two} = Journal.admit(attrs, pid)
+    assert :ok = Journal.release(two.reservation, pid)
+    assert :ok = stop_supervised(Journal)
+
+    pid = journal(dir)
+    assert {:ok, [first, second]} = Journal.batch(pid)
+    assert first["request_id"] == one.request_id
+    assert second["request_id"] == two.request_id
+    assert Enum.all?([first, second], &(&1["schema_version"] == 3 and &1["phase"] == "admitted"))
+  end
+
+  @tag :workload_terminal
+  test "workload terminal observations validate before any write and replay together", %{
+    tmp_dir: dir
+  } do
+    pid = journal(dir)
+    mount_id = Ecto.UUID.generate()
+
+    workload =
+      Map.merge(attrs(), %{
+        schema_version: 3,
+        principal_type: "kubernetes_workload",
+        client_correlation_id: mount_id
+      })
+
+    terminal =
+      Map.merge(workload, %{
+        phase: "response_sent",
+        outcome: "success",
+        reason_code: "allowed",
+        identity_status: "verified",
+        attribution: "agent_kubernetes",
+        cluster_id: Ecto.UUID.generate(),
+        node_uid: "node",
+        kubernetes_namespace: "apps",
+        service_account_uid: "sa",
+        pod_uid: "pod"
+      })
+
+    batch =
+      for number <- 1..16 do
+        path = "prod.#{number}.password"
+        assert {:ok, ids} = Journal.admit(%{workload | secret_path: path}, pid)
+        {ids.reservation, %{terminal | secret_path: path}}
+      end
+
+    before = File.read!(wal(dir))
+    [one, {second, second_attrs} | _] = batch
+
+    assert {:error, :invalid_event} =
+             Journal.finish_workload_batch(
+               [one, {second, Map.put(second_attrs, :extra, true)}],
+               pid
+             )
+
+    assert {:error, :invalid_event} =
+             Journal.finish_workload_batch(
+               [one, {second, %{second_attrs | client_correlation_id: Ecto.UUID.generate()}}],
+               pid
+             )
+
+    assert {:error, :invalid_reservation} = Journal.finish_workload_batch([one, one], pid)
+    assert {:error, :invalid_batch} = Journal.finish_workload_batch([one | batch], pid)
+    assert File.read!(wal(dir)) == before
+    assert {:ok, %{"active_v3_reservations" => 16}} = Journal.health(pid)
+
+    assert :ok = Journal.finish_workload_batch(batch, pid)
+    assert {:ok, %{"active_v3_reservations" => 0}} = Journal.health(pid)
+
+    committed = File.read!(wal(dir))
+    written = binary_part(committed, byte_size(before), byte_size(committed) - byte_size(before))
+
+    assert <<size::unsigned-big-32, _checksum::binary-size(32), payload::binary-size(size)>> =
+             written
+
+    assert size > 8192
+    assert %{"type" => "workload_terminal", "events" => terminal_events} = Jason.decode!(payload)
+    assert length(terminal_events) == 16
+
+    assert :ok = stop_supervised(Journal)
+    pid = journal(dir)
+    assert {:ok, replayed} = Journal.batch(pid)
+    assert Enum.filter(replayed, &(&1["phase"] == "response_sent")) == terminal_events
+    assert Enum.all?(terminal_events, &(&1["client_correlation_id"] == mount_id))
+
+    assert :ok = stop_supervised(Journal)
+    partial = before <> binary_part(written, 0, byte_size(written) - 1)
+    File.write!(wal(dir), partial)
+    assert {:error, _} = start_supervised({Journal, [state_dir: dir, name: nil]})
+    assert File.read!(wal(dir)) == partial
+  end
+
   test "acknowledged empty compaction retains producer and monotonically increasing sequence", %{
     tmp_dir: dir
   } do

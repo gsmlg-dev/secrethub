@@ -7,10 +7,15 @@ defmodule SecretHub.Agent.AccessAudit.Journal do
   """
   use GenServer
   alias SecretHub.Shared.AccessAudit.{Event, Telemetry}
+  alias SecretHub.Shared.Kubernetes.StrictJSON
 
   @frame_bytes 4_608
   @max_record_bytes 8_192
   @max_replay_records 100_000
+  @workload_terminal_record "workload_terminal"
+  @workload_terminal_phases ~w(response_sent response_failed rejected)
+  @max_workload_terminals 16
+  @max_workload_record_bytes @max_workload_terminals * @frame_bytes
 
   def start_link(opts),
     do: GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
@@ -23,7 +28,19 @@ defmodule SecretHub.Agent.AccessAudit.Journal do
   def finish(reservation, attrs, server \\ __MODULE__),
     do: call(server, {:append, reservation, attrs, true})
 
+  @doc "Validate and sync one Mount's terminal observations as a single WAL frame."
+  def finish_workload_batch(entries, server \\ __MODULE__),
+    do: call(server, {:finish_workload_batch, entries})
+
+  @doc "Release unused in-memory capacity while retaining all written observations."
+  def release(reservation, server \\ __MODULE__), do: call(server, {:release, reservation})
+
   def batch(server \\ __MODULE__), do: call(server, :batch)
+
+  @doc "Return a bounded compatible batch and whether newer evidence is still pending."
+  def batch_through(version, server \\ __MODULE__) when version in [2, 3],
+    do: call(server, {:batch_through, version})
+
   def acknowledge(ids, server \\ __MODULE__), do: call(server, {:acknowledge, ids})
   def quarantine(ids, reason, server \\ __MODULE__), do: call(server, {:quarantine, ids, reason})
 
@@ -84,6 +101,11 @@ defmodule SecretHub.Agent.AccessAudit.Journal do
       "pending_events" => map_size(state.pending),
       "pending_bytes" => pending_bytes(state.pending),
       "quarantined_events" => map_size(state.quarantine),
+      "pending_v3_events" => Enum.count(state.pending, fn {_, e} -> e["schema_version"] == 3 end),
+      "quarantined_v3_events" =>
+        Enum.count(state.quarantine, fn {_, q} -> q["event"]["schema_version"] == 3 end),
+      "active_v3_reservations" =>
+        Enum.count(state.reservations, fn {_, r} -> r.schema_version == 3 end),
       "oldest_pending_at" => oldest,
       "journal_status" =>
         cond do
@@ -139,6 +161,13 @@ defmodule SecretHub.Agent.AccessAudit.Journal do
       when status in [:healthy, :unsupported, :audit_unavailable],
       do: {:reply, :ok, %{state | reporting_status: status}}
 
+  def handle_call({:release, token}, _from, state) do
+    case state.reservations[token] do
+      nil -> {:reply, {:error, :invalid_reservation}, state}
+      reservation -> {:reply, :ok, complete_reservation(state, token, reservation, true)}
+    end
+  end
+
   def handle_call(_message, _from, %{status: status} = state) when status != :healthy,
     do: {:reply, {:error, :audit_unavailable}, state}
 
@@ -162,11 +191,13 @@ defmodule SecretHub.Agent.AccessAudit.Journal do
         Map.merge(attrs, %{request_id: context.request_id, attempt_id: nil, phase: "admitted"})
 
       with {:ok, state} <- ensure_space(state, (reserved + 4) * @frame_bytes),
-           {:ok, _event, state} <- write_event(state, attrs) do
+           {:ok, event, state} <- write_event(state, attrs) do
         reservation = %{
           remaining: 3,
           request_id: context.request_id,
           attempt_id: context.attempt_id,
+          schema_version: event["schema_version"],
+          client_correlation_id: event["client_correlation_id"],
           monitor: Process.monitor(owner)
         }
 
@@ -188,7 +219,7 @@ defmodule SecretHub.Agent.AccessAudit.Journal do
             attempt_id: reservation.attempt_id
           })
 
-        case write_event(state, attrs) do
+        case write_reserved_event(state, reservation, attrs) do
           {:ok, event, state} ->
             state = complete_reservation(state, token, reservation, finish?)
             {:reply, {:ok, event}, state}
@@ -205,19 +236,31 @@ defmodule SecretHub.Agent.AccessAudit.Journal do
     end
   end
 
-  def handle_call(:batch, _from, state) do
-    events = state.pending |> Map.values() |> Enum.sort_by(& &1["producer_sequence"])
+  def handle_call({:finish_workload_batch, entries}, _from, state) do
+    with {:ok, events} <- prepare_workload_terminals(entries, state),
+         {:ok, state} <-
+           write_record(state, %{"type" => @workload_terminal_record, "events" => events}) do
+      state = Enum.reduce(events, state, &enqueue_written/2)
 
-    {batch, _bytes} =
-      Enum.reduce_while(events, {[], 2}, fn event, {batch, bytes} ->
-        size = byte_size(Event.canonical(event)) + 1
+      state =
+        Enum.reduce(entries, state, fn {token, _}, acc ->
+          complete_reservation(acc, token, acc.reservations[token], true)
+        end)
 
-        if length(batch) == 100 or bytes + size > 131_072,
-          do: {:halt, {batch, bytes}},
-          else: {:cont, {[event | batch], bytes + size}}
-      end)
+      {:reply, :ok, state}
+    else
+      {:error, _, failed_state} -> {:reply, {:error, :audit_unavailable}, failed_state}
+      {:error, reason} -> {:reply, {:error, reason}, state}
+    end
+  end
 
-    {:reply, {:ok, Enum.reverse(batch)}, state}
+  def handle_call(:batch, _from, state), do: {:reply, {:ok, bounded_batch(state.pending)}, state}
+
+  def handle_call({:batch_through, version}, _from, state) do
+    {compatible, blocked} =
+      Enum.split_with(state.pending, fn {_, event} -> event["schema_version"] <= version end)
+
+    {:reply, {:ok, bounded_batch(compatible), blocked != []}, state}
   end
 
   def handle_call({:acknowledge, []}, _from, state), do: {:reply, :ok, state}
@@ -265,6 +308,22 @@ defmodule SecretHub.Agent.AccessAudit.Journal do
     end
   end
 
+  defp bounded_batch(entries) do
+    {batch, _bytes} =
+      entries
+      |> Enum.map(&elem(&1, 1))
+      |> Enum.sort_by(& &1["producer_sequence"])
+      |> Enum.reduce_while({[], 2}, fn event, {batch, bytes} ->
+        size = byte_size(Event.canonical(event)) + 1
+
+        if length(batch) == 100 or bytes + size > 131_072,
+          do: {:halt, {batch, bytes}},
+          else: {:cont, {[event | batch], bytes + size}}
+      end)
+
+    Enum.reverse(batch)
+  end
+
   defp complete_reservation(state, token, reservation, true) do
     Process.demonitor(reservation.monitor, [:flush])
     %{state | reservations: Map.delete(state.reservations, token)}
@@ -307,29 +366,110 @@ defmodule SecretHub.Agent.AccessAudit.Journal do
   def format_status(status),
     do: status |> Map.put(:state, :redacted) |> Map.put(:message, :redacted)
 
+  defp write_reserved_event(state, reservation, attrs) do
+    attrs = Map.put_new(attrs, :schema_version, reservation.schema_version)
+
+    if attrs.schema_version == reservation.schema_version,
+      do: write_event(state, attrs),
+      else: {:error, :invalid_event}
+  end
+
   defp write_event(state, attrs) do
+    with {:ok, event} <- build_event(state, attrs, state.sequence + 1),
+         {:ok, state} <- write_record(state, %{"type" => "event", "event" => event}) do
+      {:ok, event, enqueue_written(event, state)}
+    end
+  end
+
+  defp build_event(state, attrs, sequence) do
     attrs =
-      Map.merge(attrs, %{
+      attrs
+      |> Map.put_new(:schema_version, Event.schema_version_for(attrs[:operation]))
+      |> Map.merge(%{
         event_id: Ecto.UUID.generate(),
         producer_id: state.producer_id,
-        producer_sequence: state.sequence + 1,
-        schema_version: Event.schema_version_for(attrs[:operation]),
+        producer_sequence: sequence,
         source: "agent",
         observed_at: DateTime.utc_now() |> DateTime.to_iso8601()
       })
 
-    with {:ok, event} <- Event.validate(attrs, source: "agent"),
-         {:ok, state} <- write_record(state, %{"type" => "event", "event" => event}) do
-      {:ok, event,
-       %{
-         state
-         | sequence: state.sequence + 1,
-           pending: Map.put(state.pending, event["event_id"], event),
-           pending_since:
-             Map.put(state.pending_since, event["event_id"], System.monotonic_time(:millisecond))
-       }}
+    Event.validate(attrs, source: "agent")
+  end
+
+  defp enqueue_written(event, state) do
+    %{
+      state
+      | sequence: event["producer_sequence"],
+        pending: Map.put(state.pending, event["event_id"], event),
+        pending_since:
+          Map.put(state.pending_since, event["event_id"], System.monotonic_time(:millisecond))
+    }
+  end
+
+  defp prepare_workload_terminals(entries, state)
+       when is_list(entries) and length(entries) in 1..@max_workload_terminals do
+    result =
+      entries
+      |> Enum.with_index(state.sequence + 1)
+      |> Enum.reduce_while({:ok, [], MapSet.new()}, &prepare_workload_terminal(&1, &2, state))
+
+    case result do
+      {:ok, events, _seen} ->
+        events = Enum.reverse(events)
+        if valid_workload_terminals?(events), do: {:ok, events}, else: {:error, :invalid_event}
+
+      {:error, _} = error ->
+        error
     end
   end
+
+  defp prepare_workload_terminals(_, _), do: {:error, :invalid_batch}
+
+  defp prepare_workload_terminal({{token, attrs}, sequence}, {:ok, events, seen}, state)
+       when is_binary(token) and is_map(attrs) do
+    with false <- MapSet.member?(seen, token),
+         %{schema_version: 3, remaining: remaining} = reservation when remaining > 0 <-
+           state.reservations[token],
+         {:ok, event} <- build_workload_terminal(state, attrs, reservation, sequence) do
+      {:cont, {:ok, [event | events], MapSet.put(seen, token)}}
+    else
+      {:error, _} = error -> {:halt, error}
+      _ -> {:halt, {:error, :invalid_reservation}}
+    end
+  end
+
+  defp prepare_workload_terminal(_, _, _), do: {:halt, {:error, :invalid_batch}}
+
+  defp build_workload_terminal(state, attrs, reservation, sequence) do
+    attrs =
+      attrs
+      |> Map.put_new(:schema_version, 3)
+      |> Map.merge(%{request_id: reservation.request_id, attempt_id: reservation.attempt_id})
+
+    with {:ok, event} <- build_event(state, attrs, sequence),
+         true <- event["client_correlation_id"] == reservation.client_correlation_id do
+      {:ok, event}
+    else
+      _ -> {:error, :invalid_event}
+    end
+  end
+
+  defp valid_workload_terminals?([%{"client_correlation_id" => correlation} | _] = events)
+       when is_binary(correlation) and length(events) <= @max_workload_terminals do
+    Enum.all?(events, &workload_terminal?(&1, correlation)) and
+      length(Enum.uniq_by(events, & &1["request_id"])) == length(events)
+  end
+
+  defp valid_workload_terminals?(_), do: false
+
+  defp workload_terminal?(
+         %{"schema_version" => 3, "phase" => phase, "client_correlation_id" => correlation},
+         correlation
+       ) do
+    phase in @workload_terminal_phases
+  end
+
+  defp workload_terminal?(_, _), do: false
 
   defp mutate(state, record, fun) do
     with {:ok, state} <- ensure_space(state, byte_size(frame(record))),
@@ -486,11 +626,11 @@ defmodule SecretHub.Agent.AccessAudit.Journal do
     do: {:error, :journal_limit}
 
   defp replay(<<size::unsigned-big-32, checksum::binary-size(32), rest::binary>>, state, count)
-       when size <= @max_record_bytes and byte_size(rest) >= size do
+       when size <= @max_workload_record_bytes and byte_size(rest) >= size do
     <<data::binary-size(size), tail::binary>> = rest
 
     with true <- :crypto.hash(:sha256, data) == checksum,
-         {:ok, record} <- Jason.decode(data),
+         {:ok, record} <- decode_record(data),
          {:ok, state} <- apply_record(record, state) do
       replay(tail, state, count + 1)
     else
@@ -499,6 +639,19 @@ defmodule SecretHub.Agent.AccessAudit.Journal do
   end
 
   defp replay(_, _, _), do: {:error, :journal_corrupt}
+
+  defp decode_record(data) do
+    case Jason.decode(data) do
+      {:ok, %{"type" => @workload_terminal_record}} ->
+        StrictJSON.decode(data, @max_workload_record_bytes)
+
+      {:ok, _} = result when byte_size(data) <= @max_record_bytes ->
+        result
+
+      _ ->
+        {:error, :journal_corrupt}
+    end
+  end
 
   defp apply_record(
          %{"type" => "meta", "producer_id" => id, "sequence" => seq},
@@ -534,6 +687,15 @@ defmodule SecretHub.Agent.AccessAudit.Journal do
        }}
     else
       _ -> {:error, :journal_corrupt}
+    end
+  end
+
+  defp apply_record(%{"type" => @workload_terminal_record, "events" => events} = record, state)
+       when map_size(record) == 2 do
+    if valid_workload_terminals?(events) do
+      Enum.reduce_while(events, {:ok, state}, &replay_workload_terminal/2)
+    else
+      {:error, :journal_corrupt}
     end
   end
 
@@ -592,6 +754,16 @@ defmodule SecretHub.Agent.AccessAudit.Journal do
   end
 
   defp apply_record(_, _), do: {:error, :journal_corrupt}
+
+  defp replay_workload_terminal(event, {:ok, state}) do
+    with true <- event["producer_sequence"] == state.sequence + 1,
+         {:ok, replayed} <- apply_record(%{"type" => "event", "event" => event}, state),
+         ^event <- replayed.pending[event["event_id"]] do
+      {:cont, {:ok, replayed}}
+    else
+      _ -> {:halt, {:error, :journal_corrupt}}
+    end
+  end
 
   defp replay_enqueue_time(event) do
     {:ok, observed, _} = DateTime.from_iso8601(event["observed_at"])

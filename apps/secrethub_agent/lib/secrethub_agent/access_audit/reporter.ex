@@ -16,6 +16,8 @@ defmodule SecretHub.Agent.AccessAudit.Reporter do
      %{
        journal: Keyword.get(opts, :journal, Journal),
        submit: Keyword.get(opts, :submit, &Connection.submit_audit_batch/1),
+       kubernetes_audit_capable?:
+         Keyword.get(opts, :kubernetes_audit_capable?, &Connection.kubernetes_audit_capable?/0),
        interval: Keyword.get(opts, :interval, 5_000),
        retries: 0
      }}
@@ -26,14 +28,16 @@ defmodule SecretHub.Agent.AccessAudit.Reporter do
     started = System.monotonic_time(:microsecond)
 
     result =
-      with {:ok, events} <- Journal.batch(state.journal),
+      with {:ok, events, blocked?} <- Journal.batch_through(peer_version(state), state.journal),
            reply <- submit(state.submit, events) do
         result = handle_reply(reply, events, state.journal)
 
         status =
           case {reply, result} do
+            {_, :ok} when blocked? -> :unsupported
             {_, :ok} -> :healthy
             {{:error, :unsupported}, _} -> :unsupported
+            {{:error, :capability_unavailable}, _} -> :unsupported
             _ -> :audit_unavailable
           end
 
@@ -56,6 +60,14 @@ defmodule SecretHub.Agent.AccessAudit.Reporter do
   @impl true
   def format_status(status),
     do: status |> Map.put(:state, :redacted) |> Map.put(:message, :redacted)
+
+  defp peer_version(state) do
+    if state.kubernetes_audit_capable?.() == true, do: 3, else: 2
+  rescue
+    _ -> 2
+  catch
+    :exit, _ -> 2
+  end
 
   defp submit(fun, events) do
     fun.(events)

@@ -42,6 +42,7 @@ defmodule SecretHub.Agent.Connection do
   alias Phoenix.SocketClient.{Channel, Message}
   alias SecretHub.Agent.AccessAudit.Journal
   alias SecretHub.Agent.{Cache, CertificateRenewal, IdentityStore, UDSServer}
+  alias SecretHub.Shared.Kubernetes.WorkloadRequest
   alias SecretHub.Shared.Schemas.Certificate
 
   @type state :: %{
@@ -85,6 +86,7 @@ defmodule SecretHub.Agent.Connection do
   @doc false
   def runtime_event(:get_static_secret), do: "secret:read"
   def runtime_event(:get_static_secret_local), do: "secret:read_local"
+  def runtime_event(:get_static_secret_for_workload), do: "secret:read_workload"
   def runtime_event(:get_dynamic_secret), do: "secret:read"
   def runtime_event(:renew_lease), do: "secret:lease_renew"
   def runtime_event(:heartbeat), do: "agent:heartbeat"
@@ -141,6 +143,34 @@ defmodule SecretHub.Agent.Connection do
   catch
     :exit, {:timeout, _} -> {:error, :timeout}
     :exit, _ -> {:error, :not_connected}
+  end
+
+  @doc "Returns the current negotiated workload channel, or a redacted failure."
+  def kubernetes_route(server \\ __MODULE__) do
+    GenServer.call(server, :kubernetes_route, 250)
+  catch
+    :exit, _ -> {:error, :core_unavailable}
+  end
+
+  @doc "Whether Core negotiated v3 evidence ingestion, including during feature disablement."
+  def kubernetes_audit_capable?, do: match?({:ok, _}, kubernetes_route())
+
+  @doc "Read once on the authenticated runtime channel without any value cache or retry."
+  def get_static_secret_for_workload(payload, timeout) do
+    with {:ok, {channel, _, _} = route} <- kubernetes_route(),
+         result <-
+           credential_push(
+             channel,
+             runtime_event(:get_static_secret_for_workload),
+             payload,
+             timeout
+           ),
+         {:ok, ^route} <- kubernetes_route() do
+      result
+    else
+      {:ok, _} -> {:error, :core_unavailable}
+      error -> error
+    end
   end
 
   @doc false
@@ -299,6 +329,7 @@ defmodule SecretHub.Agent.Connection do
       renewal_fallback: nil,
       ssh_capabilities: [],
       access_audit_capable: false,
+      kubernetes_capable: false,
       local_socket_read_capable: false,
       core_url: core_url,
       cert_pem: cert_pem,
@@ -343,6 +374,9 @@ defmodule SecretHub.Agent.Connection do
 
       not Map.get(state, :access_audit_capable, false) ->
         {:reply, {:error, :unsupported}, state}
+
+      Enum.any?(events, &(&1["schema_version"] == 3)) and not kubernetes_capable?(state) ->
+        {:reply, {:error, :capability_unavailable}, state}
 
       true ->
         health =
@@ -539,6 +573,17 @@ defmodule SecretHub.Agent.Connection do
   @impl true
   def handle_call(:status, _from, state) do
     {:reply, state.connection_status, state}
+  end
+
+  def handle_call(:kubernetes_route, _from, state) do
+    result =
+      cond do
+        state.connection_status != :connected -> {:error, :core_unavailable}
+        not kubernetes_capable?(state) -> {:error, :capability_unavailable}
+        true -> {:ok, {state.channel, state.channel_ref, state.agent_id}}
+      end
+
+    {:reply, result, state}
   end
 
   def handle_call(:certificate_renewal_ready, _from, state) do
@@ -958,7 +1003,8 @@ defmodule SecretHub.Agent.Connection do
         heartbeat_timer: nil,
         certificate_renewal_capable: false,
         ssh_capabilities: [],
-        access_audit_capable: false
+        access_audit_capable: false,
+        kubernetes_capable: false
     }
     |> Map.put(:local_socket_read_capable, false)
   end
@@ -1111,6 +1157,11 @@ defmodule SecretHub.Agent.Connection do
             ssh_capabilities: negotiated_ssh_capabilities(ssh_capabilities(), response),
             access_audit_capable:
               "access_audit_v1" in negotiated_ssh_capabilities(["access_audit_v1"], response),
+            kubernetes_capable:
+              WorkloadRequest.capability() in negotiated_ssh_capabilities(
+                [WorkloadRequest.capability()],
+                response
+              ),
             host_credentials_capable:
               "host_credentials_v1" in negotiated_ssh_capabilities(
                 ["host_credentials_v1"],
@@ -1224,6 +1275,11 @@ defmodule SecretHub.Agent.Connection do
 
   defp persist_auth_floor(_state, _floor), do: {:error, :trusted_state_unavailable}
 
+  defp kubernetes_capable?(state) do
+    Map.get(state, :kubernetes_capable, false) and Map.get(state, :access_audit_capable, false) and
+      should_use_mtls?(state)
+  end
+
   @impl true
   def format_status(status),
     do: status |> Map.put(:state, :redacted) |> Map.put(:message, :redacted)
@@ -1236,6 +1292,7 @@ defmodule SecretHub.Agent.Connection do
         CertificateRenewal.capability(),
         "uds_auth_v2",
         "access_audit_v1",
+        WorkloadRequest.capability(),
         "local_socket_read_v1",
         "host_credentials_v1",
         "secret_write_v1" | ssh_capabilities()

@@ -124,6 +124,52 @@ defmodule SecretHub.Agent.AccessAudit.ReporterTest do
     assert {:ok, []} = Journal.batch(journal)
   end
 
+  test "old peers never receive v3 evidence and compatible peers can drain it", %{
+    journal: journal
+  } do
+    attrs = %{
+      operation: "read",
+      outcome: "unknown",
+      reason_code: "none",
+      cache_status: "none",
+      identity_status: "unverified",
+      attribution: "none",
+      schema_version: 3,
+      principal_type: "kubernetes_workload"
+    }
+
+    assert {:ok, _} = Journal.admit(attrs, journal)
+    assert {:ok, [legacy, workload]} = Journal.batch(journal)
+    owner = self()
+
+    submit = fn events ->
+      send(owner, {:submitted, events})
+      {:ok, %{"accepted" => Enum.map(events, & &1["event_id"]), "duplicates" => []}}
+    end
+
+    start_supervised!(
+      {Reporter,
+       name: nil, journal: journal, kubernetes_audit_capable?: fn -> false end, submit: submit}
+    )
+
+    assert_receive {:submitted, [^legacy]}
+    assert eventually(fn -> Journal.batch(journal) == {:ok, [workload]} end)
+
+    assert eventually(fn ->
+             match?({:ok, %{"journal_status" => "unsupported"}}, Journal.health(journal))
+           end)
+
+    assert :ok = stop_supervised(Reporter)
+
+    start_supervised!(
+      {Reporter,
+       name: nil, journal: journal, kubernetes_audit_capable?: fn -> true end, submit: submit}
+    )
+
+    assert_receive {:submitted, [^workload]}
+    assert eventually(fn -> Journal.batch(journal) == {:ok, []} end)
+  end
+
   test "events beyond retained Core history are preserved for explicit recovery", %{
     journal: journal
   } do
