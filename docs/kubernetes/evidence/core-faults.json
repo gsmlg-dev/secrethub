@@ -1,0 +1,74 @@
+[
+  {
+    "fault": "agent-policy",
+    "fresh_pod_phase_under_failure": "Pending",
+    "initial_reason": "permission_denied",
+    "remount_reason": "permission_denied",
+    "restored_version": "v2:r26",
+    "retained_samples": 31,
+    "retained_version": "v1:r25",
+    "status": "PASS"
+  },
+  {
+    "fault": "workload-policy",
+    "fresh_pod_phase_under_failure": "Pending",
+    "initial_reason": "permission_denied",
+    "remount_reason": "permission_denied",
+    "restored_version": "v2:r30",
+    "retained_samples": 25,
+    "retained_version": "v1:r29",
+    "status": "PASS"
+  },
+  {
+    "fault": "workload-binding",
+    "fresh_pod_phase_under_failure": "Pending",
+    "initial_reason": "binding_denied",
+    "remount_reason": "binding_denied",
+    "restored_version": "v2:r34",
+    "retained_samples": 20,
+    "retained_version": "v1:r33",
+    "status": "PASS"
+  },
+  {
+    "fault": "checked-audit",
+    "fresh_pod_phase_under_failure": "Pending",
+    "initial_reason": "audit_unavailable",
+    "remount_reason": "audit_unavailable",
+    "restored_version": "v2:r42",
+    "retained_samples": 31,
+    "retained_version": "v1:r41",
+    "status": "PASS"
+  },
+  {
+    "fault": "core-unavailable",
+    "fresh_pod_phase_under_failure": "Pending",
+    "initial_reason": "core_unavailable",
+    "remount_reason": "core_unavailable",
+    "restored_version": "v2:r46",
+    "retained_samples": 27,
+    "retained_version": "v1:r45",
+    "status": "PASS"
+  },
+  {
+    "cert_agent_heartbeat_losses": 1,
+    "cert_signed_core_revocations": 0,
+    "fault": "certificate-state",
+    "fresh_pod_phase_under_failure": "Pending",
+    "initial_reason": "core_unavailable",
+    "remount_reason": "core_unavailable",
+    "restored_version": "v2:r50",
+    "retained_samples": 30,
+    "retained_version": "v1:r49",
+    "status": "PASS"
+  },
+  {
+    "fault": "sealed",
+    "fresh_pod_phase_under_failure": "Pending",
+    "initial_reason": "sealed",
+    "remount_reason": "sealed",
+    "restored_version": "v2:r54",
+    "retained_samples": 32,
+    "retained_version": "v1:r53",
+    "status": "PASS"
+  }
+]

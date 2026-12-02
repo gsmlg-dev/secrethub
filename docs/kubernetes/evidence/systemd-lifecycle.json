@@ -1,0 +1,44 @@
+{
+  "evidence": {
+    "driver": {
+      "container": "containerd://a4165b07d1b045ae255cacfc0ba320b9a6417eafbf70d4f8fe0b5ad2f1dbb36c",
+      "pid": 981137,
+      "provider_directory": [
+        26,
+        985452
+      ],
+      "restarts": 0,
+      "uid": "77a22a21-34de-4c73-8f68-ae59b41449f6"
+    },
+    "initial": {
+      "pid": 1068318,
+      "uid": 62496,
+      "version": "v1:r60"
+    },
+    "journals": {
+      "secrethub-csi-resume-41fbm2-agent.service": 32
+    },
+    "persistent_files_scanned": 22,
+    "restart": {
+      "original_and_fresh_bytes_match": true,
+      "pid": 1099054,
+      "uid": 62496,
+      "version": "v2:r61"
+    },
+    "source_deleted": {
+      "fresh_pod_phase_under_failure": "Pending",
+      "initial_reason": "not_found",
+      "recreated_version": "v1:r65",
+      "remount_reason": "not_found",
+      "retained_samples": 37,
+      "retained_version": "v3:r62"
+    },
+    "stop-start": {
+      "original_and_fresh_bytes_match": true,
+      "pid": 1105879,
+      "uid": 62496,
+      "version": "v3:r62"
+    }
+  },
+  "status": "PASS"
+}

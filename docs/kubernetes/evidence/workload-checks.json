@@ -1,0 +1,79 @@
+{
+  "kubernetes_api_outage": {
+    "fresh_pod_phase_under_failure": "Pending",
+    "initial_reason": "kubernetes_unavailable",
+    "remount_reason": "kubernetes_unavailable",
+    "restored_version": "v2:r73",
+    "retained_samples": 30,
+    "retained_version": "v1:r72",
+    "status": "PASS"
+  },
+  "node_replacement": {
+    "agent_and_core_uid": "b4e79db2-abb8-4194-898c-ad2012b4f9cb",
+    "control_plane_processes_unchanged": true,
+    "mounted_projection_status": false,
+    "node": "csi-rerun-node",
+    "observed_at": "2026-12-01T16:37:04.316740+00:00",
+    "pod_phase": "Pending",
+    "pod_uid": "979bf1f4-b7bd-421c-9e9d-117a5938a1ec",
+    "provider_grpc": "Unauthenticated",
+    "provider_reason": "invalid_workload",
+    "replacement_uid": "e96dd301-729a-4a2d-891e-31be46c48454",
+    "result": "PASS",
+    "seconds_pod_create_to_denial": 2.1,
+    "target_files_present": false,
+    "tokenreview_metadata_completions": 3
+  },
+  "root_mode": {
+    "gates": {
+      "nonroot": [
+        "PASS",
+        "UID 65532 could inspect mode and ownership but could not read contents"
+      ],
+      "pod_cleanup": [
+        "PASS",
+        "owned fixture Pod absent"
+      ],
+      "publication": [
+        "PASS",
+        {
+          "confirmed_version": 1
+        }
+      ],
+      "root": [
+        "PASS",
+        "UID 0 read the root-owned 0400 file and could not write the mount"
+      ],
+      "source_cleanup": [
+        "PASS",
+        "expected publication version deleted"
+      ]
+    }
+  },
+  "service_account_replacement": {
+    "check": "identity",
+    "detail": {
+      "core_decision": "binding_denied",
+      "correlation_id": "db8a5649-62bc-4202-97e9-929768e023ab",
+      "mounted_files": 0,
+      "new_sa_uid": "a15146e1-7d05-43ad-a7a6-2aa10108c407",
+      "old_sa_uid": "c4370730-b552-4d72-8638-eeaacb7a0339",
+      "pod_uid": "176f6646-5d92-49b7-a570-8519291e6ee0"
+    },
+    "outcome": "PASS"
+  },
+  "three_sources": {
+    "check": "atomicity",
+    "detail": {
+      "contradictory": 0,
+      "correlation_id": "0a00c2f4-ae71-4ea4-8414-34f9389661fc",
+      "delivered": 0,
+      "first": "projection_aborted",
+      "mounted_files": 0,
+      "pod_uid": "17f5268f-06d8-40c0-bed7-800373a1eb97",
+      "second": "permission_denied",
+      "third": "admitted_only"
+    },
+    "outcome": "PASS"
+  }
+}
