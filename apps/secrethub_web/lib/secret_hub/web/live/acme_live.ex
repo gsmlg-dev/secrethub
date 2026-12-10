@@ -855,66 +855,78 @@ defmodule SecretHub.Web.AcmeLive do
         </div>
         <div class="flex flex-wrap gap-3">
           <.dm_btn navigate={~p"/admin/pki/acme"} variant="outline">Public certificates</.dm_btn>
-          <.dm_btn phx-click="refresh" variant="ghost">Refresh</.dm_btn>
-          <.dm_btn phx-click="new_provider" variant="primary" disabled={!@acme_enabled}>
-            Add DNS provider
-          </.dm_btn>
         </div>
       </header>
       <p :if={!@acme_enabled} role="status" class="text-warning">
         New ACME work is disabled. Existing material, cleanup and revocation remain available.
       </p>
-      <.dm_card variant="bordered">
-        <:title>Configured DNS providers</:title>
-        <div class="overflow-x-auto">
-          <.dm_table id="dns-providers-table" data={@providers}>
-            <:col :let={provider} label="Name">{provider.name}</:col>
-            <:col :let={provider} label="DNS service">
-              {if provider.provider == "cloudflare", do: "Cloudflare", else: "Route 53"}
-            </:col>
-            <:col :let={provider} label="Credentials">
-              <span :if={provider.credential_mode == "aws_environment"}>AWS environment</span>
-              <span :if={provider.credential_mode == "secret"} class="font-mono text-sm break-all">
-                {case credential_path(provider, @credential_secrets) do
-                  "" -> "Secret unavailable"
-                  path -> path
-                end}
-              </span>
-            </:col>
-            <:col :let={provider} label="Allowed zones">
-              <div :for={zone <- provider.zones}>{zone["zone_name"]}</div>
-            </:col>
-            <:col :let={provider} label="Status">
-              {if provider.enabled, do: "Enabled", else: "Disabled"}
-            </:col>
-            <:col :let={provider} label="Actions">
-              <div class="flex gap-2">
-                <.dm_btn
-                  size="sm"
-                  variant="ghost"
-                  phx-click="edit_provider"
-                  phx-value-id={provider.id}
-                  disabled={!@acme_enabled}
-                >
-                  Edit
-                </.dm_btn>
-                <.dm_btn
-                  size="sm"
-                  variant="outline"
-                  phx-click="toggle_provider"
-                  phx-value-id={provider.id}
-                  disabled={!@acme_enabled}
-                >
-                  {if provider.enabled, do: "Disable", else: "Enable"}
-                </.dm_btn>
-              </div>
-            </:col>
-          </.dm_table>
-        </div>
-        <p :if={@providers == []} class="py-8 text-center text-on-surface-variant">
-          No DNS providers configured. Add a provider to select credentials and public zones.
-        </p>
-      </.dm_card>
+      <.data_grid_frame id="dns-providers-grid" label="Configured DNS providers" pinned_actions>
+        <:toolbar>
+          <h2 class="text-sm font-semibold">Configured DNS providers</h2>
+          <div class="data-grid-toolbar-settings">
+            <div class="data-grid-toolbar-actions" role="group" aria-label="DNS provider actions">
+              <.dm_btn phx-click="refresh" variant="ghost" shape="square" size="sm" title="Refresh">
+                <.dm_mdi name="refresh" class="size-4" />
+                <span class="sr-only">Refresh</span>
+              </.dm_btn>
+              <.dm_btn phx-click="new_provider" variant="primary" size="sm" disabled={!@acme_enabled}>
+                <.dm_mdi name="plus" class="size-4" /> Add DNS provider
+              </.dm_btn>
+            </div>
+          </div>
+        </:toolbar>
+        <.dm_table id="dns-providers-table" data={@providers} compact hover>
+          <:col :let={provider} label="Name">{provider.name}</:col>
+          <:col :let={provider} label="DNS service">
+            {if provider.provider == "cloudflare", do: "Cloudflare", else: "Route 53"}
+          </:col>
+          <:col :let={provider} label="Credentials">
+            <span :if={provider.credential_mode == "aws_environment"}>AWS environment</span>
+            <span :if={provider.credential_mode == "secret"} class="font-mono text-sm break-all">
+              {case credential_path(provider, @credential_secrets) do
+                "" -> "Secret unavailable"
+                path -> path
+              end}
+            </span>
+          </:col>
+          <:col :let={provider} label="Allowed zones">
+            <div :for={zone <- provider.zones}>{zone["zone_name"]}</div>
+          </:col>
+          <:col :let={provider} label="Status">
+            {if provider.enabled, do: "Enabled", else: "Disabled"}
+          </:col>
+          <:col
+            :let={provider}
+            label="Actions"
+            label_class="data-grid-actions-cell"
+            class="data-grid-actions-cell"
+          >
+            <div class="inline-flex flex-wrap items-center justify-center gap-1">
+              <.dm_btn
+                size="xs"
+                variant="ghost"
+                phx-click="edit_provider"
+                phx-value-id={provider.id}
+                disabled={!@acme_enabled}
+              >
+                Edit
+              </.dm_btn>
+              <.dm_btn
+                size="xs"
+                variant="ghost"
+                phx-click="toggle_provider"
+                phx-value-id={provider.id}
+                disabled={!@acme_enabled}
+              >
+                {if provider.enabled, do: "Disable", else: "Enable"}
+              </.dm_btn>
+            </div>
+          </:col>
+        </.dm_table>
+        <:empty :if={@providers == []}>
+          <p>No DNS providers configured. Add a provider to select credentials and public zones.</p>
+        </:empty>
+      </.data_grid_frame>
       <.dm_modal
         :if={@provider_modal_open}
         id="dns-provider-modal"
@@ -1059,12 +1071,7 @@ defmodule SecretHub.Web.AcmeLive do
           <.dm_btn navigate={~p"/admin/pki/acme/dns-providers"} variant="outline">
             DNS providers
           </.dm_btn>
-          <.dm_btn navigate={~p"/admin/pki/trust-stores"} variant="outline">Public trust</.dm_btn><.dm_btn
-            phx-click="refresh"
-            variant="ghost"
-          >
-            Refresh
-          </.dm_btn>
+          <.dm_btn navigate={~p"/admin/pki/trust-stores"} variant="outline">Public trust</.dm_btn>
         </div>
       </header>
       <p :if={!@acme_enabled} role="status" class="text-warning">
@@ -1073,14 +1080,26 @@ defmodule SecretHub.Web.AcmeLive do
       <p class="text-sm text-on-surface-variant">
         Published versions are encrypted static secrets at pki.acme.&lt;slug&gt;. Export or deliver one matching bundle. Application deployment and reload remain operator actions.
       </p>
-      <.dm_card variant="bordered">
-        <:title>Managed certificates</:title>
-        <div class="flex justify-end mb-4">
-          <.dm_btn phx-click="new_managed" variant="primary" disabled={!@acme_enabled}>
-            Add managed certificate
-          </.dm_btn>
-        </div>
-        <.dm_table data={@certificates} compact>
+      <.data_grid_frame id="acme-certificates-grid" label="Managed certificates" pinned_actions>
+        <:toolbar>
+          <h2 class="text-sm font-semibold">Managed certificates</h2>
+          <div class="data-grid-toolbar-settings">
+            <div
+              class="data-grid-toolbar-actions"
+              role="group"
+              aria-label="Managed certificate actions"
+            >
+              <.dm_btn phx-click="refresh" variant="ghost" shape="square" size="sm" title="Refresh">
+                <.dm_mdi name="refresh" class="size-4" />
+                <span class="sr-only">Refresh</span>
+              </.dm_btn>
+              <.dm_btn phx-click="new_managed" variant="primary" size="sm" disabled={!@acme_enabled}>
+                <.dm_mdi name="plus" class="size-4" /> Add managed certificate
+              </.dm_btn>
+            </div>
+          </div>
+        </:toolbar>
+        <.dm_table data={@certificates} compact hover>
           <:col :let={cert} label="Certificate">
             <.dm_btn variant="link" phx-click="select" phx-value-id={cert.id}>
               {certificate_name(cert)}
@@ -1092,25 +1111,31 @@ defmodule SecretHub.Web.AcmeLive do
             {cert.publication_sequence} · {if cert.enabled, do: "enabled", else: "paused"}
             <div class="text-xs">Renew: {timestamp(cert.next_renewal_at)}</div>
           </:col>
-          <:col :let={cert} label="Actions">
-            <div class="flex flex-wrap gap-2">
+          <:col
+            :let={cert}
+            label="Actions"
+            label_class="data-grid-actions-cell"
+            class="data-grid-actions-cell"
+          >
+            <div class="inline-flex flex-wrap items-center justify-center gap-1">
               <.dm_btn
-                size="sm"
+                size="xs"
+                variant="outline"
                 phx-click="issue"
                 phx-value-id={cert.id}
                 disabled={!cert.enabled or !@acme_enabled}
               >
                 Issue / renew
               </.dm_btn><.dm_btn
-                size="sm"
-                variant="outline"
+                size="xs"
+                variant="ghost"
                 phx-click="toggle_managed"
                 phx-value-id={cert.id}
                 disabled={!@acme_enabled}
               >
                 {if cert.enabled, do: "Pause", else: "Resume"}
               </.dm_btn><.dm_btn
-                size="sm"
+                size="xs"
                 variant="ghost"
                 phx-click="edit_managed"
                 phx-value-id={cert.id}
@@ -1121,74 +1146,104 @@ defmodule SecretHub.Web.AcmeLive do
             </div>
           </:col>
         </.dm_table>
-        <p :if={@certificates == []} class="text-on-surface-variant">
-          Configure a DNS provider using the link above, add an account, then add a managed certificate.
-        </p>
-      </.dm_card>
-      <.dm_card :if={@selected} variant="bordered">
-        <:title>{certificate_name(@selected)}: versions and order progress</:title>
+        <:empty :if={@certificates == []}>
+          <p>
+            Configure a DNS provider using the link above, add an account, then add a managed certificate.
+          </p>
+        </:empty>
+      </.data_grid_frame>
+      <section :if={@selected} class="space-y-3">
+        <h2 class="text-base font-semibold">
+          {certificate_name(@selected)}: versions and order progress
+        </h2>
         <p class="font-mono text-sm">pki.acme.{@selected.slug}</p>
-        <.dm_table data={@versions} compact>
-          <:col :let={version} label="Version">
-            {version.publication_sequence} · {version.environment}
-            <div class="font-mono text-xs break-all">{version.fingerprint}</div>
-          </:col>
-          <:col :let={version} label="Validity">
-            {timestamp(version.not_after)}
-            <div>Revocation: {version.revocation_state}</div><div
-              :if={version.quarantined_at}
-              class="text-error"
+        <.data_grid_frame id="acme-versions-grid" label="Published ACME versions" pinned_actions>
+          <:toolbar>
+            <h3 class="text-sm font-semibold">Published versions</h3>
+          </:toolbar>
+          <.dm_table data={@versions} compact hover>
+            <:col :let={version} label="Version">
+              {version.publication_sequence} · {version.environment}
+              <div class="font-mono text-xs break-all">{version.fingerprint}</div>
+            </:col>
+            <:col :let={version} label="Validity">
+              {timestamp(version.not_after)}
+              <div>Revocation: {version.revocation_state}</div><div
+                :if={version.quarantined_at}
+                class="text-error"
+              >
+                Quarantined from new delivery
+              </div>
+            </:col>
+            <:col
+              :let={version}
+              label="Actions"
+              label_class="data-grid-actions-cell"
+              class="data-grid-actions-cell"
             >
-              Quarantined from new delivery
-            </div>
-          </:col>
-          <:col :let={version} label="Actions">
-            <div class="flex gap-2">
+              <div class="inline-flex flex-wrap items-center justify-center gap-1">
+                <.dm_btn
+                  :if={is_nil(version.quarantined_at)}
+                  href={~p"/admin/pki/acme/versions/#{version.id}/export"}
+                  size="xs"
+                  variant="ghost"
+                >
+                  Export combined PEM
+                </.dm_btn><.dm_btn
+                  :if={version.revocation_state != "confirmed"}
+                  size="xs"
+                  variant="error"
+                  phx-click="revoke"
+                  phx-value-id={version.id}
+                  confirm="Quarantine this version and request remote revocation? Already distributed files cannot be recalled."
+                >
+                  Revoke
+                </.dm_btn>
+              </div>
+            </:col>
+          </.dm_table>
+          <:empty :if={@versions == []}>
+            <p>No published versions.</p>
+          </:empty>
+        </.data_grid_frame>
+        <.data_grid_frame id="acme-orders-grid" label="ACME order progress" pinned_actions>
+          <:toolbar>
+            <h3 class="text-sm font-semibold">Order progress</h3>
+          </:toolbar>
+          <.dm_table data={@orders} compact hover>
+            <:col :let={order} label="Order">
+              <code class="text-xs">{order.id}</code><div>
+                {order.state} · {order.phase} · CA: {order.remote_status || "pending"}
+              </div>
+            </:col>
+            <:col :let={order} label="Retry / failure">
+              {timestamp(order.next_attempt_at)}
+              <div class="text-xs">
+                {error_text(order.last_error["code"] || order.last_error[:code] || "")}
+              </div>
+            </:col>
+            <:col
+              :let={order}
+              label="Action"
+              label_class="data-grid-actions-cell"
+              class="data-grid-actions-cell"
+            >
               <.dm_btn
-                :if={is_nil(version.quarantined_at)}
-                href={~p"/admin/pki/acme/versions/#{version.id}/export"}
-                size="sm"
-                variant="outline"
+                :if={order.state not in ["published", "failed", "cancelled"]}
+                size="xs"
+                variant="ghost"
+                phx-click="cancel"
+                phx-value-id={order.id}
               >
-                Export combined PEM
-              </.dm_btn><.dm_btn
-                :if={version.revocation_state != "confirmed"}
-                size="sm"
-                variant="error"
-                phx-click="revoke"
-                phx-value-id={version.id}
-                confirm="Quarantine this version and request remote revocation? Already distributed files cannot be recalled."
-              >
-                Revoke
+                Cancel
               </.dm_btn>
-            </div>
-          </:col>
-        </.dm_table>
-        <.dm_table data={@orders} compact>
-          <:col :let={order} label="Order">
-            <code class="text-xs">{order.id}</code><div>
-              {order.state} · {order.phase} · CA: {order.remote_status || "pending"}
-            </div>
-          </:col>
-          <:col :let={order} label="Retry / failure">
-            {timestamp(order.next_attempt_at)}
-            <div class="text-xs">
-              {error_text(order.last_error["code"] || order.last_error[:code] || "")}
-            </div>
-          </:col>
-          <:col :let={order} label="Action">
-            <.dm_btn
-              :if={order.state not in ["published", "failed", "cancelled"]}
-              size="sm"
-              variant="outline"
-              phx-click="cancel"
-              phx-value-id={order.id}
-            >
-              Cancel
-            </.dm_btn>
-          </:col>
-        </.dm_table>
-      </.dm_card>
+            </:col>
+          </.dm_table>
+          <:empty :if={@orders == []}>
+            <p>No orders.</p>
+          </:empty>
+        </.data_grid_frame>
+      </section>
       <div class="grid gap-6">
         <.dm_card variant="bordered">
           <:title>ACME accounts</:title>
@@ -1399,27 +1454,36 @@ defmodule SecretHub.Web.AcmeLive do
           </.form>
         </:body>
       </.dm_modal>
-      <.dm_card variant="bordered">
-        <:title>DNS cleanup</:title>
-        <p class="text-sm text-on-surface-variant">
-          Outstanding owned records remain eligible for reconciliation after issuance, cancellation or disabling. Restore unavailable credentials to let retries finish.
-        </p>
-        <.dm_table data={@cleanup} compact>
+      <.data_grid_frame id="acme-cleanup-grid" label="DNS cleanup" pinned_actions>
+        <:toolbar>
+          <div class="space-y-1">
+            <h2 class="text-sm font-semibold">DNS cleanup</h2>
+            <p class="text-sm text-on-surface-variant">
+              Outstanding owned records remain eligible for reconciliation after issuance, cancellation or disabling. Restore unavailable credentials to let retries finish.
+            </p>
+          </div>
+        </:toolbar>
+        <.dm_table data={@cleanup} compact hover>
           <:col :let={operation} label="Owner">
             <code>{operation.owner}</code><div class="text-xs">{operation.provider_id}</div>
           </:col>
           <:col :let={operation} label="State">{operation.state} · {operation.cleanup_status}</:col>
           <:col :let={operation} label="Next retry">{timestamp(operation.next_attempt_at)}</:col>
-          <:col :let={operation} label="Action">
-            <.dm_btn size="sm" variant="outline" phx-click="retry_cleanup" phx-value-id={operation.id}>
+          <:col
+            :let={operation}
+            label="Action"
+            label_class="data-grid-actions-cell"
+            class="data-grid-actions-cell"
+          >
+            <.dm_btn size="xs" variant="ghost" phx-click="retry_cleanup" phx-value-id={operation.id}>
               Retry cleanup
             </.dm_btn>
           </:col>
         </.dm_table>
-        <p :if={@cleanup == []} class="text-on-surface-variant">
-          No outstanding cleanup obligations.
-        </p>
-      </.dm_card>
+        <:empty :if={@cleanup == []}>
+          <p>No outstanding cleanup obligations.</p>
+        </:empty>
+      </.data_grid_frame>
     </div>
     """
   end

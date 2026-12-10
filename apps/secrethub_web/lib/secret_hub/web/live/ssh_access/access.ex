@@ -3,6 +3,8 @@ defmodule SecretHub.Web.SSHAccess.Access do
   use Phoenix.Component
   use DuskmoonPhoenix.Component
 
+  import SecretHub.Web.CoreComponents, only: [data_grid_frame: 1]
+
   attr :inventory, :map, required: true
   attr :editing_group, :map, default: nil
 
@@ -40,22 +42,22 @@ defmodule SecretHub.Web.SSHAccess.Access do
         <p :if={@rows == [] or @columns == []} class="text-sm text-on-surface-variant">
           Access needs at least one identity and one trusted endpoint or host group.
         </p>
-        <%!-- Native table: dm_table columns cannot hold a form per cell. --%>
-        <div :if={@rows != [] and @columns != []} class="overflow-auto">
-          <table class="text-sm">
+        <.data_grid_frame
+          :if={@rows != [] and @columns != []}
+          id="ssh-access-grid"
+          label="SSH identity and destination access"
+        >
+          <table class="table table-hover w-full">
             <thead>
               <tr>
-                <th class="text-left">Identity \ Destination</th>
-                <th :for={{_kind, _id, label} <- @columns} class="px-2">{label}</th>
+                <th scope="col">Identity \ Destination</th>
+                <th :for={{_kind, _id, label} <- @columns} scope="col">{label}</th>
               </tr>
             </thead>
             <tbody>
-              <tr
-                :for={{row_kind, row_id, row_label} <- @rows}
-                class="border-t border-outline-variant"
-              >
-                <th class="text-left py-2 pr-3">{row_label}</th>
-                <td :for={{col_kind, col_id, _} <- @columns} class="px-2 py-1 align-top">
+              <tr :for={{row_kind, row_id, row_label} <- @rows}>
+                <th scope="row">{row_label}</th>
+                <td :for={{col_kind, col_id, _} <- @columns} class="align-top">
                   <.cell
                     source={{row_kind, row_id}}
                     destination={{col_kind, col_id}}
@@ -69,7 +71,7 @@ defmodule SecretHub.Web.SSHAccess.Access do
           <datalist :for={{kind, id, _} <- @columns} id={users_list_id(kind, id)}>
             <option :for={user <- destination_users(@inventory, kind, id)} value={user} />
           </datalist>
-        </div>
+        </.data_grid_frame>
       </.dm_card>
 
       <.dm_card id="ssh-groups">

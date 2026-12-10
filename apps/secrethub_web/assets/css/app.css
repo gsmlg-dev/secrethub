@@ -42,7 +42,7 @@
 :root {
   --font-display: "Aptos Display", "Segoe UI", sans-serif;
   --font-body: "Aptos", "Segoe UI", sans-serif;
-  --font-mono: "JetBrains Mono", "SFMono-Regular", ui-monospace, monospace;
+  --font-mono: "JetBrains Mono", "SFMono-Regular", "Source Code Pro", "DejaVu Sans Mono", ui-monospace, monospace;
 }
 
 body {

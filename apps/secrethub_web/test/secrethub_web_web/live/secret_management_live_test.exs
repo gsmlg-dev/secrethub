@@ -22,21 +22,42 @@ defmodule SecretHub.Web.SecretManagementLiveTest do
     {:ok, conn: conn}
   end
 
-  test "filter toolbar uses DuskMoon styled controls", %{conn: conn} do
-    {:ok, _view, html} = live(conn, "/admin/secrets")
+  test "grid filters use labelled form controls and show an empty state", %{conn: conn} do
+    {:ok, view, _html} = live(conn, "/admin/secrets")
 
-    assert html =~ ~s(id="secret-rotator-filter")
-    assert html =~ ~s(name="rotator")
-    assert html =~ ~s(phx-change="filter_secrets")
-    assert html =~ ~s(class="select)
+    assert has_element?(view, "#secrets-grid .data-grid-viewport table[aria-label=Secrets]")
+    assert has_element?(view, "#secret-filters select.select[name=rotator]")
+    assert has_element?(view, "#secret-search input.input[type=search][name=query]")
+    assert has_element?(view, "#secrets-grid .data-grid-state", "No secrets yet.")
+  end
 
-    assert html =~ ~s(id="secret-search-input")
-    assert html =~ ~s(name="query")
-    assert html =~ ~s(phx-change="search_secrets")
-    assert html =~ "w-full input"
+  test "grid searches metadata and updates its result count", %{conn: conn} do
+    unseal_test_vault()
 
-    refute html =~ "form-select"
-    refute html =~ "form-input"
+    for number <- 1..2 do
+      {:ok, _secret} =
+        Secrets.create_secret(%{
+          "name" => "Grid record #{number}",
+          "secret_path" => "test.grid.#{number}",
+          "description" => "Description #{number}",
+          "value_format" => "structured",
+          "secret_data" => %{"private-field-marker" => "private-value-marker"}
+        })
+    end
+
+    {:ok, view, html} = live(conn, "/admin/secrets")
+    refute html =~ "private-field-marker"
+    refute html =~ "private-value-marker"
+    assert has_element?(view, "#secrets-grid [role=status]", "2 secrets")
+
+    view |> form("#secret-search", query: "description 2") |> render_change()
+    assert has_element?(view, "tr[data-row-id]", "Grid record 2")
+    refute has_element?(view, "tr[data-row-id]", "Grid record 1")
+    assert has_element?(view, "#secrets-grid [role=status]", "1 secret")
+
+    view |> form("#secret-search", query: "no such secret") |> render_change()
+    assert has_element?(view, ".data-grid-state", "No secrets match your filters.")
+    refute has_element?(view, "tr[data-row-id]")
   end
 
   test "new secret button opens the create form", %{conn: conn} do

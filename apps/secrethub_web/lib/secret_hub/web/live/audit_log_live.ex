@@ -193,8 +193,11 @@ defmodule SecretHub.Web.AuditLogLive do
         <p class="text-sm text-on-surface-variant">
           At most 100 application/provenance groups, using the selected non-application filters. Unverified requests are excluded from these groups.
         </p>
-        <div class="overflow-x-auto">
-          <table class="table w-full">
+        <.data_grid_frame
+          id="audit-applications-grid"
+          label="Application request totals by identity provenance"
+        >
+          <table class="table table-hover w-full">
             <caption class="sr-only">Application request totals by identity provenance</caption>
             <thead>
               <tr>
@@ -224,8 +227,10 @@ defmodule SecretHub.Web.AuditLogLive do
               </tr>
             </tbody>
           </table>
-        </div>
-        <p :if={@applications == []}>No attributed application evidence matches these filters.</p>
+          <:empty :if={@applications == []}>
+            <p>No attributed application evidence matches these filters.</p>
+          </:empty>
+        </.data_grid_frame>
       </.dm_card>
 
       <div :if={@summary} class="grid grid-cols-1 gap-4 xl:grid-cols-2">
@@ -234,8 +239,8 @@ defmodule SecretHub.Web.AuditLogLive do
           <p class="text-sm text-on-surface-variant">
             At most 100 groups. Missing paths remain unknown.
           </p>
-          <div class="overflow-x-auto">
-            <table class="table w-full">
+          <.data_grid_frame id="audit-secrets-grid" label="Request counts by secret path">
+            <table class="table table-hover w-full">
               <caption class="sr-only">Request counts by secret path</caption>
               <thead>
                 <tr>
@@ -254,7 +259,7 @@ defmodule SecretHub.Web.AuditLogLive do
                 </tr>
               </tbody>
             </table>
-          </div>
+          </.data_grid_frame>
         </.dm_card>
         <.dm_card id="audit-reasons">
           <:title>Outcome reasons</:title>
@@ -271,8 +276,12 @@ defmodule SecretHub.Web.AuditLogLive do
 
       <.dm_card :if={@summary} id="audit-trends">
         <:title>Hourly request trend (UTC)</:title>
-        <div class="overflow-x-auto max-h-80">
-          <table class="table w-full">
+        <.data_grid_frame
+          id="audit-trends-grid"
+          label="Persisted hourly request counts"
+          viewport_class="max-h-80"
+        >
+          <table class="table table-hover w-full">
             <caption class="sr-only">Persisted hourly request counts</caption>
             <thead>
               <tr>
@@ -289,13 +298,16 @@ defmodule SecretHub.Web.AuditLogLive do
               </tr>
             </tbody>
           </table>
-        </div>
+        </.data_grid_frame>
       </.dm_card>
 
       <.dm_card :if={@summary} id="audit-requests">
         <:title>Recent requests</:title>
-        <div class="overflow-x-auto">
-          <table class="table w-full">
+        <.data_grid_frame
+          id="audit-requests-grid"
+          label="Recent logical requests in the selected window"
+        >
+          <table class="table table-hover w-full">
             <caption class="sr-only">Recent logical requests in the selected window</caption>
             <thead>
               <tr>
@@ -341,19 +353,21 @@ defmodule SecretHub.Web.AuditLogLive do
               </tr>
             </tbody>
           </table>
-        </div>
-        <nav aria-label="Request pagination" class="flex gap-4">
-          <.link
-            :if={@filters["cursor"]}
-            patch={audit_url(Map.delete(@filters, "cursor"))}
-            class="link"
-          >Newest requests</.link>
-          <.link
-            :if={@next_cursor}
-            patch={audit_url(Map.put(@filters, "cursor", @next_cursor))}
-            class="link"
-          >Next requests</.link>
-        </nav>
+          <:footer :if={@filters["cursor"] || @next_cursor}>
+            <nav aria-label="Request pagination" class="pagination">
+              <.link
+                :if={@filters["cursor"]}
+                patch={audit_url(Map.delete(@filters, "cursor"))}
+                class="pagination-prev"
+              >Newest requests</.link>
+              <.link
+                :if={@next_cursor}
+                patch={audit_url(Map.put(@filters, "cursor", @next_cursor))}
+                class="pagination-next"
+              >Next requests</.link>
+            </nav>
+          </:footer>
+        </.data_grid_frame>
       </.dm_card>
 
       <.dm_card :if={@selected_request} id="audit-timeline">

@@ -142,62 +142,60 @@ defmodule SecretHub.Web.AgentPendingLive do
         </div>
       <% end %>
 
-      <div class="overflow-x-auto bg-surface-container rounded-lg shadow">
-        <table class="min-w-full divide-y divide-outline-variant">
-          <thead class="bg-surface-container-low">
+      <.data_grid_frame id="pending-agents-grid" label="Pending agent enrollments" pinned_actions>
+        <table class="table table-hover w-full">
+          <thead>
             <tr>
-              <th class="px-4 py-3 text-left text-xs font-medium uppercase">Status</th>
-              <th class="px-4 py-3 text-left text-xs font-medium uppercase">Hostname</th>
-              <th class="px-4 py-3 text-left text-xs font-medium uppercase">Machine ID</th>
-              <th class="px-4 py-3 text-left text-xs font-medium uppercase">SSH Key</th>
-              <th class="px-4 py-3 text-left text-xs font-medium uppercase">Source IP</th>
-              <th class="px-4 py-3 text-left text-xs font-medium uppercase">Agent Version</th>
-              <th class="px-4 py-3 text-left text-xs font-medium uppercase">Submitted</th>
-              <th class="px-4 py-3 text-left text-xs font-medium uppercase">Actions</th>
+              <th scope="col">Status</th>
+              <th scope="col">Hostname</th>
+              <th scope="col">Machine ID</th>
+              <th scope="col">SSH Key</th>
+              <th scope="col">Source IP</th>
+              <th scope="col">Agent Version</th>
+              <th scope="col">Submitted</th>
+              <th scope="col" class="data-grid-actions-cell">Actions</th>
             </tr>
           </thead>
-          <tbody class="divide-y divide-outline-variant">
+          <tbody>
             <%= for enrollment <- @enrollments do %>
-              <tr class="hover:bg-surface-container-low">
-                <td class="px-4 py-3 text-sm">{enrollment.status}</td>
-                <td class="px-4 py-3 text-sm">{enrollment.hostname || "-"}</td>
-                <td class="px-4 py-3 text-sm font-mono">{enrollment.machine_id || "-"}</td>
-                <td class="px-4 py-3 text-xs font-mono">
+              <tr>
+                <td>{enrollment.status}</td>
+                <td>{enrollment.hostname || "-"}</td>
+                <td class="font-mono">{enrollment.machine_id || "-"}</td>
+                <td class="text-xs font-mono">
                   {enrollment.ssh_host_key_algorithm}:{enrollment.ssh_host_key_fingerprint}
                 </td>
-                <td class="px-4 py-3 text-sm">{enrollment.source_ip || "-"}</td>
-                <td class="px-4 py-3 text-sm">{enrollment.agent_version || "-"}</td>
-                <td class="px-4 py-3 text-sm">{format_dt(enrollment.inserted_at)}</td>
-                <td class="px-4 py-3 text-sm">
-                  <div class="flex gap-2">
-                    <button
-                      class="btn btn-primary btn-sm"
+                <td>{enrollment.source_ip || "-"}</td>
+                <td>{enrollment.agent_version || "-"}</td>
+                <td>{format_dt(enrollment.inserted_at)}</td>
+                <td class="data-grid-actions-cell">
+                  <div class="data-grid-row-actions">
+                    <.grid_action
+                      label="Approve"
+                      icon="hero-check"
                       phx-click="approve"
                       phx-value-id={enrollment.id}
-                    >
-                      Approve
-                    </button>
-                    <button
-                      class="btn btn-secondary btn-sm"
+                    />
+                    <.grid_action
+                      label="Details"
+                      icon="hero-eye"
                       phx-click="select"
                       phx-value-id={enrollment.id}
-                    >
-                      Details
-                    </button>
-                    <button
-                      class="btn btn-danger btn-sm"
+                    />
+                    <.grid_action
+                      label="Reject"
+                      icon="hero-x-mark"
+                      class="text-error"
                       phx-click="reject"
                       phx-value-id={enrollment.id}
-                    >
-                      Reject
-                    </button>
+                    />
                   </div>
                 </td>
               </tr>
             <% end %>
           </tbody>
         </table>
-      </div>
+      </.data_grid_frame>
 
       <%= if @selected do %>
         <div class="bg-surface-container rounded-lg shadow p-6 space-y-4">

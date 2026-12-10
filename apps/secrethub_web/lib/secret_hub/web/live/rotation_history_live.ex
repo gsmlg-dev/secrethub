@@ -174,97 +174,88 @@ defmodule SecretHub.Web.RotationHistoryLive do
 
   defp history_table(assigns) do
     ~H"""
-    <div class="mt-8 flex flex-col">
-      <div class="-my-2 -mx-4 overflow-x-auto sm:-mx-6 lg:-mx-8">
-        <div class="inline-block min-w-full py-2 align-middle md:px-6 lg:px-8">
-          <div class="overflow-hidden shadow ring-1 ring-outline-variant/5 md:rounded-lg">
-            <table class="min-w-full divide-y divide-outline-variant">
-              <thead class="bg-surface-container-low">
-                <tr>
-                  <th class="px-3 py-3.5 text-left text-sm font-semibold text-on-surface">Started</th>
-                  <th class="px-3 py-3.5 text-left text-sm font-semibold text-on-surface">
-                    Completed
-                  </th>
-                  <th class="px-3 py-3.5 text-left text-sm font-semibold text-on-surface">Status</th>
-                  <th class="px-3 py-3.5 text-left text-sm font-semibold text-on-surface">
-                    Duration
-                  </th>
-                  <th class="px-3 py-3.5 text-left text-sm font-semibold text-on-surface">
-                    Old Version
-                  </th>
-                  <th class="px-3 py-3.5 text-left text-sm font-semibold text-on-surface">
-                    New Version
-                  </th>
-                  <th class="relative py-3.5 pl-3 pr-4 sm:pr-6">
-                    <span class="sr-only">Actions</span>
-                  </th>
-                </tr>
-              </thead>
-              <tbody class="divide-y divide-outline-variant bg-surface-container">
-                <%= for record <- @history do %>
-                  <tr class="hover:bg-surface-container-low">
-                    <td class="whitespace-nowrap px-3 py-4 text-sm text-on-surface">
-                      {Calendar.strftime(record.started_at, "%Y-%m-%d %H:%M:%S")}
-                    </td>
-                    <td class="whitespace-nowrap px-3 py-4 text-sm text-on-surface-variant">
-                      <%= if record.completed_at do %>
-                        {Calendar.strftime(record.completed_at, "%Y-%m-%d %H:%M:%S")}
-                      <% else %>
-                        <span class="text-warning">In Progress...</span>
-                      <% end %>
-                    </td>
-                    <td class="whitespace-nowrap px-3 py-4 text-sm">
-                      <.rotation_status_badge status={record.status} />
-                      <%= if record.rollback_performed do %>
-                        <span class="ml-2 badge badge-warning badge-sm">Rolled Back</span>
-                      <% end %>
-                    </td>
-                    <td class="whitespace-nowrap px-3 py-4 text-sm text-on-surface-variant">
-                      <%= if record.duration_ms do %>
-                        {format_duration(record.duration_ms)}
-                      <% else %>
-                        -
-                      <% end %>
-                    </td>
-                    <td class="whitespace-nowrap px-3 py-4 text-sm text-on-surface-variant">
-                      <%= if record.old_version do %>
-                        <code class="text-xs">{String.slice(record.old_version, 0..20)}</code>
-                      <% else %>
-                        -
-                      <% end %>
-                    </td>
-                    <td class="whitespace-nowrap px-3 py-4 text-sm text-on-surface-variant">
-                      <%= if record.new_version do %>
-                        <code class="text-xs">{String.slice(record.new_version, 0..20)}</code>
-                      <% else %>
-                        -
-                      <% end %>
-                    </td>
-                    <td class="relative whitespace-nowrap py-4 pl-3 pr-4 text-right text-sm font-medium sm:pr-6">
-                      <button
-                        phx-click="view_details"
-                        phx-value-id={record.id}
-                        class="text-primary-600 hover:text-primary-900"
-                      >
-                        Details
-                      </button>
-                    </td>
-                  </tr>
-                <% end %>
+    <.data_grid_frame id="rotation-history-grid" label="Rotation history" pinned_actions class="mt-8">
+      <:empty :if={@history == []}>
+        <p>No rotation history yet. Trigger a rotation to see results here.</p>
+      </:empty>
 
-                <%= if @history == [] do %>
-                  <tr>
-                    <td colspan="7" class="px-3 py-8 text-center text-sm text-on-surface-variant">
-                      No rotation history yet. Trigger a rotation to see results here.
-                    </td>
-                  </tr>
+      <table class="table table-hover w-full">
+        <thead>
+          <tr>
+            <th scope="col">Started</th>
+            <th scope="col">
+              Completed
+            </th>
+            <th scope="col">Status</th>
+            <th scope="col">
+              Duration
+            </th>
+            <th scope="col">
+              Old Version
+            </th>
+            <th scope="col">
+              New Version
+            </th>
+            <th scope="col" class="data-grid-actions-cell">
+              Actions
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          <%= for record <- @history do %>
+            <tr>
+              <td class="whitespace-nowrap text-on-surface">
+                {Calendar.strftime(record.started_at, "%Y-%m-%d %H:%M:%S")}
+              </td>
+              <td class="whitespace-nowrap text-on-surface-variant">
+                <%= if record.completed_at do %>
+                  {Calendar.strftime(record.completed_at, "%Y-%m-%d %H:%M:%S")}
+                <% else %>
+                  <span class="text-warning">In Progress...</span>
                 <% end %>
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </div>
-    </div>
+              </td>
+              <td class="whitespace-nowrap">
+                <.rotation_status_badge status={record.status} />
+                <%= if record.rollback_performed do %>
+                  <span class="ml-2 badge badge-warning badge-sm">Rolled Back</span>
+                <% end %>
+              </td>
+              <td class="whitespace-nowrap text-on-surface-variant">
+                <%= if record.duration_ms do %>
+                  {format_duration(record.duration_ms)}
+                <% else %>
+                  -
+                <% end %>
+              </td>
+              <td class="whitespace-nowrap text-on-surface-variant">
+                <%= if record.old_version do %>
+                  <code class="text-xs">{String.slice(record.old_version, 0..20)}</code>
+                <% else %>
+                  -
+                <% end %>
+              </td>
+              <td class="whitespace-nowrap text-on-surface-variant">
+                <%= if record.new_version do %>
+                  <code class="text-xs">{String.slice(record.new_version, 0..20)}</code>
+                <% else %>
+                  -
+                <% end %>
+              </td>
+              <td class="data-grid-actions-cell whitespace-nowrap font-medium">
+                <div class="data-grid-row-actions">
+                  <.grid_action
+                    label="Details"
+                    icon="hero-eye"
+                    phx-click="view_details"
+                    phx-value-id={record.id}
+                  />
+                </div>
+              </td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+    </.data_grid_frame>
     """
   end
 

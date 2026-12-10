@@ -328,16 +328,16 @@ defmodule SecretHub.Web.NodeHealthLive do
           </div>
 
           <%= if Enum.any?(@health_history) do %>
-            <div class="overflow-x-auto mt-4">
-              <table class="table table-zebra">
+            <.data_grid_frame id="node-health-history-grid" label="Node health history" class="mt-4">
+              <table class="table table-hover w-full">
                 <thead>
                   <tr>
-                    <th>Timestamp</th>
-                    <th>Status</th>
-                    <th>CPU</th>
-                    <th>Memory</th>
-                    <th>DB Latency</th>
-                    <th>Connections</th>
+                    <th scope="col">Timestamp</th>
+                    <th scope="col">Status</th>
+                    <th scope="col">CPU</th>
+                    <th scope="col">Memory</th>
+                    <th scope="col">DB Latency</th>
+                    <th scope="col">Connections</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -353,11 +353,12 @@ defmodule SecretHub.Web.NodeHealthLive do
                   <% end %>
                 </tbody>
               </table>
-            </div>
-
-            <div class="mt-4 text-sm text-on-surface-variant">
-              Showing {min(length(@health_history), 50)} of {length(@health_history)} metrics
-            </div>
+              <:footer>
+                <p class="data-grid-pagination-summary">
+                  Showing {min(length(@health_history), 50)} of {length(@health_history)} metrics
+                </p>
+              </:footer>
+            </.data_grid_frame>
           <% else %>
             <div class="alert alert-info mt-4">
               <span>No historical health data available for the selected time range.</span>

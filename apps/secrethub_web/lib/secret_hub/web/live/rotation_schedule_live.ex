@@ -259,93 +259,88 @@ defmodule SecretHub.Web.RotationScheduleLive do
 
   defp schedule_list(assigns) do
     ~H"""
-    <div class="mt-8 flex flex-col">
-      <div class="-my-2 -mx-4 overflow-x-auto sm:-mx-6 lg:-mx-8">
-        <div class="inline-block min-w-full py-2 align-middle md:px-6 lg:px-8">
-          <div class="overflow-hidden shadow ring-1 ring-outline-variant/5 md:rounded-lg">
-            <table class="min-w-full divide-y divide-outline-variant">
-              <thead class="bg-surface-container-low">
-                <tr>
-                  <th class="px-3 py-3.5 text-left text-sm font-semibold text-on-surface">Name</th>
-                  <th class="px-3 py-3.5 text-left text-sm font-semibold text-on-surface">Type</th>
-                  <th class="px-3 py-3.5 text-left text-sm font-semibold text-on-surface">
-                    Schedule
-                  </th>
-                  <th class="px-3 py-3.5 text-left text-sm font-semibold text-on-surface">
-                    Next Rotation
-                  </th>
-                  <th class="px-3 py-3.5 text-left text-sm font-semibold text-on-surface">Status</th>
-                  <th class="px-3 py-3.5 text-left text-sm font-semibold text-on-surface">
-                    Last Status
-                  </th>
-                  <th class="relative py-3.5 pl-3 pr-4 sm:pr-6">
-                    <span class="sr-only">Actions</span>
-                  </th>
-                </tr>
-              </thead>
-              <tbody class="divide-y divide-outline-variant bg-surface-container">
-                <%= for schedule <- @schedules do %>
-                  <tr class="hover:bg-surface-container-low">
-                    <td class="whitespace-nowrap px-3 py-4 text-sm">
-                      <div class="font-medium text-on-surface">{schedule.name}</div>
-                      <div class="text-on-surface-variant">{schedule.description}</div>
-                    </td>
-                    <td class="whitespace-nowrap px-3 py-4 text-sm text-on-surface-variant">
-                      <.rotation_type_badge type={schedule.rotation_type} />
-                    </td>
-                    <td class="whitespace-nowrap px-3 py-4 text-sm text-on-surface-variant">
-                      <code class="text-xs">{schedule.schedule_cron}</code>
-                    </td>
-                    <td class="whitespace-nowrap px-3 py-4 text-sm text-on-surface-variant">
-                      <%= if schedule.next_rotation_at do %>
-                        {Calendar.strftime(schedule.next_rotation_at, "%Y-%m-%d %H:%M UTC")}
-                      <% else %>
-                        <span class="text-on-surface-variant">Not scheduled</span>
-                      <% end %>
-                    </td>
-                    <td class="whitespace-nowrap px-3 py-4 text-sm">
-                      <.enabled_badge enabled={schedule.enabled} />
-                    </td>
-                    <td class="whitespace-nowrap px-3 py-4 text-sm">
-                      <%= if schedule.last_rotation_status do %>
-                        <.rotation_status_badge status={schedule.last_rotation_status} />
-                      <% else %>
-                        <span class="text-on-surface-variant">Never run</span>
-                      <% end %>
-                    </td>
-                    <td class="relative whitespace-nowrap py-4 pl-3 pr-4 text-right text-sm font-medium sm:pr-6">
-                      <button
-                        phx-click="view_schedule"
-                        phx-value-id={schedule.id}
-                        class="text-primary-600 hover:text-primary-900 mr-4"
-                      >
-                        View
-                      </button>
-                      <button
-                        phx-click="toggle_enabled"
-                        phx-value-id={schedule.id}
-                        phx-value-enabled={!schedule.enabled}
-                        class="text-primary-600 hover:text-primary-900"
-                      >
-                        {if schedule.enabled, do: "Disable", else: "Enable"}
-                      </button>
-                    </td>
-                  </tr>
-                <% end %>
+    <.data_grid_frame
+      id="rotation-schedules-grid"
+      label="Rotation schedules"
+      pinned_actions
+      class="mt-8"
+    >
+      <:empty :if={@schedules == []}>
+        <p>No rotation schedules configured. Click "New Schedule" to create one.</p>
+      </:empty>
 
-                <%= if @schedules == [] do %>
-                  <tr>
-                    <td colspan="7" class="px-3 py-8 text-center text-sm text-on-surface-variant">
-                      No rotation schedules configured. Click "New Schedule" to create one.
-                    </td>
-                  </tr>
+      <table class="table table-hover w-full">
+        <thead>
+          <tr>
+            <th scope="col">Name</th>
+            <th scope="col">Type</th>
+            <th scope="col">
+              Schedule
+            </th>
+            <th scope="col">
+              Next Rotation
+            </th>
+            <th scope="col">Status</th>
+            <th scope="col">
+              Last Status
+            </th>
+            <th scope="col" class="data-grid-actions-cell">
+              Actions
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          <%= for schedule <- @schedules do %>
+            <tr>
+              <td class="whitespace-nowrap">
+                <div class="font-medium text-on-surface">{schedule.name}</div>
+                <div class="text-on-surface-variant">{schedule.description}</div>
+              </td>
+              <td class="whitespace-nowrap text-on-surface-variant">
+                <.rotation_type_badge type={schedule.rotation_type} />
+              </td>
+              <td class="whitespace-nowrap text-on-surface-variant">
+                <code class="text-xs">{schedule.schedule_cron}</code>
+              </td>
+              <td class="whitespace-nowrap text-on-surface-variant">
+                <%= if schedule.next_rotation_at do %>
+                  {Calendar.strftime(schedule.next_rotation_at, "%Y-%m-%d %H:%M UTC")}
+                <% else %>
+                  <span class="text-on-surface-variant">Not scheduled</span>
                 <% end %>
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </div>
-    </div>
+              </td>
+              <td class="whitespace-nowrap">
+                <.enabled_badge enabled={schedule.enabled} />
+              </td>
+              <td class="whitespace-nowrap">
+                <%= if schedule.last_rotation_status do %>
+                  <.rotation_status_badge status={schedule.last_rotation_status} />
+                <% else %>
+                  <span class="text-on-surface-variant">Never run</span>
+                <% end %>
+              </td>
+              <td class="data-grid-actions-cell whitespace-nowrap font-medium">
+                <div class="data-grid-row-actions">
+                  <.grid_action
+                    label="View"
+                    icon="hero-eye"
+                    phx-click="view_schedule"
+                    phx-value-id={schedule.id}
+                  />
+                  <.grid_action
+                    label={if schedule.enabled, do: "Disable", else: "Enable"}
+                    icon={if schedule.enabled, do: "hero-pause", else: "hero-play"}
+                    phx-click="toggle_enabled"
+                    phx-value-id={schedule.id}
+                    phx-value-enabled={!schedule.enabled}
+                  />
+                </div>
+              </td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+    </.data_grid_frame>
     """
   end
 

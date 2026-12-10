@@ -234,102 +234,96 @@ defmodule SecretHub.Web.AlertConfigurationLive do
       <% end %>
 
       <!-- Configuration List -->
-      <div class="bg-surface-container rounded-lg border shadow-sm overflow-hidden">
-        <table class="min-w-full divide-y divide-outline-variant">
-          <thead class="bg-surface-container-low">
+      <.data_grid_frame id="alert-routes-grid" label="Alert routing configurations" pinned_actions>
+        <:empty :if={@configs == []}>
+          <.icon name="bell-slash" class="h-10 w-10 text-on-surface-variant" />
+          <h3 class="text-sm font-medium text-on-surface">No alert routes configured</h3>
+          <p class="text-sm text-on-surface-variant">
+            Get started by creating a new alert routing configuration.
+          </p>
+          <.button phx-click="new_config">
+            <.icon name="plus" class="h-5 w-5 mr-2" /> New Alert Route
+          </.button>
+        </:empty>
+
+        <table class="table table-hover w-full">
+          <thead>
             <tr>
-              <th class="px-6 py-3 text-left text-xs font-medium text-on-surface-variant uppercase">
+              <th scope="col">
                 Name
               </th>
-              <th class="px-6 py-3 text-left text-xs font-medium text-on-surface-variant uppercase">
+              <th scope="col">
                 Channel
               </th>
-              <th class="px-6 py-3 text-left text-xs font-medium text-on-surface-variant uppercase">
+              <th scope="col">
                 Severity Filter
               </th>
-              <th class="px-6 py-3 text-left text-xs font-medium text-on-surface-variant uppercase">
+              <th scope="col">
                 Status
               </th>
-              <th class="px-6 py-3 text-left text-xs font-medium text-on-surface-variant uppercase">
+              <th scope="col">
                 Last Used
               </th>
-              <th class="px-6 py-3 text-right text-xs font-medium text-on-surface-variant uppercase">
+              <th scope="col" class="data-grid-actions-cell">
                 Actions
               </th>
             </tr>
           </thead>
-          <tbody class="divide-y divide-outline-variant">
+          <tbody>
             <%= for config <- @configs do %>
               <tr>
-                <td class="px-6 py-4 whitespace-nowrap">
+                <td class="whitespace-nowrap">
                   <div class="text-sm font-medium text-on-surface">{config.name}</div>
                 </td>
-                <td class="px-6 py-4 whitespace-nowrap">
+                <td class="whitespace-nowrap">
                   <.channel_badge type={config.channel_type} />
                 </td>
-                <td class="px-6 py-4 whitespace-nowrap">
+                <td class="whitespace-nowrap">
                   <div class="text-sm text-on-surface-variant">
                     {if config.severity_filter == [],
                       do: "All",
                       else: Enum.join(config.severity_filter, ", ")}
                   </div>
                 </td>
-                <td class="px-6 py-4 whitespace-nowrap">
+                <td class="whitespace-nowrap">
                   <.status_badge enabled={config.enabled} />
                 </td>
-                <td class="px-6 py-4 whitespace-nowrap text-sm text-on-surface-variant">
+                <td class="whitespace-nowrap text-on-surface-variant">
                   <%= if config.last_used_at do %>
                     {Calendar.strftime(config.last_used_at, "%Y-%m-%d %H:%M")}
                   <% else %>
                     Never
                   <% end %>
                 </td>
-                <td class="px-6 py-4 whitespace-nowrap text-right text-sm font-medium">
-                  <div class="flex gap-2 justify-end">
-                    <button
+                <td class="data-grid-actions-cell whitespace-nowrap font-medium">
+                  <div class="data-grid-row-actions">
+                    <.grid_action
+                      label={if config.enabled, do: "Disable", else: "Enable"}
+                      icon={if config.enabled, do: "hero-pause", else: "hero-play"}
                       phx-click="toggle_enabled"
                       phx-value-id={config.id}
-                      class="text-secondary hover:text-secondary"
-                    >
-                      {if config.enabled, do: "Disable", else: "Enable"}
-                    </button>
-                    <button
+                    />
+                    <.grid_action
+                      label="Edit"
+                      icon="hero-pencil-square"
                       phx-click="edit_config"
                       phx-value-id={config.id}
-                      class="text-primary hover:text-primary"
-                    >
-                      Edit
-                    </button>
-                    <button
+                    />
+                    <.grid_action
+                      label="Delete"
+                      icon="hero-trash"
+                      class="text-error"
                       phx-click="delete_config"
                       phx-value-id={config.id}
                       data-confirm="Are you sure you want to delete this configuration?"
-                      class="text-error hover:text-error"
-                    >
-                      Delete
-                    </button>
+                    />
                   </div>
                 </td>
               </tr>
             <% end %>
           </tbody>
         </table>
-
-        <%= if @configs == [] do %>
-          <div class="text-center py-12">
-            <.icon name="bell-slash" class="mx-auto h-12 w-12 text-on-surface-variant" />
-            <h3 class="mt-2 text-sm font-medium text-on-surface">No alert routes configured</h3>
-            <p class="mt-1 text-sm text-on-surface-variant">
-              Get started by creating a new alert routing configuration.
-            </p>
-            <div class="mt-6">
-              <.button phx-click="new_config">
-                <.icon name="plus" class="h-5 w-5 mr-2" /> New Alert Route
-              </.button>
-            </div>
-          </div>
-        <% end %>
-      </div>
+      </.data_grid_frame>
     </div>
     """
   end

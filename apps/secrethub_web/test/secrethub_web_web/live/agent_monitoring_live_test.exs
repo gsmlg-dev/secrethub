@@ -50,8 +50,9 @@ defmodule SecretHub.Web.AgentMonitoringLiveTest do
     })
     |> render_submit()
 
+    # The details component sends the removal request to the parent LiveView.
+    refute render(view) =~ "Remove Agent Test"
     assert_patch(view, "/admin/agents")
     assert nil == Agents.get_agent(agent.agent_id)
-    refute render(view) =~ "Remove Agent Test"
   end
 end

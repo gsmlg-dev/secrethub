@@ -151,136 +151,145 @@ defmodule SecretHub.Web.AgentMonitoringLive do
 
   @impl true
   def render(assigns) do
+    agents = filtered_agents(assigns.agents, assigns.filter_status, assigns.search_query)
+    assigns = assign(assigns, :filtered_agents, agents)
+
     ~H"""
     <div class="space-y-6">
-      <!-- Filters and Search -->
-      <div class="bg-surface-container p-4 rounded-lg shadow">
-        <div class="flex flex-wrap gap-4 items-center">
-          <div class="flex items-center space-x-2">
-            <label class="text-sm font-medium text-on-surface">Status:</label>
-            <select
-              class="select form-select"
+      <.data_grid_frame id="agents-grid" label="Connected agents" pinned_actions>
+        <:toolbar>
+          <div class="flex min-w-0 flex-1 flex-wrap items-center gap-3">
+            <h3 class="text-sm font-semibold">Connected Agents ({length(@agents)})</h3>
+            <form
+              id="agents-grid-status-filter"
               phx-change="filter_agents"
-              name="status"
-              value={@filter_status}
+              class="flex items-center gap-2"
             >
-              <option value="all">All</option>
-              <option value="connected">Connected</option>
-              <option value="disconnected">Disconnected</option>
-              <option value="error">Error</option>
-            </select>
-          </div>
+              <label for="agents-grid-status" class="text-sm font-medium">Status</label>
+              <select
+                id="agents-grid-status"
+                class="select select-sm"
+                name="status"
+              >
+                <option value="all" selected={@filter_status == "all"}>All</option>
+                <option value="connected" selected={@filter_status == "connected"}>Connected</option>
+                <option value="disconnected" selected={@filter_status == "disconnected"}>
+                  Disconnected
+                </option>
+                <option value="error" selected={@filter_status == "error"}>Error</option>
+              </select>
+            </form>
 
-          <div class="flex items-center space-x-2 flex-1">
-            <label class="text-sm font-medium text-on-surface">Search:</label>
-            <input
-              type="text"
-              class="input form-input flex-1"
-              placeholder="Search agents by name or IP..."
+            <form
+              id="agents-grid-search-form"
               phx-change="search_agents"
-              name="query"
-              value={@search_query}
-            />
+              phx-submit="search_agents"
+              class="min-w-0 flex-1 basis-48"
+            >
+              <label for="agents-grid-search" class="sr-only">Search agents</label>
+              <input
+                id="agents-grid-search"
+                type="search"
+                class="input input-sm w-full"
+                placeholder="Search agents by name or IP..."
+                name="query"
+                value={@search_query}
+              />
+            </form>
           </div>
-        </div>
-      </div>
-
-      <!-- Agent List -->
-      <div class="bg-surface-container rounded-lg shadow">
-        <div class="px-4 py-3 border-b border-outline-variant">
-          <h3 class="text-lg font-semibold text-on-surface">
-            Connected Agents ({length(@agents)})
-          </h3>
-        </div>
-
-        <div class="overflow-x-auto">
-          <table class="min-w-full divide-y divide-outline-variant">
-            <thead class="bg-surface-container-low">
-              <tr>
-                <th class="px-6 py-3 text-left text-xs font-medium text-on-surface-variant uppercase tracking-wider">
-                  Agent
-                </th>
-                <th class="px-6 py-3 text-left text-xs font-medium text-on-surface-variant uppercase tracking-wider">
-                  Status
-                </th>
-                <th class="px-6 py-3 text-left text-xs font-medium text-on-surface-variant uppercase tracking-wider">
-                  Last Seen
-                </th>
-                <th class="px-6 py-3 text-left text-xs font-medium text-on-surface-variant uppercase tracking-wider">
-                  IP Address
-                </th>
-                <th class="px-6 py-3 text-left text-xs font-medium text-on-surface-variant uppercase tracking-wider">
-                  Secrets Accessed
-                </th>
-                <th class="px-6 py-3 text-left text-xs font-medium text-on-surface-variant uppercase tracking-wider">
-                  Uptime
-                </th>
-                <th class="px-6 py-3 text-left text-xs font-medium text-on-surface-variant uppercase tracking-wider">
-                  Actions
-                </th>
-              </tr>
-            </thead>
-            <tbody class="bg-surface-container divide-y divide-outline-variant">
-              <%= for agent <- filtered_agents(@agents, @filter_status, @search_query) do %>
-                <tr
-                  class="hover:bg-surface-container-low cursor-pointer transition-colors"
-                  phx-click="select_agent"
-                  phx-value-id={agent.id}
-                >
-                  <td class="px-6 py-4 whitespace-nowrap">
-                    <div class="flex items-center">
-                      <div class={"w-3 h-3 rounded-full mr-3 #{status_color(agent.status)}"}></div>
-                      <div>
-                        <div class="text-sm font-medium text-on-surface">{agent.name}</div>
-                        <div class="text-sm text-on-surface-variant">{agent.os}</div>
-                      </div>
+        </:toolbar>
+        <table class="table table-hover w-full">
+          <thead>
+            <tr>
+              <th scope="col">
+                Agent
+              </th>
+              <th scope="col">
+                Status
+              </th>
+              <th scope="col">
+                Last Seen
+              </th>
+              <th scope="col">
+                IP Address
+              </th>
+              <th scope="col">
+                Secrets Accessed
+              </th>
+              <th scope="col">
+                Uptime
+              </th>
+              <th scope="col" class="data-grid-actions-cell">
+                Actions
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            <%= for agent <- @filtered_agents do %>
+              <tr
+                class="cursor-pointer"
+                phx-click="select_agent"
+                phx-value-id={agent.id}
+              >
+                <td class="whitespace-nowrap">
+                  <div class="flex items-center">
+                    <div class={"w-3 h-3 rounded-full mr-3 #{status_color(agent.status)}"}></div>
+                    <div>
+                      <div class="text-sm font-medium text-on-surface">{agent.name}</div>
+                      <div class="text-sm text-on-surface-variant">{agent.os}</div>
                     </div>
-                  </td>
-                  <td class="px-6 py-4 whitespace-nowrap">
-                    <span class={"inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium #{status_badge_color(agent.status)}"}>
-                      {Atom.to_string(agent.status)}
-                    </span>
-                  </td>
-                  <td class="px-6 py-4 whitespace-nowrap text-sm text-on-surface-variant">
-                    {format_timestamp(agent.last_seen)}
-                  </td>
-                  <td class="px-6 py-4 whitespace-nowrap text-sm text-on-surface">
-                    {agent.ip_address}
-                  </td>
-                  <td class="px-6 py-4 whitespace-nowrap text-sm text-on-surface">
-                    {agent.secrets_accessed}
-                  </td>
-                  <td class="px-6 py-4 whitespace-nowrap text-sm text-on-surface-variant">
-                    {format_uptime(agent.uptime_hours)}
-                  </td>
-                  <td class="px-6 py-4 whitespace-nowrap text-sm font-medium">
-                    <div class="flex space-x-2">
-                      <%= if agent.status == :disconnected do %>
-                        <button
-                          class="text-secondary hover:text-secondary"
-                          phx-click="reconnect_agent"
-                          phx-value-id={agent.id}
-                        >
-                          Reconnect
-                        </button>
-                      <% end %>
-
+                  </div>
+                </td>
+                <td class="whitespace-nowrap">
+                  <span class={"inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium #{status_badge_color(agent.status)}"}>
+                    {Atom.to_string(agent.status)}
+                  </span>
+                </td>
+                <td class="whitespace-nowrap text-on-surface-variant">
+                  {format_timestamp(agent.last_seen)}
+                </td>
+                <td class="whitespace-nowrap text-on-surface">
+                  {agent.ip_address}
+                </td>
+                <td class="whitespace-nowrap text-on-surface">
+                  {agent.secrets_accessed}
+                </td>
+                <td class="whitespace-nowrap text-on-surface-variant">
+                  {format_uptime(agent.uptime_hours)}
+                </td>
+                <td class="data-grid-actions-cell whitespace-nowrap font-medium">
+                  <div class="inline-flex items-center gap-2">
+                    <%= if agent.status == :disconnected do %>
                       <button
-                        class="text-error hover:text-error"
-                        phx-click="disconnect_agent"
+                        class="text-secondary hover:text-secondary"
+                        phx-click="reconnect_agent"
                         phx-value-id={agent.id}
-                        phx-confirm="Are you sure you want to disconnect this agent?"
                       >
-                        Disconnect
+                        Reconnect
                       </button>
-                    </div>
-                  </td>
-                </tr>
-              <% end %>
-            </tbody>
-          </table>
-        </div>
-      </div>
+                    <% end %>
+
+                    <button
+                      class="text-error hover:text-error"
+                      phx-click="disconnect_agent"
+                      phx-value-id={agent.id}
+                      phx-confirm="Are you sure you want to disconnect this agent?"
+                    >
+                      Disconnect
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            <% end %>
+          </tbody>
+        </table>
+        <:empty :if={@filtered_agents == []}>
+          <.dm_mdi name="server-network" />
+          <p role="status">
+            {if @agents == [], do: "No agents registered.", else: "No agents match your filters."}
+          </p>
+        </:empty>
+      </.data_grid_frame>
 
       <!-- Agent Details Panel -->
       <%= if @selected_agent do %>

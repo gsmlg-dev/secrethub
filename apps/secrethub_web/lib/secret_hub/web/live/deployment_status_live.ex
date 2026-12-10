@@ -337,18 +337,18 @@ defmodule SecretHub.Web.DeploymentStatusLive do
           <h2 class="card-title">Pods</h2>
 
           <%= if Enum.any?(@pods) do %>
-            <div class="overflow-x-auto mt-4">
-              <table class="table table-zebra">
+            <.data_grid_frame id="deployment-pods-grid" label="Deployment pods" class="mt-4">
+              <table class="table table-hover w-full">
                 <thead>
                   <tr>
-                    <th>Pod Name</th>
-                    <th>Status</th>
-                    <th>Ready</th>
-                    <th>Restarts</th>
-                    <th>Age</th>
-                    <th>Node</th>
-                    <th>CPU</th>
-                    <th>Memory</th>
+                    <th scope="col">Pod Name</th>
+                    <th scope="col">Status</th>
+                    <th scope="col">Ready</th>
+                    <th scope="col">Restarts</th>
+                    <th scope="col">Age</th>
+                    <th scope="col">Node</th>
+                    <th scope="col">CPU</th>
+                    <th scope="col">Memory</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -401,7 +401,7 @@ defmodule SecretHub.Web.DeploymentStatusLive do
                   <% end %>
                 </tbody>
               </table>
-            </div>
+            </.data_grid_frame>
           <% else %>
             <div class="alert alert-info">
               <svg
@@ -429,15 +429,19 @@ defmodule SecretHub.Web.DeploymentStatusLive do
           <h2 class="card-title">Recent Events</h2>
 
           <%= if Enum.any?(@events) do %>
-            <div class="overflow-x-auto mt-4">
-              <table class="table table-sm">
+            <.data_grid_frame
+              id="deployment-events-grid"
+              label="Recent deployment events"
+              class="mt-4"
+            >
+              <table class="table table-hover w-full">
                 <thead>
                   <tr>
-                    <th>Type</th>
-                    <th>Reason</th>
-                    <th>Message</th>
-                    <th>Count</th>
-                    <th>Age</th>
+                    <th scope="col">Type</th>
+                    <th scope="col">Reason</th>
+                    <th scope="col">Message</th>
+                    <th scope="col">Count</th>
+                    <th scope="col">Age</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -458,7 +462,7 @@ defmodule SecretHub.Web.DeploymentStatusLive do
                   <% end %>
                 </tbody>
               </table>
-            </div>
+            </.data_grid_frame>
           <% else %>
             <div class="alert alert-info">
               <svg

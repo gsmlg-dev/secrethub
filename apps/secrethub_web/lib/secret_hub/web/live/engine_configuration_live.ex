@@ -444,17 +444,22 @@ defmodule SecretHub.Web.EngineConfigurationLive do
           <h2 class="card-title">Configured Engines</h2>
 
           <%= if Enum.any?(@configurations) do %>
-            <div class="overflow-x-auto mt-4">
-              <table class="table table-zebra">
+            <.data_grid_frame
+              id="configured-engines-grid"
+              label="Configured engines"
+              pinned_actions
+              class="mt-4"
+            >
+              <table class="table table-hover w-full">
                 <thead>
                   <tr>
-                    <th>Name</th>
-                    <th>Type</th>
-                    <th>Description</th>
-                    <th>Health Status</th>
-                    <th>Last Check</th>
-                    <th>Status</th>
-                    <th>Actions</th>
+                    <th scope="col">Name</th>
+                    <th scope="col">Type</th>
+                    <th scope="col">Description</th>
+                    <th scope="col">Health Status</th>
+                    <th scope="col">Last Check</th>
+                    <th scope="col">Status</th>
+                    <th scope="col" class="data-grid-actions-cell">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -472,35 +477,52 @@ defmodule SecretHub.Web.EngineConfigurationLive do
                           <span class="badge badge-ghost">Disabled</span>
                         <% end %>
                       </td>
-                      <td>
-                        <div class="flex gap-2">
-                          <.link
+                      <td class="data-grid-actions-cell whitespace-nowrap">
+                        <div class="data-grid-row-actions">
+                          <.dm_btn
                             navigate={~p"/admin/engines/#{config.id}/health"}
-                            class="btn btn-sm btn-info btn-outline"
+                            variant="ghost"
+                            size="sm"
+                            aria-label={"View health for #{config.name}"}
+                            title="View health"
                           >
-                            Health
-                          </.link>
-                          <button
+                            <.dm_mdi name="heart-pulse" class="size-4" />
+                          </.dm_btn>
+                          <.dm_btn
                             phx-click="toggle_engine"
                             phx-value-id={config.id}
-                            class="btn btn-sm btn-outline"
+                            variant="ghost"
+                            size="sm"
+                            aria-label={"#{if config.enabled, do: "Disable", else: "Enable"} #{config.name}"}
+                            title={if config.enabled, do: "Disable", else: "Enable"}
                           >
-                            {if config.enabled, do: "Disable", else: "Enable"}
-                          </button>
-                          <button
+                            <.dm_mdi
+                              name={
+                                if config.enabled,
+                                  do: "toggle-switch-off-outline",
+                                  else: "toggle-switch-outline"
+                              }
+                              class="size-4"
+                            />
+                          </.dm_btn>
+                          <.dm_btn
                             phx-click="show_delete_modal"
                             phx-value-id={config.id}
-                            class="btn btn-sm btn-error btn-outline"
+                            variant="ghost"
+                            size="sm"
+                            class="text-error"
+                            aria-label={"Delete #{config.name}"}
+                            title="Delete"
                           >
-                            Delete
-                          </button>
+                            <.dm_mdi name="delete-outline" class="size-4" />
+                          </.dm_btn>
                         </div>
                       </td>
                     </tr>
                   <% end %>
                 </tbody>
               </table>
-            </div>
+            </.data_grid_frame>
           <% else %>
             <div class="alert alert-info">
               <svg

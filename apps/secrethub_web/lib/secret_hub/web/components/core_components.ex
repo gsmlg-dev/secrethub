@@ -291,7 +291,64 @@ defmodule SecretHub.Web.CoreComponents do
   end
 
   @doc """
-  Renders a data table with DuskMoon table styling.
+  Wraps a semantic table in the Duskmoon Data Grid viewport.
+
+  Add `data-grid-actions-cell` to the last header and its cells when pinning actions.
+  """
+  attr :id, :string, required: true
+  attr :label, :string, required: true
+  attr :pinned_actions, :boolean, default: false
+  attr :class, :any, default: nil
+  attr :viewport_class, :any, default: "max-h-[65vh]"
+  slot :toolbar
+  slot :inner_block, required: true
+  slot :empty
+  slot :footer
+
+  def data_grid_frame(assigns) do
+    ~H"""
+    <section
+      id={@id}
+      data-grid-id={@id}
+      data-pinned-actions={@pinned_actions}
+      aria-label={@label}
+      class={["data-grid table-compact table-font-13", @class]}
+    >
+      <div :if={@toolbar != []} class="data-grid-toolbar flex-wrap">
+        {render_slot(@toolbar)}
+      </div>
+      <div
+        class={["data-grid-viewport [&>table>thead]:table-header-group", @viewport_class]}
+        role="region"
+        aria-label={"#{@label} table"}
+        tabindex="0"
+      >
+        {render_slot(@inner_block)}
+      </div>
+      <div :if={@empty != []} class="data-grid-state">{render_slot(@empty)}</div>
+      <div :if={@footer != []} class="data-grid-pagination">{render_slot(@footer)}</div>
+    </section>
+    """
+  end
+
+  @doc "Renders a compact, labelled button in a Data Grid row action group."
+  attr :label, :string, required: true
+  attr :icon, :string, required: true
+  attr :class, :any, default: nil
+  attr :type, :string, default: "button"
+  attr :rest, :global, include: ~w(disabled form)
+
+  def grid_action(assigns) do
+    ~H"""
+    <button type={@type} class={["btn btn-ghost btn-sm", @class]} title={@label} {@rest}>
+      <.icon name={@icon} class="size-4" />
+      <span class="sr-only">{@label}</span>
+    </button>
+    """
+  end
+
+  @doc """
+  Renders a data table with Duskmoon Data Grid styling.
 
   ## Examples
 
@@ -301,6 +358,7 @@ defmodule SecretHub.Web.CoreComponents do
       </.table>
   """
   attr :id, :string, required: true
+  attr :label, :string, default: nil
   attr :rows, :list, required: true
   attr :row_id, :any, default: nil, doc: "the function for generating the row id"
   attr :row_click, :any, default: nil, doc: "the function for handling phx-click on each row"
@@ -322,12 +380,16 @@ defmodule SecretHub.Web.CoreComponents do
       end
 
     ~H"""
-    <div class="overflow-x-auto">
+    <.data_grid_frame
+      id={"#{@id}-grid"}
+      label={@label || Phoenix.Naming.humanize(@id)}
+      pinned_actions={@action != []}
+    >
       <table class="table table-hover w-full">
         <thead>
           <tr>
-            <th :for={col <- @col}>{col[:label]}</th>
-            <th :if={@action != []}>
+            <th :for={col <- @col} scope="col">{col[:label]}</th>
+            <th :if={@action != []} scope="col" class="data-grid-actions-cell">
               <span class="sr-only">{gettext("Actions")}</span>
             </th>
           </tr>
@@ -341,7 +403,7 @@ defmodule SecretHub.Web.CoreComponents do
             >
               {render_slot(col, @row_item.(row))}
             </td>
-            <td :if={@action != []} class="w-0 font-semibold">
+            <td :if={@action != []} class="data-grid-actions-cell w-0 font-semibold">
               <div class="flex gap-4">
                 <%= for action <- @action do %>
                   {render_slot(action, @row_item.(row))}
@@ -351,7 +413,7 @@ defmodule SecretHub.Web.CoreComponents do
           </tr>
         </tbody>
       </table>
-    </div>
+    </.data_grid_frame>
     """
   end
 

@@ -29,7 +29,8 @@ export const AdminSidebarNavigation = {
 
 const AdminSidebar = {
   mounted() {
-    this.collapsed = this.el.dataset.collapsed === "true"
+    this.narrowScreen = window.matchMedia("(width < 48rem)")
+    this.desktopCollapsed = this.el.dataset.collapsed === "true"
     this.groupStates = new Map()
     this.navigationScrollTop = null
 
@@ -52,16 +53,28 @@ const AdminSidebar = {
 
     try {
       const saved = window.localStorage.getItem(storageKey)
-      if (saved !== null) this.collapsed = saved === "true"
+      if (saved !== null) this.desktopCollapsed = saved === "true"
     } catch (_error) {
       // The toggle still works when browser storage is unavailable.
     }
 
+    this.setViewportState = () => {
+      this.collapsed = this.narrowScreen.matches || this.desktopCollapsed
+      this.applyState()
+    }
+
     this.handleClick = (event) => {
+      if (this.narrowScreen.matches && event.target.closest("a[href]")) {
+        this.collapsed = true
+        this.applyState()
+        return
+      }
       if (!event.target.closest("[data-sidebar-toggle]")) return
 
       this.collapsed = !this.collapsed
       this.applyState()
+      if (this.narrowScreen.matches) return
+      this.desktopCollapsed = this.collapsed
 
       try {
         window.localStorage.setItem(storageKey, String(this.collapsed))
@@ -73,7 +86,8 @@ const AdminSidebar = {
     this.el.addEventListener("click", this.handleClick)
     window.addEventListener("phx:page-loading-start", this.handleNavigationStart)
     window.addEventListener("phx:page-loading-stop", this.handleNavigationStop)
-    this.applyState()
+    this.narrowScreen.addEventListener("change", this.setViewportState)
+    this.setViewportState()
   },
 
   beforeUpdate() {
@@ -92,6 +106,7 @@ const AdminSidebar = {
   },
 
   destroyed() {
+    this.narrowScreen.removeEventListener("change", this.setViewportState)
     this.el.removeEventListener("click", this.handleClick)
     window.removeEventListener("phx:page-loading-start", this.handleNavigationStart)
     window.removeEventListener("phx:page-loading-stop", this.handleNavigationStop)

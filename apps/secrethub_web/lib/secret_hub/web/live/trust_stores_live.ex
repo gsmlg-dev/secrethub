@@ -97,22 +97,37 @@ defmodule SecretHub.Web.TrustStoresLive do
           </.dm_btn>
         </:action>
       </.dm_card>
-      <.form for={%{}} phx-change="search" id="root-search">
-        <.dm_input
-          id="root-query"
-          name="query"
-          value={@query}
-          label="Search roots"
-          type="search"
-          placeholder="Subject, issuer or fingerprint"
-          phx-debounce="200"
-        />
-      </.form>
-      <p class="text-sm text-on-surface-variant">
-        {@matches} matching roots
-      </p>
-      <div class="overflow-x-auto">
-        <.dm_table data={@roots} compact zebra>
+      <.data_grid_frame id="public-trust-roots-grid" label="Public trust roots">
+        <:toolbar>
+          <div class="data-grid-toolbar-query">
+            <div class="data-grid-search-box max-w-80">
+              <.form
+                for={%{}}
+                phx-change="search"
+                id="root-search"
+                class="data-grid-search"
+                role="search"
+              >
+                <label for="root-query" class="sr-only">Search roots</label>
+                <span class="input-wrapper input-affix-wrapper w-full">
+                  <span class="input-prefix" aria-hidden="true">
+                    <.icon name="hero-magnifying-glass" class="size-4" />
+                  </span>
+                  <input
+                    id="root-query"
+                    type="search"
+                    name="query"
+                    class="input input-outlined input-sm w-full"
+                    value={@query}
+                    placeholder="Subject, issuer or fingerprint"
+                    phx-debounce="200"
+                  />
+                </span>
+              </.form>
+            </div>
+          </div>
+        </:toolbar>
+        <.dm_table data={@roots} compact hover>
           <:col :let={root} label="Subject"><span class="break-all">{root.subject}</span></:col>
           <:col :let={root} label="Issuer"><span class="break-all">{root.issuer}</span></:col>
           <:col :let={root} label="Validity">
@@ -125,7 +140,17 @@ defmodule SecretHub.Web.TrustStoresLive do
             <code class="text-xs break-all">{root.fingerprint_sha256}</code>
           </:col>
         </.dm_table>
-      </div>
+        <:empty :if={@roots == [] && @catalogue}>
+          <p>No matching roots.</p>
+        </:empty>
+        <:footer>
+          <p class="data-grid-pagination-summary" role="status">
+            <span class="pagination-info" data-grid-page-range>
+              {@matches} matching roots
+            </span>
+          </p>
+        </:footer>
+      </.data_grid_frame>
     </div>
     """
   end

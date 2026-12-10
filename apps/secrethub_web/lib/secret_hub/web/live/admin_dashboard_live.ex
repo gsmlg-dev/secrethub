@@ -158,15 +158,15 @@ defmodule SecretHub.Web.AdminDashboardLive do
             </.dm_link>
           </div>
         </:title>
-        <div class="overflow-x-auto">
+        <.data_grid_frame id="connected-agents-grid" label="Connected agents" pinned_actions>
           <table class="table table-hover w-full">
             <thead>
               <tr>
-                <th>Agent</th>
-                <th>Status</th>
-                <th>Last Seen</th>
-                <th>IP Address</th>
-                <th>Actions</th>
+                <th scope="col">Agent</th>
+                <th scope="col">Status</th>
+                <th scope="col">Last Seen</th>
+                <th scope="col">IP Address</th>
+                <th scope="col" class="data-grid-actions-cell">Actions</th>
               </tr>
             </thead>
             <tbody>
@@ -187,22 +187,23 @@ defmodule SecretHub.Web.AdminDashboardLive do
                     {format_timestamp(agent.last_seen)}
                   </td>
                   <td>{agent.ip_address}</td>
-                  <td>
-                    <.dm_btn
-                      variant="error"
-                      size="sm"
-                      phx-click="disconnect_agent"
-                      phx-value-agent-id={agent.id}
-                      confirm="Are you sure you want to disconnect this agent?"
-                    >
-                      Disconnect
-                    </.dm_btn>
+                  <td class="data-grid-actions-cell whitespace-nowrap">
+                    <div class="data-grid-row-actions">
+                      <.grid_action
+                        label="Disconnect"
+                        icon="hero-bolt-slash"
+                        class="text-error"
+                        phx-click="disconnect_agent"
+                        phx-value-agent-id={agent.id}
+                        data-confirm="Are you sure you want to disconnect this agent?"
+                      />
+                    </div>
                   </td>
                 </tr>
               <% end %>
             </tbody>
           </table>
-        </div>
+        </.data_grid_frame>
       </.dm_card>
 
       <!-- Quick Actions -->

@@ -375,14 +375,18 @@ defmodule SecretHub.Web.EngineHealthDashboardLive do
           <h2 class="card-title">Health Check History</h2>
 
           <%= if Enum.any?(@history) do %>
-            <div class="overflow-x-auto mt-4">
-              <table class="table table-zebra table-sm">
+            <.data_grid_frame
+              id="engine-health-history-grid"
+              label="Health check history"
+              class="mt-4"
+            >
+              <table class="table table-hover w-full">
                 <thead>
                   <tr>
-                    <th>Time</th>
-                    <th>Status</th>
-                    <th>Response Time</th>
-                    <th>Error Message</th>
+                    <th scope="col">Time</th>
+                    <th scope="col">Status</th>
+                    <th scope="col">Response Time</th>
+                    <th scope="col">Error Message</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -428,7 +432,7 @@ defmodule SecretHub.Web.EngineHealthDashboardLive do
                   <% end %>
                 </tbody>
               </table>
-            </div>
+            </.data_grid_frame>
           <% else %>
             <div class="alert alert-info mt-4">
               <span>No health check history available for the selected time range.</span>

@@ -171,65 +171,65 @@ defmodule SecretHub.Web.SecretRotatorLive do
 
   defp rotator_table(assigns) do
     ~H"""
-    <div class="overflow-hidden rounded-lg border border-outline-variant bg-surface-container">
-      <table class="min-w-full divide-y divide-outline-variant">
-        <thead class="bg-surface-container-low">
+    <.data_grid_frame id="secret-rotators-grid" label="Secret rotators" pinned_actions>
+      <:empty :if={@rotators == []}>
+        <p>
+          No per-secret rotators exist yet. Create a secret to generate its default manual rotator.
+        </p>
+      </:empty>
+
+      <table class="table table-hover w-full">
+        <thead>
           <tr>
-            <th class="px-4 py-3 text-left text-sm font-semibold text-on-surface">Secret</th>
-            <th class="px-4 py-3 text-left text-sm font-semibold text-on-surface">Rotator</th>
-            <th class="px-4 py-3 text-left text-sm font-semibold text-on-surface">Mode</th>
-            <th class="px-4 py-3 text-left text-sm font-semibold text-on-surface">Engine</th>
-            <th class="px-4 py-3 text-left text-sm font-semibold text-on-surface">Status</th>
-            <th class="px-4 py-3 text-right text-sm font-semibold text-on-surface">Actions</th>
+            <th scope="col">Secret</th>
+            <th scope="col">Rotator</th>
+            <th scope="col">Mode</th>
+            <th scope="col">Engine</th>
+            <th scope="col">Status</th>
+            <th scope="col" class="data-grid-actions-cell">Actions</th>
           </tr>
         </thead>
-        <tbody class="divide-y divide-outline-variant">
-          <tr :for={rotator <- @rotators} class="hover:bg-surface-container-low">
-            <td class="px-4 py-3 text-sm">
+        <tbody>
+          <tr :for={rotator <- @rotators}>
+            <td>
               <div class="font-medium text-on-surface">{secret_name(rotator)}</div>
               <div class="text-on-surface-variant">{secret_path(rotator)}</div>
             </td>
-            <td class="px-4 py-3 text-sm">
+            <td>
               <div class="font-medium text-on-surface">{rotator.name}</div>
               <div class="text-on-surface-variant">{format_rotator_type(rotator.rotator_type)}</div>
             </td>
-            <td class="px-4 py-3 text-sm text-on-surface">
+            <td class="text-on-surface">
               {format_mode(rotator.trigger_mode)}
             </td>
-            <td class="px-4 py-3 text-sm text-on-surface">
+            <td class="text-on-surface">
               {engine_name(rotator)}
             </td>
-            <td class="px-4 py-3 text-sm">
+            <td>
               <span class={status_class(rotator.enabled)}>
                 {if rotator.enabled, do: "Enabled", else: "Disabled"}
               </span>
             </td>
-            <td class="px-4 py-3 text-right text-sm">
-              <button
-                phx-click="view_rotator"
-                phx-value-id={rotator.id}
-                class="text-primary hover:text-primary/80"
-              >
-                Configure
-              </button>
-              <button
-                phx-click="toggle_rotator"
-                phx-value-id={rotator.id}
-                class="ml-4 text-primary hover:text-primary/80"
-              >
-                {if rotator.enabled, do: "Disable", else: "Enable"}
-              </button>
-            </td>
-          </tr>
-
-          <tr :if={@rotators == []}>
-            <td colspan="6" class="px-4 py-8 text-center text-sm text-on-surface-variant">
-              No per-secret rotators exist yet. Create a secret to generate its default manual rotator.
+            <td class="data-grid-actions-cell">
+              <div class="data-grid-row-actions">
+                <.grid_action
+                  label="Configure"
+                  icon="hero-cog-6-tooth"
+                  phx-click="view_rotator"
+                  phx-value-id={rotator.id}
+                />
+                <.grid_action
+                  label={if rotator.enabled, do: "Disable", else: "Enable"}
+                  icon={if rotator.enabled, do: "hero-pause", else: "hero-play"}
+                  phx-click="toggle_rotator"
+                  phx-value-id={rotator.id}
+                />
+              </div>
             </td>
           </tr>
         </tbody>
       </table>
-    </div>
+    </.data_grid_frame>
     """
   end
 

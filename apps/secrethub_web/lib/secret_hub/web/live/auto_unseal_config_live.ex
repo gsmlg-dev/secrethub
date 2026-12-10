@@ -22,13 +22,7 @@ defmodule SecretHub.Web.AutoUnsealConfigLive do
       schedule_refresh()
     end
 
-    socket =
-      socket
-      |> assign(:loading, true)
-      |> assign(:auto_refresh, true)
-      |> load_data()
-
-    {:ok, socket}
+    {:ok, socket |> assign(:auto_refresh, true) |> load_data()}
   end
 
   @impl true
@@ -95,28 +89,32 @@ defmodule SecretHub.Web.AutoUnsealConfigLive do
   end
 
   defp load_data(socket) do
-    # Get auto-unseal status
-    auto_unseal_status = AutoUnseal.status()
-
-    # Get cluster info
     cluster_info =
-      case ClusterState.cluster_info() do
+      case read_service(&ClusterState.cluster_info/0) do
         {:ok, info} -> info
-        {:error, _} -> nil
+        _ -> nil
       end
 
-    socket
-    |> assign(:loading, false)
-    |> assign(:auto_unseal_status, auto_unseal_status)
-    |> assign(:cluster_info, cluster_info)
-    |> assign(:error, nil)
+    assign(socket,
+      auto_unseal_status: read_service(&AutoUnseal.status/0),
+      cluster_info: cluster_info,
+      error: nil
+    )
   rescue
     e ->
       Logger.error("Failed to load auto-unseal data: #{Exception.message(e)}")
 
-      socket
-      |> assign(:loading, false)
-      |> assign(:error, "Failed to load auto-unseal data")
+      assign(socket,
+        auto_unseal_status: nil,
+        cluster_info: nil,
+        error: "Failed to load auto-unseal data"
+      )
+  end
+
+  defp read_service(query) do
+    query.()
+  catch
+    :exit, {:noproc, _} -> nil
   end
 
   defp format_provider(provider) do
@@ -222,8 +220,11 @@ defmodule SecretHub.Web.AutoUnsealConfigLive do
           <span>{@error}</span>
         </div>
       <% end %>
+      <p :if={!@auto_unseal_status && !@error} class="alert alert-info mb-6" role="status">
+        Auto-unseal is unavailable on this node.
+      </p>
       <!-- Auto-Unseal Status -->
-      <div class="card bg-base-100 shadow-xl mb-6">
+      <div :if={@auto_unseal_status} class="card bg-base-100 shadow-xl mb-6">
         <div class="card-body">
           <h2 class="card-title">Current Status</h2>
 
@@ -327,14 +328,18 @@ defmodule SecretHub.Web.AutoUnsealConfigLive do
             </div>
 
             <%= if Enum.any?(@cluster_info.nodes) do %>
-              <div class="overflow-x-auto mt-4">
-                <table class="table table-zebra table-sm">
+              <.data_grid_frame
+                id="auto-unseal-nodes-grid"
+                label="Auto-unseal node status"
+                class="mt-4"
+              >
+                <table class="table table-hover w-full">
                   <thead>
                     <tr>
-                      <th>Node ID</th>
-                      <th>Hostname</th>
-                      <th>Status</th>
-                      <th>Seal State</th>
+                      <th scope="col">Node ID</th>
+                      <th scope="col">Hostname</th>
+                      <th scope="col">Status</th>
+                      <th scope="col">Seal State</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -356,13 +361,16 @@ defmodule SecretHub.Web.AutoUnsealConfigLive do
                     <% end %>
                   </tbody>
                 </table>
-              </div>
+              </.data_grid_frame>
             <% end %>
           </div>
         </div>
       <% end %>
+      <p :if={!@cluster_info && !@error} class="alert alert-info mb-6" role="status">
+        Cluster node status is unavailable.
+      </p>
       <!-- Information Card -->
-      <div class="card bg-base-200 shadow-xl">
+      <div :if={@auto_unseal_status} class="card bg-base-200 shadow-xl">
         <div class="card-body">
           <h2 class="card-title">About Auto-Unseal</h2>
 

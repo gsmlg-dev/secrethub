@@ -210,71 +210,69 @@ defmodule SecretHub.Web.LeaseDashboardLive do
         </div>
       </div>
 
-      <!-- Upcoming Renewals Timeline -->
-      <div class="bg-surface-container shadow rounded-lg p-6 mb-6">
-        <h2 class="text-lg font-semibold mb-4">Upcoming Renewals</h2>
-
+      <.data_grid_frame id="lease-renewals-grid" label="Upcoming renewals" class="mb-6">
+        <:toolbar>
+          <h2 class="text-sm font-semibold">Upcoming Renewals</h2>
+        </:toolbar>
         <%= if @upcoming_renewals == [] do %>
-          <div class="text-center text-on-surface-variant py-8">
+          <div class="data-grid-state text-on-surface-variant">
             No upcoming renewals scheduled
           </div>
         <% else %>
-          <div class="overflow-x-auto">
-            <table class="min-w-full divide-y divide-outline-variant">
-              <thead class="bg-surface-container-low">
+          <table class="table table-hover w-full">
+            <thead>
+              <tr>
+                <th scope="col">
+                  Lease ID
+                </th>
+                <th scope="col">
+                  Role
+                </th>
+                <th scope="col">
+                  Engine
+                </th>
+                <th scope="col">
+                  Renewal Due
+                </th>
+                <th scope="col">
+                  Time Until
+                </th>
+                <th scope="col">
+                  Status
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              <%= for renewal <- Enum.take(@upcoming_renewals, 10) do %>
                 <tr>
-                  <th class="px-4 py-2 text-left text-xs font-medium text-on-surface-variant uppercase">
-                    Lease ID
-                  </th>
-                  <th class="px-4 py-2 text-left text-xs font-medium text-on-surface-variant uppercase">
-                    Role
-                  </th>
-                  <th class="px-4 py-2 text-left text-xs font-medium text-on-surface-variant uppercase">
-                    Engine
-                  </th>
-                  <th class="px-4 py-2 text-left text-xs font-medium text-on-surface-variant uppercase">
-                    Renewal Due
-                  </th>
-                  <th class="px-4 py-2 text-left text-xs font-medium text-on-surface-variant uppercase">
-                    Time Until
-                  </th>
-                  <th class="px-4 py-2 text-left text-xs font-medium text-on-surface-variant uppercase">
-                    Status
-                  </th>
+                  <td class="font-mono text-on-surface">
+                    {String.slice(renewal.lease_id, 0, 8)}...
+                  </td>
+                  <td class="text-on-surface">
+                    {renewal.role_name}
+                  </td>
+                  <td class="text-on-surface-variant">
+                    {renewal.engine_type}
+                  </td>
+                  <td class="text-on-surface-variant">
+                    {format_datetime(renewal.renewal_time)}
+                  </td>
+                  <td class="font-semibold">
+                    <span class={time_until_class(renewal.time_until)}>
+                      {format_duration(renewal.time_until)}
+                    </span>
+                  </td>
+                  <td>
+                    <span class={"px-2 inline-flex text-xs leading-5 font-semibold rounded-full #{urgency_badge_class(renewal.time_until)}"}>
+                      {urgency_text(renewal.time_until)}
+                    </span>
+                  </td>
                 </tr>
-              </thead>
-              <tbody class="bg-surface-container divide-y divide-outline-variant">
-                <%= for renewal <- Enum.take(@upcoming_renewals, 10) do %>
-                  <tr>
-                    <td class="px-4 py-2 text-sm font-mono text-on-surface">
-                      {String.slice(renewal.lease_id, 0, 8)}...
-                    </td>
-                    <td class="px-4 py-2 text-sm text-on-surface">
-                      {renewal.role_name}
-                    </td>
-                    <td class="px-4 py-2 text-sm text-on-surface-variant">
-                      {renewal.engine_type}
-                    </td>
-                    <td class="px-4 py-2 text-sm text-on-surface-variant">
-                      {format_datetime(renewal.renewal_time)}
-                    </td>
-                    <td class="px-4 py-2 text-sm font-semibold">
-                      <span class={time_until_class(renewal.time_until)}>
-                        {format_duration(renewal.time_until)}
-                      </span>
-                    </td>
-                    <td class="px-4 py-2 text-sm">
-                      <span class={"px-2 inline-flex text-xs leading-5 font-semibold rounded-full #{urgency_badge_class(renewal.time_until)}"}>
-                        {urgency_text(renewal.time_until)}
-                      </span>
-                    </td>
-                  </tr>
-                <% end %>
-              </tbody>
-            </table>
-          </div>
+              <% end %>
+            </tbody>
+          </table>
         <% end %>
-      </div>
+      </.data_grid_frame>
 
       <!-- Recent Activity -->
       <div class="bg-surface-container shadow rounded-lg p-6">

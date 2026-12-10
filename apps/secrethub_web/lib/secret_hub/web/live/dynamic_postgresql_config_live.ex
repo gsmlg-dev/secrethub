@@ -167,85 +167,86 @@ defmodule SecretHub.Web.DynamicPostgreSQLConfigLive do
       </div>
 
       <%= if @form_mode == :list do %>
-        <div class="mb-6">
-          <button
-            phx-click="new_role"
-            class="btn btn-primary"
-          >
-            + New Role
-          </button>
-        </div>
+        <.data_grid_frame id="postgresql-roles-grid" label="Dynamic PostgreSQL roles" pinned_actions>
+          <:toolbar>
+            <div class="data-grid-toolbar-settings">
+              <div class="data-grid-toolbar-actions">
+                <button type="button" phx-click="new_role" class="btn btn-primary btn-sm">
+                  <.icon name="hero-plus" class="size-4" /> New Role
+                </button>
+              </div>
+            </div>
+          </:toolbar>
+          <:empty :if={@roles == []}>
+            <p class="text-on-surface-variant">
+              No roles configured. Click "New Role" to create one.
+            </p>
+          </:empty>
 
-        <div class="bg-surface-container shadow-md rounded-lg overflow-hidden">
-          <table class="min-w-full divide-y divide-outline-variant">
-            <thead class="bg-surface-container-low">
+          <table class="table table-hover w-full">
+            <thead>
               <tr>
-                <th class="px-6 py-3 text-left text-xs font-medium text-on-surface-variant uppercase tracking-wider">
+                <th scope="col">
                   Role Name
                 </th>
-                <th class="px-6 py-3 text-left text-xs font-medium text-on-surface-variant uppercase tracking-wider">
+                <th scope="col">
                   Database
                 </th>
-                <th class="px-6 py-3 text-left text-xs font-medium text-on-surface-variant uppercase tracking-wider">
+                <th scope="col">
                   Host
                 </th>
-                <th class="px-6 py-3 text-left text-xs font-medium text-on-surface-variant uppercase tracking-wider">
+                <th scope="col">
                   Default TTL
                 </th>
-                <th class="px-6 py-3 text-left text-xs font-medium text-on-surface-variant uppercase tracking-wider">
+                <th scope="col">
                   Max TTL
                 </th>
-                <th class="px-6 py-3 text-left text-xs font-medium text-on-surface-variant uppercase tracking-wider">
+                <th scope="col" class="data-grid-actions-cell">
                   Actions
                 </th>
               </tr>
             </thead>
-            <tbody class="bg-surface-container divide-y divide-outline-variant">
+            <tbody>
               <%= for role <- @roles do %>
                 <tr>
-                  <td class="px-6 py-4 whitespace-nowrap text-sm font-medium text-on-surface">
+                  <td class="whitespace-nowrap font-medium text-on-surface">
                     {role.name}
                   </td>
-                  <td class="px-6 py-4 whitespace-nowrap text-sm text-on-surface-variant">
+                  <td class="whitespace-nowrap text-on-surface-variant">
                     {role.database}
                   </td>
-                  <td class="px-6 py-4 whitespace-nowrap text-sm text-on-surface-variant">
+                  <td class="whitespace-nowrap text-on-surface-variant">
                     {role.host}:{role.port}
                   </td>
-                  <td class="px-6 py-4 whitespace-nowrap text-sm text-on-surface-variant">
+                  <td class="whitespace-nowrap text-on-surface-variant">
                     {role.default_ttl}s
                   </td>
-                  <td class="px-6 py-4 whitespace-nowrap text-sm text-on-surface-variant">
+                  <td class="whitespace-nowrap text-on-surface-variant">
                     {role.max_ttl}s
                   </td>
-                  <td class="px-6 py-4 whitespace-nowrap text-sm font-medium">
-                    <button
-                      phx-click="edit_role"
-                      phx-value-role={role.name}
-                      class="text-secondary hover:text-secondary mr-4"
-                    >
-                      Edit
-                    </button>
-                    <button
-                      phx-click="delete_role"
-                      phx-value-role={role.name}
-                      class="text-error hover:text-error"
-                      data-confirm={"Are you sure you want to delete role '#{role.name}'?"}
-                    >
-                      Delete
-                    </button>
+                  <td class="data-grid-actions-cell whitespace-nowrap font-medium">
+                    <div class="data-grid-row-actions">
+                      <.grid_action
+                        label="Edit"
+                        icon="hero-pencil-square"
+                        phx-click="edit_role"
+                        phx-value-role={role.name}
+                      />
+                      <.grid_action
+                        label="Delete"
+                        icon="hero-trash"
+                        class="text-error"
+                        phx-click="delete_role"
+                        phx-value-role={role.name}
+                        data-confirm={"Are you sure you want to delete role '#{role.name}'?"}
+                      />
+                    </div>
                   </td>
                 </tr>
               <% end %>
             </tbody>
           </table>
-
-          <%= if @roles == [] do %>
-            <div class="px-6 py-12 text-center text-on-surface-variant">
-              No roles configured. Click "New Role" to create one.
-            </div>
-          <% end %>
-        </div>
+        </.data_grid_frame>
       <% else %>
         <!-- Create/Edit Form -->
         <div class="bg-surface-container shadow-md rounded-lg p-6">

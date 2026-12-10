@@ -71,46 +71,42 @@ defmodule SecretHub.Web.CliAccessLive do
         </div>
       </div>
 
-      <div class="overflow-x-auto rounded-lg bg-surface-container shadow">
-        <table class="min-w-full divide-y divide-outline-variant">
-          <thead class="bg-surface-container-low">
+      <.data_grid_frame id="cli-access-grid" label="CLI access requests" pinned_actions>
+        <:empty :if={@requests == []}>
+          <p>No CLI access requests</p>
+        </:empty>
+
+        <table class="table table-hover w-full">
+          <thead>
             <tr>
-              <th class="px-4 py-3 text-left text-xs font-medium uppercase">Code</th>
-              <th class="px-4 py-3 text-left text-xs font-medium uppercase">Client</th>
-              <th class="px-4 py-3 text-left text-xs font-medium uppercase">Version</th>
-              <th class="px-4 py-3 text-left text-xs font-medium uppercase">Source IP</th>
-              <th class="px-4 py-3 text-left text-xs font-medium uppercase">Status</th>
-              <th class="px-4 py-3 text-left text-xs font-medium uppercase">Submitted</th>
-              <th class="px-4 py-3 text-left text-xs font-medium uppercase">Expires</th>
-              <th class="px-4 py-3 text-left text-xs font-medium uppercase">Role</th>
-              <th class="px-4 py-3 text-left text-xs font-medium uppercase">Actions</th>
+              <th scope="col">Code</th>
+              <th scope="col">Client</th>
+              <th scope="col">Version</th>
+              <th scope="col">Source IP</th>
+              <th scope="col">Status</th>
+              <th scope="col">Submitted</th>
+              <th scope="col">Expires</th>
+              <th scope="col">Role</th>
+              <th scope="col" class="data-grid-actions-cell">Actions</th>
             </tr>
           </thead>
-          <tbody class="divide-y divide-outline-variant">
-            <%= if Enum.empty?(@requests) do %>
-              <tr>
-                <td colspan="9" class="px-4 py-6 text-center text-sm text-on-surface-variant">
-                  No CLI access requests
-                </td>
-              </tr>
-            <% end %>
-
+          <tbody>
             <%= for request <- @requests do %>
-              <tr class="hover:bg-surface-container-low">
-                <td class="px-4 py-3 font-mono text-lg font-semibold tracking-widest text-on-surface">
+              <tr>
+                <td class="font-mono text-lg font-semibold tracking-widest text-on-surface">
                   {request.user_code}
                 </td>
-                <td class="px-4 py-3 text-sm">{metadata_value(request, "client_name")}</td>
-                <td class="px-4 py-3 text-sm">{metadata_value(request, "cli_version")}</td>
-                <td class="px-4 py-3 text-sm">{request.source_ip || "-"}</td>
-                <td class="px-4 py-3 text-sm">
+                <td>{metadata_value(request, "client_name")}</td>
+                <td>{metadata_value(request, "cli_version")}</td>
+                <td>{request.source_ip || "-"}</td>
+                <td>
                   <span class={status_badge_class(request.status)}>
                     {status_label(request.status)}
                   </span>
                 </td>
-                <td class="px-4 py-3 text-sm">{format_dt(request.inserted_at)}</td>
-                <td class="px-4 py-3 text-sm">{format_dt(request.expires_at)}</td>
-                <td class="px-4 py-3 text-sm">
+                <td>{format_dt(request.inserted_at)}</td>
+                <td>{format_dt(request.expires_at)}</td>
+                <td>
                   <%= if request.status == :pending do %>
                     <form
                       id={"approve-cli-access-#{request.id}"}
@@ -132,36 +128,37 @@ defmodule SecretHub.Web.CliAccessLive do
                     {role_name_for(@roles, request.role_id)}
                   <% end %>
                 </td>
-                <td class="px-4 py-3 text-sm">
+                <td class="data-grid-actions-cell">
                   <%= if request.status == :pending do %>
-                    <div class="flex gap-2">
-                      <button
+                    <div class="data-grid-row-actions">
+                      <.grid_action
+                        label="Approve"
+                        icon="hero-check"
                         type="submit"
                         form={"approve-cli-access-#{request.id}"}
-                        class="btn btn-primary btn-sm"
                         disabled={Enum.empty?(@roles)}
-                      >
-                        Approve
-                      </button>
-                      <button
+                      />
+                      <.grid_action
+                        label="Reject"
+                        icon="hero-x-mark"
+                        class="text-error"
                         type="button"
-                        class="btn btn-secondary btn-sm"
                         phx-click="reject_cli_access"
                         phx-value-id={request.id}
-                      >
-                        Reject
-                      </button>
+                      />
                     </div>
                   <% else %>
                     <%= if request.status == :approved do %>
-                      <button
-                        type="button"
-                        class="btn btn-secondary btn-sm"
-                        phx-click="revoke_cli_access"
-                        phx-value-id={request.id}
-                      >
-                        Revoke
-                      </button>
+                      <div class="data-grid-row-actions">
+                        <.grid_action
+                          label="Revoke"
+                          icon="hero-no-symbol"
+                          class="text-error"
+                          type="button"
+                          phx-click="revoke_cli_access"
+                          phx-value-id={request.id}
+                        />
+                      </div>
                     <% else %>
                       <span class="text-on-surface-variant">-</span>
                     <% end %>
@@ -171,7 +168,7 @@ defmodule SecretHub.Web.CliAccessLive do
             <% end %>
           </tbody>
         </table>
-      </div>
+      </.data_grid_frame>
     </div>
     """
   end

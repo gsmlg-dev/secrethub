@@ -461,70 +461,25 @@ defmodule SecretHub.Web.ClusterStatusLive do
                   No nodes registered in the cluster
                 </div>
               <% else %>
-                <div class="overflow-x-auto">
-                  <table class="min-w-full divide-y divide-outline-variant">
-                    <thead class="bg-surface-container-low">
+                <.data_grid_frame id="cluster-nodes-grid" label="Cluster nodes" pinned_actions>
+                  <table class="table table-hover w-full">
+                    <thead>
                       <tr>
-                        <th
-                          scope="col"
-                          class="px-6 py-3 text-left text-xs font-medium text-on-surface-variant uppercase tracking-wider"
-                        >
-                          Node
-                        </th>
-                        <th
-                          scope="col"
-                          class="px-6 py-3 text-left text-xs font-medium text-on-surface-variant uppercase tracking-wider"
-                        >
-                          Status
-                        </th>
-                        <th
-                          scope="col"
-                          class="px-6 py-3 text-left text-xs font-medium text-on-surface-variant uppercase tracking-wider"
-                        >
-                          Seal State
-                        </th>
-                        <th
-                          scope="col"
-                          class="px-6 py-3 text-left text-xs font-medium text-on-surface-variant uppercase tracking-wider"
-                        >
-                          Role
-                        </th>
-                        <th
-                          scope="col"
-                          class="px-6 py-3 text-left text-xs font-medium text-on-surface-variant uppercase tracking-wider"
-                        >
-                          Last Seen
-                        </th>
-                        <th
-                          scope="col"
-                          class="px-6 py-3 text-left text-xs font-medium text-on-surface-variant uppercase tracking-wider"
-                        >
-                          Uptime
-                        </th>
-                        <th
-                          scope="col"
-                          class="px-6 py-3 text-left text-xs font-medium text-on-surface-variant uppercase tracking-wider"
-                        >
-                          Version
-                        </th>
-                        <th
-                          scope="col"
-                          class="px-6 py-3 text-left text-xs font-medium text-on-surface-variant uppercase tracking-wider"
-                        >
-                          Health
-                        </th>
-                        <th
-                          scope="col"
-                          class="px-6 py-3 text-right text-xs font-medium text-on-surface-variant uppercase tracking-wider"
-                        >
-                          Actions
-                        </th>
+                        <th scope="col">Node</th>
+                        <th scope="col">Status</th>
+                        <th scope="col">Seal State</th>
+                        <th scope="col">Role</th>
+                        <th scope="col">Last Seen</th>
+                        <th scope="col">Uptime</th>
+                        <th scope="col">Version</th>
+                        <th scope="col">Health</th>
+                        <th scope="col" class="data-grid-actions-cell">Actions</th>
                       </tr>
                     </thead>
-                    <tbody class="bg-surface-container divide-y divide-outline-variant">
+                    <tbody>
                       <%= for node <- @cluster_info.nodes do %>
-                        <tr class="hover:bg-surface-container-low">
-                          <td class="px-6 py-4 whitespace-nowrap">
+                        <tr>
+                          <td class="whitespace-nowrap">
                             <div class="flex items-center">
                               <div class="flex-shrink-0 h-10 w-10">
                                 <div class="h-10 w-10 rounded-full bg-primary/10 flex items-center justify-center">
@@ -554,14 +509,14 @@ defmodule SecretHub.Web.ClusterStatusLive do
                               </div>
                             </div>
                           </td>
-                          <td class="px-6 py-4 whitespace-nowrap">
+                          <td class="whitespace-nowrap">
                             <span class={
                               "px-2 inline-flex text-xs leading-5 font-semibold rounded-full #{elem(node_status_badge(Map.get(node, :status, "unknown")), 0)}"
                             }>
                               {elem(node_status_badge(Map.get(node, :status, "unknown")), 1)}
                             </span>
                           </td>
-                          <td class="px-6 py-4 whitespace-nowrap">
+                          <td class="whitespace-nowrap">
                             <%= if Map.get(node, :sealed, true) do %>
                               <span class="px-2 inline-flex text-xs leading-5 font-semibold rounded-full bg-warning/10 text-warning">
                                 Sealed
@@ -572,7 +527,7 @@ defmodule SecretHub.Web.ClusterStatusLive do
                               </span>
                             <% end %>
                           </td>
-                          <td class="px-6 py-4 whitespace-nowrap">
+                          <td class="whitespace-nowrap">
                             <%= if Map.get(node, :leader, false) do %>
                               <span class="px-2 inline-flex text-xs leading-5 font-semibold rounded-full bg-tertiary/10 text-tertiary">
                                 Leader
@@ -581,37 +536,40 @@ defmodule SecretHub.Web.ClusterStatusLive do
                               <span class="text-sm text-on-surface-variant">Standby</span>
                             <% end %>
                           </td>
-                          <td class="px-6 py-4 whitespace-nowrap text-sm text-on-surface-variant">
+                          <td class="whitespace-nowrap text-sm text-on-surface-variant">
                             {format_timestamp(Map.get(node, :last_seen_at))}
                           </td>
-                          <td class="px-6 py-4 whitespace-nowrap text-sm text-on-surface-variant">
+                          <td class="whitespace-nowrap text-sm text-on-surface-variant">
                             <%= if Map.get(node, :started_at) do %>
                               {format_timestamp(Map.get(node, :started_at))}
                             <% else %>
                               N/A
                             <% end %>
                           </td>
-                          <td class="px-6 py-4 whitespace-nowrap text-sm text-on-surface-variant">
+                          <td class="whitespace-nowrap text-sm text-on-surface-variant">
                             {Map.get(node, :version, "N/A")}
                           </td>
-                          <td class="px-6 py-4 whitespace-nowrap">
+                          <td class="whitespace-nowrap">
                             <span class="px-2 inline-flex text-xs leading-5 font-semibold rounded-full bg-success/10 text-success">
                               Monitoring
                             </span>
                           </td>
-                          <td class="px-6 py-4 whitespace-nowrap text-right text-sm font-medium">
-                            <.link
-                              navigate={~p"/admin/cluster/nodes/#{Map.get(node, :node_id)}"}
-                              class="text-primary hover:text-primary"
-                            >
-                              View Details
-                            </.link>
+                          <td class="data-grid-actions-cell whitespace-nowrap">
+                            <div class="data-grid-row-actions">
+                              <.link
+                                navigate={~p"/admin/cluster/nodes/#{Map.get(node, :node_id)}"}
+                                class="btn btn-ghost btn-sm"
+                                title="View Details"
+                              >
+                                <.icon name="hero-eye" class="size-4" /><span class="sr-only">View Details</span>
+                              </.link>
+                            </div>
                           </td>
                         </tr>
                       <% end %>
                     </tbody>
                   </table>
-                </div>
+                </.data_grid_frame>
               <% end %>
             </div>
           <% else %>

@@ -395,74 +395,90 @@ defmodule SecretHub.Web.PKIManagementLive do
         </.dm_card>
       </div>
 
-      <.dm_card shadow="sm">
-        <:title>PKI Overview</:title>
-        <div class="overflow-x-auto">
-          <.dm_table data={Enum.take(@certificates, 8)} compact hover>
-            <:col :let={cert} label="Certificate">
-              <div class="font-medium text-on-surface">{cert.common_name}</div>
-              <div class="font-mono text-xs text-on-surface-variant">
-                {short_serial(cert.serial_number)}
-              </div>
-            </:col>
-            <:col :let={cert} label="Type">{format_cert_type(cert.cert_type)}</:col>
-            <:col :let={cert} label="Status">
-              <.dm_badge variant={status_badge_variant(cert)} size="sm" soft>
-                {status_text(cert)}
-              </.dm_badge>
-            </:col>
-            <:col :let={cert} label="Expires">Expires: {format_expiry(cert.valid_until)}</:col>
-          </.dm_table>
-        </div>
-      </.dm_card>
+      <.data_grid_frame id="pki-overview-grid" label="Recent certificates">
+        <:toolbar>
+          <h2 class="text-sm font-semibold">PKI Overview</h2>
+        </:toolbar>
+        <.dm_table data={Enum.take(@certificates, 8)} compact hover>
+          <:col :let={cert} label="Certificate">
+            <div class="font-medium text-on-surface">{cert.common_name}</div>
+            <div class="font-mono text-xs text-on-surface-variant">
+              {short_serial(cert.serial_number)}
+            </div>
+          </:col>
+          <:col :let={cert} label="Type">{format_cert_type(cert.cert_type)}</:col>
+          <:col :let={cert} label="Status">
+            <.dm_badge variant={status_badge_variant(cert)} size="sm" soft>
+              {status_text(cert)}
+            </.dm_badge>
+          </:col>
+          <:col :let={cert} label="Expires">Expires: {format_expiry(cert.valid_until)}</:col>
+        </.dm_table>
+      </.data_grid_frame>
     </div>
     """
   end
 
   defp ca_listing(assigns) do
     ~H"""
-    <.dm_card shadow="sm">
-      <:title>Certificate Authorities</:title>
-      <div class="mb-4 flex justify-end">
-        <.dm_link
-          navigate={~p"/admin/pki/ca/new"}
-          class="inline-flex items-center gap-2 rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-content"
+    <.data_grid_frame id="pki-authorities-grid" label="Certificate authorities" pinned_actions>
+      <:toolbar>
+        <h2 class="text-sm font-semibold">Certificate Authorities</h2>
+        <div class="data-grid-toolbar-settings">
+          <div
+            class="data-grid-toolbar-actions"
+            role="group"
+            aria-label="Certificate authority actions"
+          >
+            <.dm_btn navigate={~p"/admin/pki/ca/new"} variant="primary" size="sm">
+              <.dm_mdi name="shield-plus-outline" class="size-4" /> New CA
+            </.dm_btn>
+          </div>
+        </div>
+      </:toolbar>
+      <.dm_table data={@ca_certificates} compact hover>
+        <:col :let={ca} label="CA">
+          <div class="font-medium text-on-surface">{ca.common_name}</div>
+          <div class="font-mono text-xs text-on-surface-variant">
+            {short_serial(ca.serial_number)}
+          </div>
+        </:col>
+        <:col :let={ca} label="Type">{format_cert_type(ca.cert_type)}</:col>
+        <:col :let={ca} label="Status">
+          <.dm_badge variant={status_badge_variant(ca)} size="sm" soft>{status_text(ca)}</.dm_badge>
+        </:col>
+        <:col :let={ca} label="Valid Until">{format_expiry(ca.valid_until)}</:col>
+        <:col
+          :let={ca}
+          label="Actions"
+          label_class="data-grid-actions-cell"
+          class="data-grid-actions-cell"
         >
-          <.dm_mdi name="shield-plus-outline" class="h-4 w-4" /> New CA
-        </.dm_link>
-      </div>
-      <div class="overflow-x-auto">
-        <.dm_table data={@ca_certificates} compact hover>
-          <:col :let={ca} label="CA">
-            <div class="font-medium text-on-surface">{ca.common_name}</div>
-            <div class="font-mono text-xs text-on-surface-variant">
-              {short_serial(ca.serial_number)}
-            </div>
-          </:col>
-          <:col :let={ca} label="Type">{format_cert_type(ca.cert_type)}</:col>
-          <:col :let={ca} label="Status">
-            <.dm_badge variant={status_badge_variant(ca)} size="sm" soft>{status_text(ca)}</.dm_badge>
-          </:col>
-          <:col :let={ca} label="Valid Until">{format_expiry(ca.valid_until)}</:col>
-          <:col :let={ca} label="Actions">
-            <div class="flex flex-wrap gap-2">
-              <.dm_link
-                navigate={~p"/admin/pki/ca/#{ca.id}"}
-                class="inline-flex items-center gap-1 text-sm text-primary"
-              >
-                <.dm_mdi name="eye-outline" class="h-4 w-4" /> View
-              </.dm_link>
-              <.dm_link
-                navigate={~p"/admin/pki/crl/#{ca.id}"}
-                class="inline-flex items-center gap-1 text-sm text-secondary"
-              >
-                <.dm_mdi name="file-document-outline" class="h-4 w-4" /> CRL
-              </.dm_link>
-            </div>
-          </:col>
-        </.dm_table>
-      </div>
-    </.dm_card>
+          <div class="data-grid-row-actions">
+            <.dm_btn
+              navigate={~p"/admin/pki/ca/#{ca.id}"}
+              variant="ghost"
+              shape="square"
+              size="sm"
+              title="View certificate authority"
+            >
+              <.dm_mdi name="eye-outline" class="size-4" />
+              <span class="sr-only">View certificate authority</span>
+            </.dm_btn>
+            <.dm_btn
+              navigate={~p"/admin/pki/crl/#{ca.id}"}
+              variant="ghost"
+              shape="square"
+              size="sm"
+              title="View certificate revocation list"
+            >
+              <.dm_mdi name="file-document-outline" class="size-4" />
+              <span class="sr-only">View certificate revocation list</span>
+            </.dm_btn>
+          </div>
+        </:col>
+      </.dm_table>
+    </.data_grid_frame>
     """
   end
 
@@ -481,23 +497,30 @@ defmodule SecretHub.Web.PKIManagementLive do
         </div>
       </.dm_card>
 
-      <.dm_card shadow="sm">
-        <:title>Event History</:title>
+      <.data_grid_frame id="pki-ca-events-grid" label="Certificate authority event history">
+        <:toolbar>
+          <h2 class="text-sm font-semibold">Event History</h2>
+        </:toolbar>
         <.dm_table data={@ca_events} compact hover>
           <:col :let={event} label="Sequence">{event.sequence}</:col>
           <:col :let={event} label="Type">{event.event_type}</:col>
           <:col :let={event} label="Serial">{metadata_value(event, :serial)}</:col>
           <:col :let={event} label="Timestamp">{format_datetime(event.timestamp)}</:col>
         </.dm_table>
-      </.dm_card>
+      </.data_grid_frame>
     </div>
     """
   end
 
   defp crl_panel(assigns) do
     ~H"""
-    <.dm_card shadow="sm">
-      <:title>CRL - {@ca.common_name}</:title>
+    <.data_grid_frame
+      id="pki-revocations-grid"
+      label={"Certificate revocation list for #{@ca.common_name}"}
+    >
+      <:toolbar>
+        <h2 class="text-sm font-semibold">CRL - {@ca.common_name}</h2>
+      </:toolbar>
       <.dm_table data={@revocations} compact hover>
         <:col :let={revocation} label="Serial">{revocation.serial}</:col>
         <:col :let={revocation} label="Reason">{revocation.reason}</:col>
@@ -505,32 +528,35 @@ defmodule SecretHub.Web.PKIManagementLive do
           {format_datetime(revocation.revocation_date)}
         </:col>
       </.dm_table>
-    </.dm_card>
+    </.data_grid_frame>
     """
   end
 
   defp certificate_listing(assigns) do
     ~H"""
-    <div class="space-y-4">
-      <.dm_card shadow="sm">
-        <:title>Certificate List</:title>
-        <div class="mb-4">
-          <.dm_link
-            navigate={~p"/admin/pki/certificates/issue"}
-            class="inline-flex items-center gap-2 rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-content"
-          >
-            <.dm_mdi name="file-sign" class="h-4 w-4" /> Issue Certificate
-          </.dm_link>
-        </div>
-        <div class="grid grid-cols-1 gap-3 md:grid-cols-[220px_1fr]">
-          <form phx-change="filter_certificates">
+    <.certificate_table
+      id="pki-certificate-list-grid"
+      label="Certificate List"
+      certificates={@certificates}
+    >
+      <:toolbar>
+        <.certificate_query
+          id="pki-certificate-list-search"
+          value={@search_query}
+          placeholder="Name, DNS name, serial or fingerprint"
+        />
+        <div class="data-grid-toolbar-extra">
+          <form id="pki-certificate-list-filter" phx-change="filter_certificates">
             <.dm_input
+              id="pki-certificate-type"
               type="select"
               name="filter_type"
-              label="Type"
+              label="Certificate type"
+              label_class="sr-only"
+              size="sm"
               value={@filter_type}
               options={[
-                {"All", "all"},
+                {"All types", "all"},
                 {"Root CA", "root_ca"},
                 {"Intermediate CA", "intermediate_ca"},
                 {"Agent Client", "agent_client"},
@@ -540,116 +566,129 @@ defmodule SecretHub.Web.PKIManagementLive do
               ]}
             />
           </form>
-          <form phx-change="search_certificates">
-            <.dm_input
-              type="search"
-              name="query"
-              label="Search"
-              value={@search_query}
-              placeholder="Name, DNS name, serial or fingerprint"
-            />
-          </form>
+          <.dm_btn navigate={~p"/admin/pki/certificates/issue"} variant="primary" size="sm">
+            <.dm_mdi name="file-sign" class="size-4" /> Issue Certificate
+          </.dm_btn>
         </div>
-      </.dm_card>
-
-      <.certificate_table certificates={@certificates} />
-    </div>
+      </:toolbar>
+    </.certificate_table>
     """
   end
 
+  attr :id, :string, required: true
+  attr :label, :string, required: true
+  attr :certificates, :list, required: true
+  slot :toolbar
+
   defp certificate_table(assigns) do
     ~H"""
-    <.dm_card shadow="sm">
-      <div :if={Enum.empty?(@certificates)} class="px-4 py-10 text-center text-on-surface-variant">
-        No certificates found.
-      </div>
-      <div :if={!Enum.empty?(@certificates)} class="overflow-x-auto">
-        <.dm_table data={@certificates} compact hover>
-          <:col :let={cert} label="Certificate">
-            <div class="font-medium text-on-surface">{cert.common_name}</div>
-            <div
-              :if={cert.cert_type != :acme_server}
-              class="font-mono text-xs text-on-surface-variant"
-            >
-              {short_serial(cert.serial_number)}
+    <.data_grid_frame id={@id} label={@label} pinned_actions>
+      <:toolbar :if={@toolbar != []}>{render_slot(@toolbar)}</:toolbar>
+      <.dm_table data={@certificates} compact hover>
+        <:col :let={cert} label="Certificate">
+          <div class="font-medium text-on-surface">{cert.common_name}</div>
+          <div
+            :if={cert.cert_type != :acme_server}
+            class="font-mono text-xs text-on-surface-variant"
+          >
+            {short_serial(cert.serial_number)}
+          </div>
+          <div
+            :if={cert.cert_type == :acme_server}
+            class="space-y-1 text-xs text-on-surface-variant"
+          >
+            <div>{Enum.join(cert.identifiers, ", ")}</div>
+            <div class="font-mono break-all">Fingerprint: {cert.fingerprint}</div>
+            <div>
+              Version {cert.publication_sequence} · {if cert.current,
+                do: "Current",
+                else: "Historical"}
             </div>
-            <div
-              :if={cert.cert_type == :acme_server}
-              class="space-y-1 text-xs text-on-surface-variant"
-            >
-              <div>{Enum.join(cert.identifiers, ", ")}</div>
-              <div class="font-mono break-all">Fingerprint: {cert.fingerprint}</div>
-              <div>
-                Version {cert.publication_sequence} · {if cert.current,
-                  do: "Current",
-                  else: "Historical"}
-              </div>
-            </div>
-          </:col>
-          <:col :let={cert} label="Type">
-            {format_cert_type(cert.cert_type)}
-            <.dm_badge :if={cert.cert_type == :acme_server} variant="neutral" size="sm" soft>
-              {cert.environment}
-            </.dm_badge>
-          </:col>
-          <:col :let={cert} label="Status">
-            <.dm_badge variant={status_badge_variant(cert)} size="sm" soft>
-              {status_text(cert)}
-            </.dm_badge>
-          </:col>
-          <:col :let={cert} label="Expires">Expires: {format_expiry(cert.valid_until)}</:col>
-          <:col :let={cert} label="Actions">
-            <div class="flex flex-wrap gap-2">
-              <%= if cert.cert_type == :acme_server do %>
-                <.link
-                  navigate={~p"/admin/pki/acme"}
-                  class="inline-flex items-center gap-1 rounded border border-primary px-2 py-1 text-xs text-primary"
+          </div>
+        </:col>
+        <:col :let={cert} label="Type">
+          {format_cert_type(cert.cert_type)}
+          <.dm_badge :if={cert.cert_type == :acme_server} variant="neutral" size="sm" soft>
+            {cert.environment}
+          </.dm_badge>
+        </:col>
+        <:col :let={cert} label="Status">
+          <.dm_badge variant={status_badge_variant(cert)} size="sm" soft>
+            {status_text(cert)}
+          </.dm_badge>
+        </:col>
+        <:col :let={cert} label="Expires">Expires: {format_expiry(cert.valid_until)}</:col>
+        <:col
+          :let={cert}
+          label="Actions"
+          label_class="data-grid-actions-cell"
+          class="data-grid-actions-cell"
+        >
+          <div class="inline-flex flex-wrap items-center justify-center gap-1">
+            <%= if cert.cert_type == :acme_server do %>
+              <.dm_btn navigate={~p"/admin/pki/acme"} variant="ghost" size="xs">
+                Manage ACME certificate
+              </.dm_btn>
+            <% else %>
+              <.dm_btn
+                type="button"
+                variant="ghost"
+                size="xs"
+                phx-click="view_certificate"
+                phx-value-cert_id={cert.id}
+              >
+                <.dm_mdi name="eye-outline" class="size-4" /> View Details
+              </.dm_btn>
+              <%= if is_client_auth_cert?(cert) do %>
+                <.dm_btn
+                  navigate={~p"/admin/pki/client-auth"}
+                  variant="ghost"
+                  size="xs"
                 >
-                  Manage ACME certificate
-                </.link>
+                  <.dm_mdi name="shield-key-outline" class="size-4" /> Client Auth PKI
+                </.dm_btn>
               <% else %>
-                <button
-                  type="button"
-                  phx-click="view_certificate"
-                  phx-value-cert_id={cert.id}
-                  class="inline-flex items-center gap-1 rounded border border-outline-variant px-2 py-1 text-xs text-on-surface"
-                >
-                  <.dm_mdi name="eye-outline" class="h-4 w-4" /> View Details
-                </button>
-                <%= if is_client_auth_cert?(cert) do %>
-                  <.link
-                    navigate={~p"/admin/pki/client-auth"}
-                    class="inline-flex items-center gap-1 rounded border border-primary px-2 py-1 text-xs text-primary"
-                  >
-                    <.dm_mdi name="shield-key-outline" class="h-4 w-4" /> Client Auth PKI
-                  </.link>
-                <% else %>
-                  <%= if !cert.revoked and cert.cert_type not in [:root_ca, :intermediate_ca] do %>
-                    <button
-                      type="button"
-                      phx-click="revoke_certificate"
-                      phx-value-cert_id={cert.id}
-                      data-confirm="Are you sure you want to revoke this certificate?"
-                      class="inline-flex items-center gap-1 rounded border border-error px-2 py-1 text-xs text-error"
-                    >
-                      <.dm_mdi name="cancel" class="h-4 w-4" /> Revoke
-                    </button>
-                  <% end %>
-                  <button
+                <%= if !cert.revoked and cert.cert_type not in [:root_ca, :intermediate_ca] do %>
+                  <.dm_btn
                     type="button"
-                    phx-click="request_remove_certificate"
+                    variant="ghost"
+                    size="xs"
+                    class="text-error"
+                    phx-click="revoke_certificate"
                     phx-value-cert_id={cert.id}
-                    class="inline-flex items-center gap-1 rounded border border-error px-2 py-1 text-xs text-error"
+                    data-confirm="Are you sure you want to revoke this certificate?"
                   >
-                    <.dm_mdi name="trash-can-outline" class="h-4 w-4" /> Remove
-                  </button>
+                    <.dm_mdi name="cancel" class="size-4" /> Revoke
+                  </.dm_btn>
                 <% end %>
+                <.dm_btn
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  class="text-error"
+                  phx-click="request_remove_certificate"
+                  phx-value-cert_id={cert.id}
+                >
+                  <.dm_mdi name="trash-can-outline" class="size-4" /> Remove
+                </.dm_btn>
               <% end %>
-            </div>
-          </:col>
-        </.dm_table>
-      </div>
-    </.dm_card>
+            <% end %>
+          </div>
+        </:col>
+      </.dm_table>
+      <:empty :if={Enum.empty?(@certificates)}>
+        <p>No certificates found.</p>
+      </:empty>
+      <:footer :if={@toolbar != []}>
+        <p class="data-grid-pagination-summary" role="status">
+          <span class="pagination-info" data-grid-page-range>
+            {length(@certificates)} {if length(@certificates) == 1,
+              do: "certificate",
+              else: "certificates"}
+          </span>
+        </p>
+      </:footer>
+    </.data_grid_frame>
     """
   end
 
@@ -818,17 +857,23 @@ defmodule SecretHub.Web.PKIManagementLive do
         </.dm_card>
       </div>
 
-      <.dm_card shadow="sm">
-        <:title>Event Types</:title>
+      <.data_grid_frame id="pki-event-types-grid" label="PKI event types">
+        <:toolbar>
+          <h2 class="text-sm font-semibold">Event Types</h2>
+        </:toolbar>
         <.dm_table data={event_type_rows(@event_stats.events_by_type)} compact hover>
           <:col :let={row} label="Event Type">{row.type}</:col>
           <:col :let={row} label="Count">{row.count}</:col>
         </.dm_table>
-      </.dm_card>
+      </.data_grid_frame>
 
       <section class="space-y-3">
         <h3 class="text-base font-semibold text-on-surface">Expiring Certificates</h3>
-        <.certificate_table certificates={expiring_certificates(@certificates, 30)} />
+        <.certificate_table
+          id="pki-expiring-certificates-grid"
+          label="Expiring certificates"
+          certificates={expiring_certificates(@certificates, 30)}
+        />
       </section>
     </div>
     """
@@ -836,21 +881,47 @@ defmodule SecretHub.Web.PKIManagementLive do
 
   defp search_panel(assigns) do
     ~H"""
-    <div class="space-y-4">
-      <.dm_card shadow="sm">
-        <:title>PKI Search</:title>
-        <form phx-change="search_certificates">
-          <.dm_input
-            type="search"
-            name="query"
-            label="Search"
-            value={@search_query}
-            placeholder="Common name or serial"
-          />
-        </form>
-      </.dm_card>
+    <.certificate_table
+      id="pki-certificate-search-grid"
+      label="Certificate search results"
+      certificates={@certificates}
+    >
+      <:toolbar>
+        <h2 class="text-sm font-semibold">PKI Search</h2>
+        <.certificate_query
+          id="pki-certificate-search-form"
+          value={@search_query}
+          placeholder="Common name or serial"
+        />
+      </:toolbar>
+    </.certificate_table>
+    """
+  end
 
-      <.certificate_table certificates={@certificates} />
+  attr :id, :string, required: true
+  attr :value, :string, required: true
+  attr :placeholder, :string, required: true
+
+  defp certificate_query(assigns) do
+    ~H"""
+    <div class="data-grid-toolbar-query">
+      <div class="data-grid-search-box max-w-80">
+        <form id={@id} phx-change="search_certificates" class="data-grid-search" role="search">
+          <span class="input-wrapper input-affix-wrapper w-full">
+            <span class="input-prefix" aria-hidden="true">
+              <.icon name="hero-magnifying-glass" class="size-4" />
+            </span>
+            <input
+              type="search"
+              name="query"
+              class="input input-outlined input-sm w-full"
+              aria-label="Search certificates"
+              value={@value}
+              placeholder={@placeholder}
+            />
+          </span>
+        </form>
+      </div>
     </div>
     """
   end

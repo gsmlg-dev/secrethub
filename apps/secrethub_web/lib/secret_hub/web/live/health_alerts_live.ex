@@ -176,18 +176,18 @@ defmodule SecretHub.Web.HealthAlertsLive do
       <div class="card bg-base-100 shadow-xl">
         <div class="card-body">
           <%= if Enum.any?(@alerts) do %>
-            <div class="overflow-x-auto">
-              <table class="table table-zebra">
+            <.data_grid_frame id="health-alerts-grid" label="Health alerts" pinned_actions>
+              <table class="table table-hover w-full">
                 <thead>
                   <tr>
-                    <th>Name</th>
-                    <th>Type</th>
-                    <th>Threshold</th>
-                    <th>Cooldown</th>
-                    <th>Channels</th>
-                    <th>Last Triggered</th>
-                    <th>Status</th>
-                    <th>Actions</th>
+                    <th scope="col">Name</th>
+                    <th scope="col">Type</th>
+                    <th scope="col">Threshold</th>
+                    <th scope="col">Cooldown</th>
+                    <th scope="col">Channels</th>
+                    <th scope="col">Last Triggered</th>
+                    <th scope="col">Status</th>
+                    <th scope="col" class="data-grid-actions-cell">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -214,20 +214,21 @@ defmodule SecretHub.Web.HealthAlertsLive do
                           <span class="badge badge-ghost">Disabled</span>
                         <% end %>
                       </td>
-                      <td>
-                        <button
-                          phx-click="toggle_alert"
-                          phx-value-id={alert.id}
-                          class="btn btn-sm btn-outline"
-                        >
-                          {if alert.enabled, do: "Disable", else: "Enable"}
-                        </button>
+                      <td class="data-grid-actions-cell whitespace-nowrap">
+                        <div class="data-grid-row-actions">
+                          <.grid_action
+                            label={if alert.enabled, do: "Disable", else: "Enable"}
+                            icon={if alert.enabled, do: "hero-pause", else: "hero-play"}
+                            phx-click="toggle_alert"
+                            phx-value-id={alert.id}
+                          />
+                        </div>
                       </td>
                     </tr>
                   <% end %>
                 </tbody>
               </table>
-            </div>
+            </.data_grid_frame>
           <% else %>
             <div class="alert alert-info">
               <svg

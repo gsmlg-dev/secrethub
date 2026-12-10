@@ -216,98 +216,86 @@ defmodule SecretHub.Web.AdminCertificateLive do
       </div>
 
       <!-- Certificates List -->
-      <div class="mt-8 flex flex-col">
-        <div class="-my-2 -mx-4 overflow-x-auto sm:-mx-6 lg:-mx-8">
-          <div class="inline-block min-w-full py-2 align-middle md:px-6 lg:px-8">
-            <div class="overflow-hidden shadow ring-1 ring-black ring-opacity-5 md:rounded-lg">
-              <table class="min-w-full divide-y divide-outline-variant">
-                <thead class="bg-surface-container-low">
-                  <tr>
-                    <th
-                      scope="col"
-                      class="py-3.5 pl-4 pr-3 text-left text-sm font-semibold text-on-surface sm:pl-6"
-                    >
-                      Common Name
-                    </th>
-                    <th
-                      scope="col"
-                      class="px-3 py-3.5 text-left text-sm font-semibold text-on-surface"
-                    >
-                      Subject
-                    </th>
-                    <th
-                      scope="col"
-                      class="px-3 py-3.5 text-left text-sm font-semibold text-on-surface"
-                    >
-                      Valid Until
-                    </th>
-                    <th
-                      scope="col"
-                      class="px-3 py-3.5 text-left text-sm font-semibold text-on-surface"
-                    >
-                      Status
-                    </th>
-                    <th scope="col" class="relative py-3.5 pl-3 pr-4 sm:pr-6">
-                      <span class="sr-only">Actions</span>
-                    </th>
-                  </tr>
-                </thead>
-                <tbody class="divide-y divide-outline-variant bg-surface-container">
-                  <%= for cert <- @certificates do %>
-                    <tr>
-                      <td class="whitespace-nowrap py-4 pl-4 pr-3 text-sm font-medium text-on-surface sm:pl-6">
-                        {cert.common_name}
-                      </td>
-                      <td class="whitespace-nowrap px-3 py-4 text-sm text-on-surface-variant">
-                        {cert.subject}
-                      </td>
-                      <td class="whitespace-nowrap px-3 py-4 text-sm text-on-surface-variant">
-                        {format_datetime(cert.valid_until)}
-                      </td>
-                      <td class="whitespace-nowrap px-3 py-4 text-sm">
-                        <%= if cert.revoked do %>
-                          <span class="inline-flex rounded-full bg-error/10 px-2 text-xs font-semibold leading-5 text-error">
-                            Revoked
-                          </span>
-                        <% else %>
-                          <%= if DateTime.compare(cert.valid_until, DateTime.utc_now() |> DateTime.truncate(:second)) == :gt do %>
-                            <span class="inline-flex rounded-full bg-success/10 px-2 text-xs font-semibold leading-5 text-success">
-                              Active
-                            </span>
-                          <% else %>
-                            <span class="inline-flex rounded-full bg-warning/10 px-2 text-xs font-semibold leading-5 text-warning">
-                              Expired
-                            </span>
-                          <% end %>
-                        <% end %>
-                      </td>
-                      <td class="relative whitespace-nowrap py-4 pl-3 pr-4 text-right text-sm font-medium sm:pr-6">
-                        <button
-                          phx-click="view_details"
-                          phx-value-id={cert.id}
-                          class="text-primary hover:text-primary mr-4"
-                        >
-                          View
-                        </button>
-                        <%= unless cert.revoked do %>
-                          <button
-                            phx-click="revoke_certificate"
-                            phx-value-id={cert.id}
-                            data-confirm="Are you sure you want to revoke this certificate?"
-                            class="text-error hover:text-error"
-                          >
-                            Revoke
-                          </button>
-                        <% end %>
-                      </td>
-                    </tr>
+      <.data_grid_frame
+        id="admin-certificates-grid"
+        label="Admin certificates"
+        pinned_actions
+        class="mt-8"
+      >
+        <table class="table table-hover w-full">
+          <thead>
+            <tr>
+              <th scope="col">
+                Common Name
+              </th>
+              <th scope="col">
+                Subject
+              </th>
+              <th scope="col">
+                Valid Until
+              </th>
+              <th scope="col">
+                Status
+              </th>
+              <th scope="col" class="data-grid-actions-cell">
+                Actions
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            <%= for cert <- @certificates do %>
+              <tr>
+                <td class="whitespace-nowrap font-medium text-on-surface">
+                  {cert.common_name}
+                </td>
+                <td class="whitespace-nowrap text-on-surface-variant">
+                  {cert.subject}
+                </td>
+                <td class="whitespace-nowrap text-on-surface-variant">
+                  {format_datetime(cert.valid_until)}
+                </td>
+                <td class="whitespace-nowrap">
+                  <%= if cert.revoked do %>
+                    <span class="inline-flex rounded-full bg-error/10 px-2 text-xs font-semibold leading-5 text-error">
+                      Revoked
+                    </span>
+                  <% else %>
+                    <%= if DateTime.compare(cert.valid_until, DateTime.utc_now() |> DateTime.truncate(:second)) == :gt do %>
+                      <span class="inline-flex rounded-full bg-success/10 px-2 text-xs font-semibold leading-5 text-success">
+                        Active
+                      </span>
+                    <% else %>
+                      <span class="inline-flex rounded-full bg-warning/10 px-2 text-xs font-semibold leading-5 text-warning">
+                        Expired
+                      </span>
+                    <% end %>
                   <% end %>
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-      </div>
+                </td>
+                <td class="data-grid-actions-cell whitespace-nowrap font-medium">
+                  <div class="data-grid-row-actions">
+                    <.grid_action
+                      label="View"
+                      icon="hero-eye"
+                      phx-click="view_details"
+                      phx-value-id={cert.id}
+                    />
+                    <%= unless cert.revoked do %>
+                      <.grid_action
+                        label="Revoke"
+                        icon="hero-no-symbol"
+                        class="text-error"
+                        phx-click="revoke_certificate"
+                        phx-value-id={cert.id}
+                        data-confirm="Are you sure you want to revoke this certificate?"
+                      />
+                    <% end %>
+                  </div>
+                </td>
+              </tr>
+            <% end %>
+          </tbody>
+        </table>
+      </.data_grid_frame>
 
       <!-- Certificate Details Modal -->
       <%= if @selected_cert do %>

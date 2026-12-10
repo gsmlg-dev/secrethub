@@ -200,50 +200,12 @@ defmodule SecretHub.Web.SecretManagementLive do
   def render(assigns) do
     ~H"""
     <div class="space-y-6">
-      <!-- Header and Actions -->
-      <div class="flex justify-between items-center">
-        <h2 class="text-2xl font-bold text-on-surface">Secret Management</h2>
-        <.dm_btn
-          id="new-secret-button"
-          variant="primary"
-          size="md"
-          phx-click="new_secret"
-        >
-          <:prefix>
-            <.dm_mdi name="plus" class="h-4 w-4" />
-          </:prefix>
-          New Secret
-        </.dm_btn>
-      </div>
-
-      <!-- Filters and Search -->
-      <div class="bg-surface-container p-4 rounded-lg shadow">
-        <div class="flex flex-wrap gap-4 items-center">
-          <.dm_select
-            id="secret-rotator-filter"
-            name="rotator"
-            value={@filter_rotator}
-            label="Rotator"
-            options={rotator_filter_options(@rotators)}
-            horizontal
-            class="min-w-44"
-            phx-change="filter_secrets"
-          />
-
-          <.dm_input
-            id="secret-search-input"
-            type="search"
-            name="query"
-            value={@search_query}
-            label="Search"
-            placeholder="Search secrets by name, description, or path..."
-            horizontal
-            field_class="min-w-0 flex-1"
-            class="w-full"
-            phx-change="search_secrets"
-          />
-        </div>
-      </div>
+      <.secret_grid
+        secrets={@secrets}
+        rotators={@rotators}
+        filter_rotator={@filter_rotator}
+        search_query={@search_query}
+      />
 
       <!-- Secret Form Modal -->
       <%= if @show_form do %>
@@ -260,106 +222,6 @@ defmodule SecretHub.Web.SecretManagementLive do
         />
       <% end %>
 
-      <!-- Secret List -->
-      <div class="bg-surface-container rounded-lg shadow">
-        <div class="overflow-x-auto">
-          <table class="min-w-full divide-y divide-outline-variant">
-            <thead class="bg-surface-container-low">
-              <tr>
-                <th class="px-6 py-3 text-left text-xs font-medium text-on-surface-variant uppercase tracking-wider">
-                  Name
-                </th>
-                <th class="px-6 py-3 text-left text-xs font-medium text-on-surface-variant uppercase tracking-wider">
-                  Path
-                </th>
-                <th class="px-6 py-3 text-left text-xs font-medium text-on-surface-variant uppercase tracking-wider">
-                  TTL
-                </th>
-                <th class="px-6 py-3 text-left text-xs font-medium text-on-surface-variant uppercase tracking-wider">
-                  Rotator
-                </th>
-                <th class="px-6 py-3 text-left text-xs font-medium text-on-surface-variant uppercase tracking-wider">
-                  Access Policies
-                </th>
-                <th class="px-6 py-3 text-left text-xs font-medium text-on-surface-variant uppercase tracking-wider">
-                  Created
-                </th>
-                <th class="px-6 py-3 text-left text-xs font-medium text-on-surface-variant uppercase tracking-wider">
-                  Updated
-                </th>
-                <th class="px-6 py-3 text-left text-xs font-medium text-on-surface-variant uppercase tracking-wider">
-                  Actions
-                </th>
-              </tr>
-            </thead>
-            <tbody class="bg-surface-container divide-y divide-outline-variant">
-              <%= for secret <- filtered_secrets(@secrets, @filter_rotator, @search_query) do %>
-                <tr class="hover:bg-surface-container-low transition-colors">
-                  <td class="px-6 py-4 whitespace-nowrap">
-                    <div class="text-sm font-medium text-on-surface">{secret.name}</div>
-                    <div class="text-sm text-on-surface-variant">{secret.description}</div>
-                    <.dm_badge>{value_format_label(secret.value_format)}</.dm_badge>
-                  </td>
-                  <td class="px-6 py-4 whitespace-nowrap">
-                    <code class="text-sm bg-surface-container px-1 py-0.5 rounded">
-                      {secret.path}
-                    </code>
-                  </td>
-                  <td class="px-6 py-4 whitespace-nowrap text-sm text-on-surface">
-                    {format_ttl(secret.ttl_seconds)}
-                  </td>
-                  <td class="px-6 py-4 whitespace-nowrap">
-                    <div class="text-sm text-on-surface">{secret.rotator_name}</div>
-                    <div class="text-xs text-on-surface-variant">
-                      {format_rotator_type(secret.rotator_type)}
-                    </div>
-                  </td>
-                  <td class="px-6 py-4 text-sm text-on-surface-variant">
-                    <div class="flex flex-wrap gap-1">
-                      <%= if Enum.empty?(secret.policies) do %>
-                        <span>No policies</span>
-                      <% else %>
-                        <%= for policy <- secret.policies do %>
-                          <span class="rounded bg-surface-container-high px-2 py-0.5 text-xs text-on-surface">
-                            {policy}
-                          </span>
-                        <% end %>
-                      <% end %>
-                    </div>
-                  </td>
-                  <td class="px-6 py-4 whitespace-nowrap text-sm text-on-surface-variant">
-                    {format_datetime(secret.inserted_at)}
-                  </td>
-                  <td class="px-6 py-4 whitespace-nowrap text-sm text-on-surface-variant">
-                    {format_datetime(secret.updated_at)}
-                  </td>
-                  <td class="px-6 py-4 whitespace-nowrap text-sm font-medium">
-                    <div class="flex space-x-2">
-                      <button
-                        class="text-secondary hover:text-secondary"
-                        phx-click="edit_secret"
-                        phx-value-id={secret.id}
-                      >
-                        Edit
-                      </button>
-
-                      <button
-                        class="text-error hover:text-error"
-                        phx-click="delete_secret"
-                        phx-value-id={secret.id}
-                        phx-confirm="Are you sure you want to delete this secret?"
-                      >
-                        Delete
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              <% end %>
-            </tbody>
-          </table>
-        </div>
-      </div>
-
       <!-- Loading State -->
       <%= if @loading do %>
         <div class="fixed inset-0 bg-surface-container-highest/75 bg-opacity-50 flex items-center justify-center z-50">
@@ -372,6 +234,149 @@ defmodule SecretHub.Web.SecretManagementLive do
         </div>
       <% end %>
     </div>
+    """
+  end
+
+  defp secret_grid(assigns) do
+    rows = filtered_secrets(assigns.secrets, assigns.filter_rotator, assigns.search_query)
+    assigns = assign(assigns, rows: rows, total: length(rows))
+
+    ~H"""
+    <.data_grid_frame id="secrets-grid" label="Secrets" pinned_actions>
+      <:toolbar>
+        <div class="data-grid-toolbar-query">
+          <div class="data-grid-search-box w-full max-w-80">
+            <form
+              id="secret-search"
+              class="data-grid-search"
+              role="search"
+              aria-label="Search secrets"
+              phx-change="search_secrets"
+              phx-submit="search_secrets"
+            >
+              <span class="input-wrapper input-affix-wrapper w-full">
+                <span class="input-prefix" aria-hidden="true">
+                  <.icon name="hero-magnifying-glass" class="size-4" />
+                </span>
+                <input
+                  id="secret-search-input"
+                  class="input input-outlined input-sm w-full"
+                  type="search"
+                  name="query"
+                  value={@search_query}
+                  aria-label="Search secrets"
+                  placeholder="Search name, description or path"
+                />
+              </span>
+            </form>
+          </div>
+        </div>
+        <form id="secret-filters" class="data-grid-toolbar-extra" phx-change="filter_secrets">
+          <.dm_select
+            id="secret-rotator-filter"
+            name="rotator"
+            value={@filter_rotator}
+            label="Rotator"
+            options={rotator_filter_options(@rotators)}
+            horizontal
+            size="sm"
+          />
+        </form>
+        <div class="data-grid-toolbar-settings">
+          <div class="data-grid-toolbar-actions">
+            <.dm_btn id="new-secret-button" variant="primary" size="sm" phx-click="new_secret">
+              <:prefix><.dm_mdi name="plus" class="size-4" /></:prefix>
+              New Secret
+            </.dm_btn>
+          </div>
+        </div>
+      </:toolbar>
+      <table class="table table-fixed table-hover w-full min-w-[64rem]" aria-label="Secrets">
+        <colgroup>
+          <col class="w-36" />
+          <col />
+          <col class="w-28" />
+          <col class="w-28" />
+          <col class="w-28" />
+          <col class="w-40" />
+          <col class="w-40" />
+          <col class="w-16" />
+        </colgroup>
+        <thead>
+          <tr>
+            <th
+              :for={
+                label <- ["Name", "Path", "TTL", "Rotator", "Access policies", "Created", "Updated"]
+              }
+              scope="col"
+            >
+              {label}
+            </th>
+            <th scope="col" class="data-grid-actions-cell">Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr :for={secret <- @rows} data-row-id={secret.id}>
+            <td class="wrap-anywhere">
+              <div class="font-medium">{secret.name}</div>
+              <div :if={secret.description} class="max-w-xs text-on-surface-variant break-words">
+                {secret.description}
+              </div>
+              <.dm_badge>{value_format_label(secret.value_format)}</.dm_badge>
+            </td>
+            <td class="wrap-anywhere"><code>{secret.path}</code></td>
+            <td>{format_ttl(secret.ttl_seconds)}</td>
+            <td>
+              <div>{secret.rotator_name}</div>
+              <div class="text-on-surface-variant">{format_rotator_type(secret.rotator_type)}</div>
+            </td>
+            <td>
+              <div class="flex flex-wrap gap-1">
+                <span :if={secret.policies == []} class="text-on-surface-variant">No policies</span>
+                <.dm_badge :for={policy <- secret.policies}>{policy}</.dm_badge>
+              </div>
+            </td>
+            <td class="whitespace-nowrap tabular-nums">{format_datetime(secret.inserted_at)}</td>
+            <td class="whitespace-nowrap tabular-nums">{format_datetime(secret.updated_at)}</td>
+            <td class="data-grid-actions-cell">
+              <div class="data-grid-row-actions">
+                <.dm_btn
+                  variant="ghost"
+                  size="sm"
+                  aria-label={"Edit #{secret.name}"}
+                  title="Edit"
+                  phx-click="edit_secret"
+                  phx-value-id={secret.id}
+                >
+                  <.dm_mdi name="pencil-outline" class="size-4" />
+                </.dm_btn>
+                <.dm_btn
+                  variant="ghost"
+                  size="sm"
+                  class="text-error"
+                  aria-label={"Delete #{secret.name}"}
+                  title="Delete"
+                  phx-click="delete_secret"
+                  phx-value-id={secret.id}
+                  data-confirm={"Delete #{secret.name}?"}
+                >
+                  <.dm_mdi name="delete-outline" class="size-4" />
+                </.dm_btn>
+              </div>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+      <:empty :if={@total == 0}>
+        <.dm_mdi name="key-outline" aria-hidden="true" />
+        <p>{if @secrets == [], do: "No secrets yet.", else: "No secrets match your filters."}</p>
+      </:empty>
+      <:footer>
+        <span class="data-grid-pagination-summary" role="status">
+          {ngettext("%{count} secret", "%{count} secrets", @total)}
+        </span>
+      </:footer>
+    </.data_grid_frame>
     """
   end
 

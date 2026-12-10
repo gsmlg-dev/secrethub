@@ -491,15 +491,19 @@ defmodule SecretHub.Web.ClientAuthLive do
             <button phx-click="open_identity_modal" class="btn btn-primary btn-sm">Create Identity</button>
           </div>
 
-          <div class="overflow-x-auto">
-            <table class="table w-full bg-base-100 shadow rounded-box">
+          <.data_grid_frame
+            id="client-identities-grid"
+            label="Managed client identities"
+            pinned_actions
+          >
+            <table class="table table-hover w-full">
               <thead>
                 <tr>
-                  <th>Name</th>
-                  <th>Client UUID (CN)</th>
-                  <th>Status</th>
-                  <th>Created At</th>
-                  <th>Actions</th>
+                  <th scope="col">Name</th>
+                  <th scope="col">Client UUID (CN)</th>
+                  <th scope="col">Status</th>
+                  <th scope="col">Created At</th>
+                  <th scope="col" class="data-grid-actions-cell">Actions</th>
                 </tr>
               </thead>
               <tbody>
@@ -513,32 +517,33 @@ defmodule SecretHub.Web.ClientAuthLive do
                       </span>
                     </td>
                     <td class="text-sm text-base-content/70">{id.inserted_at}</td>
-                    <td class="space-x-2">
-                      <%= if id.status == "active" do %>
-                        <button
-                          phx-click="open_issue_modal"
-                          phx-value-identity_id={id.id}
-                          class="btn btn-xs btn-outline btn-primary"
-                        >
-                          Issue Cert
-                        </button>
-                        <button
-                          phx-click="disable_identity"
-                          phx-value-id={id.id}
-                          data-confirm="Disabling this identity will revoke ALL its certificates and update the CRL. Proceed?"
-                          class="btn btn-xs btn-outline btn-error"
-                        >
-                          Disable
-                        </button>
-                      <% else %>
-                        <span class="text-xs text-base-content/40">Disabled</span>
-                      <% end %>
+                    <td class="data-grid-actions-cell whitespace-nowrap">
+                      <div class="data-grid-row-actions">
+                        <%= if id.status == "active" do %>
+                          <.grid_action
+                            label="Issue Cert"
+                            icon="hero-document-check"
+                            phx-click="open_issue_modal"
+                            phx-value-identity_id={id.id}
+                          />
+                          <.grid_action
+                            label="Disable"
+                            icon="hero-no-symbol"
+                            class="text-error"
+                            phx-click="disable_identity"
+                            phx-value-id={id.id}
+                            data-confirm="Disabling this identity will revoke ALL its certificates and update the CRL. Proceed?"
+                          />
+                        <% else %>
+                          <span class="text-xs text-base-content/40">Disabled</span>
+                        <% end %>
+                      </div>
                     </td>
                   </tr>
                 <% end %>
               </tbody>
             </table>
-          </div>
+          </.data_grid_frame>
         </div>
       <% end %>
 
@@ -549,16 +554,20 @@ defmodule SecretHub.Web.ClientAuthLive do
             <button phx-click="open_issue_modal" class="btn btn-primary btn-sm">Issue Certificate</button>
           </div>
 
-          <div class="overflow-x-auto">
-            <table class="table w-full bg-base-100 shadow rounded-box">
+          <.data_grid_frame
+            id="client-certificates-grid"
+            label="Issued client certificates"
+            pinned_actions
+          >
+            <table class="table table-hover w-full">
               <thead>
                 <tr>
-                  <th>Common Name (Identity)</th>
-                  <th>Serial Number</th>
-                  <th>SAN URIs</th>
-                  <th>Valid Until</th>
-                  <th>Status</th>
-                  <th>Actions</th>
+                  <th scope="col">Common Name (Identity)</th>
+                  <th scope="col">Serial Number</th>
+                  <th scope="col">SAN URIs</th>
+                  <th scope="col">Valid Until</th>
+                  <th scope="col">Status</th>
+                  <th scope="col" class="data-grid-actions-cell">Actions</th>
                 </tr>
               </thead>
               <tbody>
@@ -581,22 +590,24 @@ defmodule SecretHub.Web.ClientAuthLive do
                         <span class="badge badge-success">Active</span>
                       <% end %>
                     </td>
-                    <td>
-                      <%= if !cert.revoked do %>
-                        <button
-                          phx-click="open_revoke_modal"
-                          phx-value-id={cert.id}
-                          class="btn btn-xs btn-outline btn-error"
-                        >
-                          Revoke
-                        </button>
-                      <% end %>
+                    <td class="data-grid-actions-cell whitespace-nowrap">
+                      <div class="data-grid-row-actions">
+                        <%= if !cert.revoked do %>
+                          <.grid_action
+                            label="Revoke"
+                            icon="hero-no-symbol"
+                            class="text-error"
+                            phx-click="open_revoke_modal"
+                            phx-value-id={cert.id}
+                          />
+                        <% end %>
+                      </div>
                     </td>
                   </tr>
                 <% end %>
               </tbody>
             </table>
-          </div>
+          </.data_grid_frame>
         </div>
       <% end %>
 
@@ -606,16 +617,16 @@ defmodule SecretHub.Web.ClientAuthLive do
             <h2 class="text-lg font-bold">Agent Convergence Status</h2>
           </div>
 
-          <div class="overflow-x-auto">
-            <table class="table w-full bg-base-100 shadow rounded-box">
+          <.data_grid_frame id="client-convergence-grid" label="Agent convergence status">
+            <table class="table table-hover w-full">
               <thead>
                 <tr>
-                  <th>Agent ID</th>
-                  <th>Generation</th>
-                  <th>CRL Number</th>
-                  <th>Status</th>
-                  <th>Applied At</th>
-                  <th>Last Error</th>
+                  <th scope="col">Agent ID</th>
+                  <th scope="col">Generation</th>
+                  <th scope="col">CRL Number</th>
+                  <th scope="col">Status</th>
+                  <th scope="col">Applied At</th>
+                  <th scope="col">Last Error</th>
                 </tr>
               </thead>
               <tbody>
@@ -635,7 +646,7 @@ defmodule SecretHub.Web.ClientAuthLive do
                 <% end %>
               </tbody>
             </table>
-          </div>
+          </.data_grid_frame>
         </div>
       <% end %>
 

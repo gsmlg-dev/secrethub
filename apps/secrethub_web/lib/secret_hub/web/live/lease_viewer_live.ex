@@ -202,84 +202,96 @@ defmodule SecretHub.Web.LeaseViewerLive do
         </div>
       </div>
 
-      <!-- Filters -->
-      <div class="bg-surface-container shadow rounded-lg p-6 mb-6">
-        <h2 class="text-lg font-semibold mb-4">Filters</h2>
+      <.data_grid_frame id="leases-grid" label="Active leases" pinned_actions>
+        <:toolbar>
+          <div class="grid w-full gap-3 sm:grid-cols-2 xl:grid-cols-5 xl:items-end">
+            <form id="leases-grid-search-form" phx-change="search" phx-submit="search" class="min-w-0">
+              <label for="leases-grid-search" class="mb-1 block text-sm font-medium">Search</label>
+              <input
+                id="leases-grid-search"
+                type="search"
+                name="query"
+                phx-debounce="300"
+                value={@search_query}
+                placeholder="Lease ID, role, agent..."
+                class="input input-sm w-full"
+              />
+            </form>
 
-        <div class="grid grid-cols-1 md:grid-cols-4 gap-4">
-          <div>
-            <label class="block text-sm font-medium text-on-surface mb-2">Search</label>
-            <input
-              type="text"
-              phx-change="search"
-              phx-value-query={@search_query}
-              phx-debounce="300"
-              value={@search_query}
-              placeholder="Lease ID, role, agent..."
-              class="input input-bordered w-full"
-            />
-          </div>
-
-          <div>
-            <label class="block text-sm font-medium text-on-surface mb-2">Role</label>
-            <input
-              type="text"
+            <form
+              id="leases-grid-role-filter"
               phx-change="filter_role"
-              phx-value-value={@filter_role}
-              phx-debounce="300"
-              value={@filter_role}
-              placeholder="Filter by role..."
-              class="input input-bordered w-full"
-            />
-          </div>
-
-          <div>
-            <label class="block text-sm font-medium text-on-surface mb-2">Agent ID</label>
-            <input
-              type="text"
-              phx-change="filter_agent"
-              phx-value-value={@filter_agent}
-              phx-debounce="300"
-              value={@filter_agent}
-              placeholder="Filter by agent..."
-              class="input input-bordered w-full"
-            />
-          </div>
-
-          <div>
-            <label class="block text-sm font-medium text-on-surface mb-2">Status</label>
-            <select
-              phx-change="filter_status"
-              phx-value-value={@filter_status}
-              class="select select-bordered w-full"
+              phx-submit="filter_role"
+              class="min-w-0"
             >
-              <option value="all" selected={@filter_status == "all"}>All</option>
-              <option value="active" selected={@filter_status == "active"}>Active</option>
-              <option value="expiring_soon" selected={@filter_status == "expiring_soon"}>
-                Expiring Soon
-              </option>
-              <option value="expired" selected={@filter_status == "expired"}>Expired</option>
-            </select>
+              <label for="leases-grid-role" class="mb-1 block text-sm font-medium">Role</label>
+              <input
+                id="leases-grid-role"
+                type="text"
+                name="value"
+                phx-debounce="300"
+                value={@filter_role}
+                placeholder="Filter by role..."
+                class="input input-sm w-full"
+              />
+            </form>
+
+            <form
+              id="leases-grid-agent-filter"
+              phx-change="filter_agent"
+              phx-submit="filter_agent"
+              class="min-w-0"
+            >
+              <label for="leases-grid-agent" class="mb-1 block text-sm font-medium">Agent ID</label>
+              <input
+                id="leases-grid-agent"
+                type="text"
+                name="value"
+                phx-debounce="300"
+                value={@filter_agent}
+                placeholder="Filter by agent..."
+                class="input input-sm w-full"
+              />
+            </form>
+
+            <form id="leases-grid-status-filter" phx-change="filter_status" class="min-w-0">
+              <label for="leases-grid-status" class="mb-1 block text-sm font-medium">Status</label>
+              <select
+                id="leases-grid-status"
+                name="value"
+                class="select select-sm w-full"
+              >
+                <option value="all" selected={@filter_status == "all"}>All</option>
+                <option value="active" selected={@filter_status == "active"}>Active</option>
+                <option value="expiring_soon" selected={@filter_status == "expiring_soon"}>
+                  Expiring Soon
+                </option>
+                <option value="expired" selected={@filter_status == "expired"}>Expired</option>
+              </select>
+            </form>
+            <button
+              type="button"
+              phx-click="clear_filters"
+              class="btn btn-text btn-sm justify-self-start"
+            >
+              Clear Filters
+            </button>
           </div>
-        </div>
+        </:toolbar>
+        <:empty :if={@filtered_leases == []}>
+          <p class="text-on-surface-variant">
+            {if @leases == [],
+              do: "No active leases found.",
+              else: "No leases match the current filters."}
+          </p>
+        </:empty>
 
-        <div class="mt-4">
-          <button
-            phx-click="clear_filters"
-            class="btn btn-ghost btn-sm"
-          >
-            Clear Filters
-          </button>
-        </div>
-      </div>
-
-      <!-- Leases Table -->
-      <div class="bg-surface-container shadow rounded-lg overflow-hidden">
-        <table class="min-w-full divide-y divide-outline-variant">
-          <thead class="bg-surface-container-low">
+        <table class="table table-hover w-full">
+          <thead>
             <tr>
               <th
-                class="px-6 py-3 text-left text-xs font-medium text-on-surface-variant uppercase tracking-wider cursor-pointer hover:bg-surface-container"
+                scope="col"
+                class="cursor-pointer hover:bg-surface-container"
                 phx-click="sort"
                 phx-value-field="id"
               >
@@ -289,7 +301,8 @@ defmodule SecretHub.Web.LeaseViewerLive do
                 <% end %>
               </th>
               <th
-                class="px-6 py-3 text-left text-xs font-medium text-on-surface-variant uppercase tracking-wider cursor-pointer hover:bg-surface-container"
+                scope="col"
+                class="cursor-pointer hover:bg-surface-container"
                 phx-click="sort"
                 phx-value-field="role_name"
               >
@@ -298,14 +311,15 @@ defmodule SecretHub.Web.LeaseViewerLive do
                   <span class="ml-1">{if @sort_order == :asc, do: "↑", else: "↓"}</span>
                 <% end %>
               </th>
-              <th class="px-6 py-3 text-left text-xs font-medium text-on-surface-variant uppercase tracking-wider">
+              <th scope="col">
                 Agent ID
               </th>
-              <th class="px-6 py-3 text-left text-xs font-medium text-on-surface-variant uppercase tracking-wider">
+              <th scope="col">
                 Engine
               </th>
               <th
-                class="px-6 py-3 text-left text-xs font-medium text-on-surface-variant uppercase tracking-wider cursor-pointer hover:bg-surface-container"
+                scope="col"
+                class="cursor-pointer hover:bg-surface-container"
                 phx-click="sort"
                 phx-value-field="created_at"
               >
@@ -315,7 +329,8 @@ defmodule SecretHub.Web.LeaseViewerLive do
                 <% end %>
               </th>
               <th
-                class="px-6 py-3 text-left text-xs font-medium text-on-surface-variant uppercase tracking-wider cursor-pointer hover:bg-surface-container"
+                scope="col"
+                class="cursor-pointer hover:bg-surface-container"
                 phx-click="sort"
                 phx-value-field="expires_at"
               >
@@ -324,90 +339,79 @@ defmodule SecretHub.Web.LeaseViewerLive do
                   <span class="ml-1">{if @sort_order == :asc, do: "↑", else: "↓"}</span>
                 <% end %>
               </th>
-              <th class="px-6 py-3 text-left text-xs font-medium text-on-surface-variant uppercase tracking-wider">
+              <th scope="col">
                 TTL
               </th>
-              <th class="px-6 py-3 text-left text-xs font-medium text-on-surface-variant uppercase tracking-wider">
+              <th scope="col">
                 Status
               </th>
-              <th class="px-6 py-3 text-left text-xs font-medium text-on-surface-variant uppercase tracking-wider">
+              <th scope="col" class="data-grid-actions-cell">
                 Actions
               </th>
             </tr>
           </thead>
-          <tbody class="bg-surface-container divide-y divide-outline-variant">
+          <tbody>
             <%= for lease <- @filtered_leases do %>
               <tr class={"#{ttl_row_class(lease)}"}>
-                <td class="px-6 py-4 whitespace-nowrap text-sm font-mono text-on-surface">
+                <td class="whitespace-nowrap font-mono text-on-surface">
                   {String.slice(lease.id, 0, 8)}...
                 </td>
-                <td class="px-6 py-4 whitespace-nowrap text-sm text-on-surface">
+                <td class="whitespace-nowrap text-on-surface">
                   {lease.role_name}
                 </td>
-                <td class="px-6 py-4 whitespace-nowrap text-sm text-on-surface-variant">
+                <td class="whitespace-nowrap text-on-surface-variant">
                   <%= if lease.agent_id do %>
                     {String.slice(lease.agent_id, 0, 8)}...
                   <% else %>
                     N/A
                   <% end %>
                 </td>
-                <td class="px-6 py-4 whitespace-nowrap text-sm text-on-surface-variant">
+                <td class="whitespace-nowrap text-on-surface-variant">
                   {lease.engine_type}
                 </td>
-                <td class="px-6 py-4 whitespace-nowrap text-sm text-on-surface-variant">
+                <td class="whitespace-nowrap text-on-surface-variant">
                   {format_datetime(lease.created_at)}
                 </td>
-                <td class="px-6 py-4 whitespace-nowrap text-sm text-on-surface-variant">
+                <td class="whitespace-nowrap text-on-surface-variant">
                   {format_datetime(lease.expires_at)}
                 </td>
-                <td class="px-6 py-4 whitespace-nowrap text-sm font-semibold">
+                <td class="whitespace-nowrap font-semibold">
                   <span class={ttl_class(lease)}>
                     {format_ttl(lease)}
                   </span>
                 </td>
-                <td class="px-6 py-4 whitespace-nowrap">
+                <td class="whitespace-nowrap">
                   <span class={"px-2 inline-flex text-xs leading-5 font-semibold rounded-full #{status_badge_class(lease)}"}>
                     {status_text(lease)}
                   </span>
                 </td>
-                <td class="px-6 py-4 whitespace-nowrap text-sm font-medium">
-                  <%= if expired?(lease) do %>
-                    <span class="text-on-surface-variant">No actions</span>
-                  <% else %>
-                    <button
-                      phx-click="renew_lease"
-                      phx-value-lease_id={lease.id}
-                      class="text-primary hover:text-primary mr-3"
-                      title="Renew lease"
-                    >
-                      Renew
-                    </button>
-                    <button
-                      phx-click="revoke_lease"
-                      phx-value-lease_id={lease.id}
-                      class="text-error hover:text-error"
-                      data-confirm="Are you sure you want to revoke this lease?"
-                      title="Revoke lease"
-                    >
-                      Revoke
-                    </button>
-                  <% end %>
+                <td class="data-grid-actions-cell whitespace-nowrap font-medium">
+                  <div class="data-grid-row-actions">
+                    <%= if expired?(lease) do %>
+                      <span class="text-on-surface-variant">No actions</span>
+                    <% else %>
+                      <.grid_action
+                        label="Renew"
+                        icon="hero-arrow-path"
+                        phx-click="renew_lease"
+                        phx-value-lease_id={lease.id}
+                      />
+                      <.grid_action
+                        label="Revoke"
+                        icon="hero-no-symbol"
+                        class="text-error"
+                        phx-click="revoke_lease"
+                        phx-value-lease_id={lease.id}
+                        data-confirm="Are you sure you want to revoke this lease?"
+                      />
+                    <% end %>
+                  </div>
                 </td>
               </tr>
             <% end %>
           </tbody>
         </table>
-
-        <%= if @filtered_leases == [] do %>
-          <div class="px-6 py-12 text-center text-on-surface-variant">
-            <%= if @leases == [] do %>
-              No active leases found.
-            <% else %>
-              No leases match the current filters.
-            <% end %>
-          </div>
-        <% end %>
-      </div>
+      </.data_grid_frame>
     </div>
     """
   end
