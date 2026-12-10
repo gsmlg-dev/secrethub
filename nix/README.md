@@ -4,13 +4,17 @@ The Core package builds frontend assets with `mix npm.ci` and
 `mix duskmoon_bundler.build secrethub_web --tailwind`. Asset compilation does not
 start SecretHub or load production runtime configuration.
 
-The published Vize 10.1.11 GNU compiler requires glibc 2.43 or newer.
-Run `devenv update` before building assets locally. On Linux, the devenv
-shell uses Erlang/Elixir from rolling Nixpkgs, where the compiler can load
-against glibc 2.44. PostgreSQL continues to use the stable Nixpkgs input.
+The published Vize 10.1.16 GNU compiler requires glibc 2.43 or newer.
+Linux development and release builds use Nixpkgs 26.11 with glibc 2.44.
+The development shell provides Elixir 1.18, OTP 28 and PostgreSQL 16 from
+that stable input. Run `devenv update` after changing the inputs, then
+`devenv shell -- assets-build` to compile the frontend locally.
 
-The release flake's Nixpkgs 25.11 input provides glibc 2.40. Core GNU
-release builds use GitHub-hosted
+The release flake also uses 26.11 for Apple Silicon. Its Intel Mac packages
+and shell use the 26.05 Darwin branch, the last Nixpkgs release supporting
+`x86_64-darwin`.
+
+Core GNU release builds on GitHub Actions use the hosted
 [`ubuntu-26.04` and `ubuntu-26.04-arm` images](https://github.com/actions/runner-images#available-images).
 The [upstream maintainer documents the GNU compiler baseline](https://github.com/duskmoon-dev/duskmoon-bundler/issues/9#issuecomment-6396025627).
 The Alpine Docker builders use separate musl native artifacts.

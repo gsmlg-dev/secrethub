@@ -2,11 +2,12 @@
   description = "SecretHub - Enterprise Machine-to-Machine Secrets Management";
 
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/release-25.11";
+    nixpkgs.url = "github:NixOS/nixpkgs/release-26.11";
+    nixpkgs-intel-darwin.url = "github:NixOS/nixpkgs/nixpkgs-26.05-darwin";
     flake-utils.url = "github:numtide/flake-utils";
   };
 
-  outputs = { self, nixpkgs, flake-utils }:
+  outputs = { self, nixpkgs, nixpkgs-intel-darwin, flake-utils }:
     flake-utils.lib.eachSystem [
       "x86_64-linux"
       "aarch64-linux"
@@ -15,7 +16,9 @@
     ]
       (system:
         let
-          pkgs = import nixpkgs { inherit system; };
+          pkgs = import (if system == "x86_64-darwin" then nixpkgs-intel-darwin else nixpkgs) {
+            inherit system;
+          };
           lib = pkgs.lib;
           beamPackages = pkgs.beam.packages.erlang_28;
 
@@ -45,7 +48,7 @@
           mixDeps = beamPackages.fetchMixDeps {
             pname = "secrethub-mix-deps";
             inherit version src;
-            sha256 = "sha256-RjhZwgl/DkbVvB5TSy2GtkUwd0qWAL0n5JJuo/LsQB8=";
+            sha256 = "sha256-PmIce8Be4CnP5ZPUXJsmyD65+l0V3Kae/SLwqeRKm3k=";
             mixEnv = "prod";
           };
 
@@ -84,7 +87,12 @@
               preConfigure = prepareNifs;
 
               nativeBuildInputs = lib.optionals pkgs.stdenv.isLinux [ pkgs.autoPatchelfHook ];
-              buildInputs = lib.optionals pkgs.stdenv.isLinux [ pkgs.stdenv.cc.cc.lib ];
+              buildInputs = lib.optionals pkgs.stdenv.isLinux [
+                pkgs.stdenv.cc.cc.lib
+                pkgs.ncurses
+                pkgs.zlib
+                (lib.getLib pkgs.systemd)
+              ];
               SECRET_HUB_GIT_REF = self.rev or self.dirtyRev or "";
               SECRET_HUB_GIT_SHA = self.rev or self.dirtyRev or "";
               SOURCE_DATE_EPOCH = toString (self.lastModified or 0);
@@ -249,8 +257,7 @@
             ] ++ lib.optionals pkgs.stdenv.isLinux [
               pkgs.inotify-tools
             ] ++ lib.optionals pkgs.stdenv.isDarwin [
-              pkgs.darwin.apple_sdk.frameworks.CoreFoundation
-              pkgs.darwin.apple_sdk.frameworks.CoreServices
+              pkgs.apple-sdk
             ];
           };
         })

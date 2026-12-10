@@ -28,9 +28,8 @@ in
 
   # Language configuration
   languages.elixir.enable = true;
-  # The Linux asset compiler needs the newer glibc from rolling Nixpkgs.
-  languages.elixir.package =
-    (if pkgs.stdenv.isLinux then pkgs else pkgs-stable).beam.packages.erlang_28.elixir_1_18;
+  languages.elixir.package = pkgs-stable.beam.packages.erlang_28.elixir_1_18;
+  languages.elixir.mix.deps.enable = true;
 
   processes.core = {
     after = [ "devenv:processes:postgres" ];
@@ -293,13 +292,6 @@ in
 
     EOF
 
-    # Check if dependencies are installed
-    if [ ! -d "deps" ]; then
-      echo "📦 Installing Elixir dependencies..."
-      mix deps.get
-      echo ""
-    fi
-    
     # Check if assets dependencies are installed
     if [ ! -d "node_modules" ]; then
       echo "📦 Frontend dependencies not installed. Run: assets-install"

@@ -152,11 +152,9 @@ SecretHub implements a **two-tier architecture** with a central Core service and
 
 - **devenv:** [Install from devenv.sh](https://devenv.sh/getting-started/)
 - **direnv (optional):** [Install from direnv.net](https://direnv.net/)
-- **GNU frontend builds:** Ubuntu 26.04 with glibc 2.43 or newer, as required by
-  [DuskmoonBundler's native compiler contract](https://github.com/duskmoon-dev/duskmoon-bundler/issues/9#issuecomment-6396025627).
-  The current local Nix environment has glibc 2.42, which cannot load the
-  published Vize GNU compiler; entering `devenv shell` does not resolve that ABI
-  limitation. See [Nix asset build requirements](nix/README.md).
+- **GNU frontend builds** require glibc 2.43 or newer. Use `devenv shell` for
+  the project's Nixpkgs 26.11 toolchain or Ubuntu 26.04 as used in CI.
+  See [Nix asset build requirements](nix/README.md).
 
 ### Installation
 

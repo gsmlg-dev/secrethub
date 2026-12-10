@@ -6,9 +6,9 @@
     "phoenix_html": "file:../../deps/phoenix_html",
     "phoenix_live_view": "file:../../deps/phoenix_live_view",
     "phoenix-colocated": "file:../../deps/phoenix_live_view",
-    "duskmoon_phoenix": "2.0.0-rc.4",
+    "duskmoon_phoenix": "2.6.0",
     "tailwindcss": "4.3.5",
-    "@duskmoon-dev/core": "2.0.0-rc.4",
-    "@duskmoon-dev/el-alert": "2.0.0-rc.4"
+    "@duskmoon-dev/core": "2.6.0",
+    "@duskmoon-dev/el-alert": "2.6.0"
   }
 }

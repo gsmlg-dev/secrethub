@@ -24,7 +24,7 @@ let
     in ''
       mkdir -p "$out"/${target}
       tar -xzf ${archive} -C "$out"/${target} --strip-components=1
-      printf '1\n' > "$out"/${target}/.npm-ex-cache-complete
+      printf '1\n%s\n' ${lib.escapeShellArg package.integrity} > "$out"/${target}/.npm-ex-cache-complete
     '';
 in
 pkgs.runCommand "secrethub-npm-cache" { } (lib.concatMapStrings unpack packages)
