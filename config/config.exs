@@ -27,13 +27,14 @@ config :secrethub_core,
 config :secrethub_core, SecretHub.Core.Styx,
   name: SecretHub.Core.Styx,
   repo: SecretHub.Core.Repo,
-  queues: [acme: 4, acme_cleanup: 2, ssh: 1],
+  queues: [acme: 4, acme_cleanup: 2, ssh: 1, openvpn: 1],
   shutdown_grace_period: 15_000,
   plugins: [
     {Styx.Plugins.Pruner, max_age: 604_800},
     {Styx.Plugins.Cron,
      crontab: [
        {"* * * * *", SecretHub.Core.PKI.ACME.Reconciler},
+       {"19 * * * *", SecretHub.Core.OpenVPN.Reconciler},
        {"7 * * * *", SecretHub.Core.Workers.SSHIdentityRotationWorker}
      ]}
   ]

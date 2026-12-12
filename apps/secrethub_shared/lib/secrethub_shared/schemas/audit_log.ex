@@ -21,6 +21,7 @@ defmodule SecretHub.Shared.Schemas.AuditLog do
   @primary_key {:id, :id, autogenerate: true}
   @foreign_key_type :binary_id
   @hash_versions [1, 2]
+  @openvpn_events ~w(openvpn.authority.imported openvpn.client.imported openvpn.client.issued openvpn.client.disabled openvpn.client.enabled openvpn.client.exported openvpn.server.refreshed)
   @acme_events ~w(acme.account.created acme.account.updated acme.account.registered
     acme.provider.created acme.provider.updated acme.provider.zones_discovered acme.certificate.configured
     acme.certificate.updated acme.issuance.requested acme.order.cancelled acme.order.failed
@@ -469,7 +470,7 @@ defmodule SecretHub.Shared.Schemas.AuditLog do
       "vault_legacy_recovered",
       "vault_sealed",
       "vault_auto_sealed"
-    ] ++ HumanAuditEvidence.events()
+    ] ++ @openvpn_events ++ HumanAuditEvidence.events()
   end
 
   @client_auth_evidence_error "must contain exactly the sanitized client auth PKI evidence"
@@ -492,6 +493,7 @@ defmodule SecretHub.Shared.Schemas.AuditLog do
 
     v2_supported_event_types =
       @upgrade_event_types ++
+        @openvpn_events ++
         @acme_events ++
         @client_auth_pki_event_types ++
         ["access.observed", "access.retention_checkpoint", "kubernetes.binding_changed"] ++

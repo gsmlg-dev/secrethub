@@ -252,9 +252,8 @@ defmodule SecretHub.Core.Secrets do
   end
 
   defp update_secret_locked(secret_id, attrs, opts) do
-    if ManagedCertificates.owned_output?(secret_id),
-      do: {:error, :managed_certificate_output},
-      else: update_unmanaged_secret_locked(secret_id, attrs, opts)
+    with :ok <- mutable_output(secret_id),
+         do: update_unmanaged_secret_locked(secret_id, attrs, opts)
   end
 
   defp update_unmanaged_secret_locked(secret_id, attrs, opts) do
@@ -340,9 +339,7 @@ defmodule SecretHub.Core.Secrets do
   end
 
   defp delete_secret_locked(secret_id) do
-    if ManagedCertificates.owned_output?(secret_id) do
-      {:error, :managed_certificate_output}
-    else
+    with :ok <- mutable_output(secret_id) do
       case Repo.get(Secret, secret_id) do
         nil ->
           {:error, "Secret not found"}
@@ -350,6 +347,14 @@ defmodule SecretHub.Core.Secrets do
         secret ->
           Repo.delete(secret)
       end
+    end
+  end
+
+  defp mutable_output(secret_id) do
+    cond do
+      ManagedCertificates.owned_output?(secret_id) -> {:error, :managed_certificate_output}
+      SecretHub.Core.OpenVPN.owned_output?(secret_id) -> {:error, :managed_openvpn_output}
+      true -> :ok
     end
   end
 
@@ -883,14 +888,29 @@ defmodule SecretHub.Core.Secrets do
     unless Repo.in_transaction?(), do: raise(ArgumentError, "caller-owned transaction required")
     Repo.query!("SELECT set_config('secrethub.acme_publication', 'on', true)")
 
-    if resource.output_secret_id do
+    write_pki_output(
+      resource.output_secret_id,
+      encrypted_data,
+      "acme",
+      "ACME " <> resource.slug,
+      "pki.acme." <> resource.slug
+    )
+  end
+
+  @doc false
+  def write_openvpn_output_locked(secret_id, encrypted_data) do
+    unless Repo.in_transaction?(), do: raise(ArgumentError, "caller-owned transaction required")
+    Repo.query!("SELECT set_config('secrethub.openvpn_publication', 'on', true)")
+    write_pki_output(secret_id, encrypted_data, "openvpn", "OpenVPN server", "pki.openvpn.server")
+  end
+
+  defp write_pki_output(secret_id, encrypted_data, publisher, name, path) do
+    if secret_id do
       secret =
-        Repo.one!(
-          from(s in Secret, where: s.id == ^resource.output_secret_id, lock: "FOR UPDATE")
-        )
+        Repo.one!(from(s in Secret, where: s.id == ^secret_id, lock: "FOR UPDATE"))
 
       with {:ok, _} <-
-             archive_current_version(Repo, secret, "acme", "Managed certificate publication") do
+             archive_current_version(Repo, secret, publisher, "Managed certificate publication") do
         secret
         |> Ecto.Changeset.change(
           encrypted_data: encrypted_data,
@@ -904,8 +924,8 @@ defmodule SecretHub.Core.Secrets do
       end
     else
       attrs = %{
-        "name" => "ACME " <> resource.slug,
-        "secret_path" => "pki.acme." <> resource.slug,
+        "name" => name,
+        "secret_path" => path,
         "secret_type" => "static",
         "engine_type" => "static",
         "encrypted_data" => encrypted_data,
@@ -933,6 +953,7 @@ defmodule SecretHub.Core.Secrets do
   @doc "Read the selected version with the format belonging to its ciphertext."
   def read_exact_material_with_format(secret_id, number) do
     with {:ok, secret} <- get_secret(secret_id),
+         :ok <- current_openvpn_bundle(secret, number),
          :ok <- ManagedCertificates.check_delivery(secret_id, number),
          {encrypted, format} when is_binary(encrypted) <-
            if(secret.version == number,
@@ -952,6 +973,14 @@ defmodule SecretHub.Core.Secrets do
       nil -> {:error, :version_not_found}
       error -> error
     end
+  end
+
+  defp current_openvpn_bundle(%{version: number}, number), do: :ok
+
+  defp current_openvpn_bundle(secret, _number) do
+    if SecretHub.Core.OpenVPN.owned_output?(secret.id),
+      do: {:error, :obsolete_openvpn_bundle},
+      else: :ok
   end
 
   @doc """
