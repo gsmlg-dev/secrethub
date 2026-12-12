@@ -34,7 +34,7 @@ defmodule SecretHub.Core.SSH do
     :name_taken,
     :unexpected_generation
   ]
-  @record_keys ~w(id name kind agent_ids identity_ids agent_id aliases port host_keys approved enabled effect source_kind source_id destination_kind destination_id destination_user candidate_host_keys)
+  @record_keys ~w(id name kind agent_ids identity_ids agent_id aliases port host_keys approved enabled effect source_kind source_id destination_kind destination_id destination_user candidate_host_keys starts_at ends_at)
 
   def snapshot do
     case Repo.transaction(fn -> public_snapshot(load_inventory(lock_inventory("FOR SHARE"))) end) do
@@ -49,8 +49,9 @@ defmodule SecretHub.Core.SSH do
         row = lock_inventory("FOR UPDATE")
         check_revision!(row, expected_revision)
         before = load_inventory(row)
-        after_inventory = change_batch!(before, changes, now())
-        diff = Evaluator.diff(before, after_inventory)
+        at = now()
+        after_inventory = change_batch!(before, changes, at)
+        diff = Evaluator.diff(before, after_inventory, at)
 
         Map.merge(diff, %{
           revision: row.revision,
@@ -149,14 +150,13 @@ defmodule SecretHub.Core.SSH do
       when is_binary(agent_id) and is_binary(operation) and is_map(payload) do
     with {:ok, master_key} <- master_key() do
       Repo.transaction(fn ->
-        now = now()
-
         inventory =
           load_inventory(
             lock_inventory(if(operation in @mutating_ops, do: "FOR UPDATE", else: "FOR SHARE"))
           )
 
         lock_machine(agent_id)
+        now = now()
 
         result =
           with :ok <- Agents.authorize_runtime(agent_id, certificate_id),
@@ -192,7 +192,7 @@ defmodule SecretHub.Core.SSH do
                   agent_id,
                   operation,
                   payload,
-                  now
+                  now()
                 )
           end
 
@@ -254,7 +254,7 @@ defmodule SecretHub.Core.SSH do
             []
 
           identity ->
-            if Identities.usable?(identity, now) and outgoing?(inventory, identity),
+            if Identities.usable?(identity, now) and outgoing?(inventory, identity, now),
               do:
                 for(
                   key <- Identities.valid_keys(identity, now),
@@ -279,7 +279,7 @@ defmodule SecretHub.Core.SSH do
              Identities.valid_keys(identity, now),
              &(&1.public_key == public.public_line)
            ),
-         true <- outgoing?(inventory, identity) do
+         true <- outgoing?(inventory, identity, now) do
       {:ok,
        %{
          allowed: true,
@@ -302,7 +302,7 @@ defmodule SecretHub.Core.SSH do
             key.public_key == public.public_line,
             trusted_source?(identity),
             approved_endpoint?(inventory, agent_id),
-            Evaluator.decision(inventory, identity.id, agent_id, payload["username"]).allowed,
+            Evaluator.decision(inventory, identity.id, agent_id, payload["username"], now).allowed,
             do: "no-agent-forwarding " <> key.public_key
 
       {:ok, %{lines: Enum.uniq(lines), revision: inventory.revision}}
@@ -323,7 +323,7 @@ defmodule SecretHub.Core.SSH do
             endpoint.approved and endpoint.host_keys != [],
             endpoint.port == payload["port"] and host in endpoint.aliases,
             live_agent?(endpoint.agent_id, "ssh_lookup_v1"),
-            outgoing_to?(inventory, identity, endpoint.agent_id),
+            outgoing_to?(inventory, identity, endpoint.agent_id, now),
             key <- endpoint.host_keys,
             do: known_host_name(host, endpoint.port) <> " " <> key
 
@@ -464,18 +464,18 @@ defmodule SecretHub.Core.SSH do
         }
   end
 
-  defp outgoing?(inventory, identity),
+  defp outgoing?(inventory, identity, now),
     do:
       Enum.any?(
         inventory.endpoints,
         &(approved_endpoint?(inventory, &1.agent_id) and
-            outgoing_to?(inventory, identity, &1.agent_id))
+            outgoing_to?(inventory, identity, &1.agent_id, now))
       )
 
-  defp outgoing_to?(inventory, identity, destination),
+  defp outgoing_to?(inventory, identity, destination, now),
     do:
       Enum.any?(inventory.rules, fn rule ->
-        Evaluator.decision(inventory, identity.id, destination, rule.destination_user).allowed
+        Evaluator.decision(inventory, identity.id, destination, rule.destination_user, now).allowed
       end)
 
   defp approved_endpoint?(inventory, agent_id),
@@ -820,16 +820,37 @@ defmodule SecretHub.Core.SSH do
        do: identities(inventory, Identities.replace_external(inventory.identities, id, key, now))
 
   defp change(inventory, %{"op" => "rule_upsert"} = attrs, _) do
-    rule = %{
-      id: attrs["id"] || Ecto.UUID.generate(),
-      effect: attrs["effect"],
-      enabled: Map.get(attrs, "enabled", true),
-      source_kind: attrs["source_kind"],
-      source_id: attrs["source_id"],
-      destination_kind: attrs["destination_kind"],
-      destination_id: attrs["destination_id"],
-      destination_user: attrs["destination_user"]
-    }
+    id = attrs["id"] || Ecto.UUID.generate()
+    previous = Enum.find(inventory.rules, %{}, &(&1.id == id))
+
+    with {:ok, starts_at, ends_at} <-
+           Evaluator.window(
+             Map.get(attrs, "starts_at", Map.get(previous, :starts_at)),
+             Map.get(attrs, "ends_at", Map.get(previous, :ends_at))
+           ) do
+      upsert_rule(inventory, attrs, id, previous, starts_at, ends_at)
+    end
+  end
+
+  defp change(inventory, %{"op" => "rule_delete", "id" => id}, _),
+    do: {:ok, %{inventory | rules: Enum.reject(inventory.rules, &(&1.id == id))}}
+
+  defp change(_, _, _), do: {:error, :invalid_change}
+
+  defp upsert_rule(inventory, attrs, id, previous, starts_at, ends_at) do
+    rule =
+      %{
+        id: id,
+        effect: attrs["effect"],
+        enabled: Map.get(attrs, "enabled", Map.get(previous, :enabled, true)),
+        source_kind: attrs["source_kind"],
+        source_id: attrs["source_id"],
+        destination_kind: attrs["destination_kind"],
+        destination_id: attrs["destination_id"],
+        destination_user: attrs["destination_user"]
+      }
+      |> put_present(starts_at, &%{starts_at: DateTime.to_iso8601(&1)})
+      |> put_present(ends_at, &%{ends_at: DateTime.to_iso8601(&1)})
 
     if valid_id?(rule.id) and rule.effect in ["allow", "deny"] and is_boolean(rule.enabled) and
          valid_user?(rule.destination_user) and
@@ -842,11 +863,6 @@ defmodule SecretHub.Core.SSH do
       {:error, :invalid_change}
     end
   end
-
-  defp change(inventory, %{"op" => "rule_delete", "id" => id}, _),
-    do: {:ok, %{inventory | rules: Enum.reject(inventory.rules, &(&1.id == id))}}
-
-  defp change(_, _, _), do: {:error, :invalid_change}
 
   defp identities(inventory, {:ok, identities}), do: {:ok, %{inventory | identities: identities}}
   defp identities(_, {:error, reason}), do: {:error, reason}

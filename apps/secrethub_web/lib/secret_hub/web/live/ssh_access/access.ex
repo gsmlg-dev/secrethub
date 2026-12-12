@@ -4,12 +4,20 @@ defmodule SecretHub.Web.SSHAccess.Access do
   use DuskmoonPhoenix.Component
 
   import SecretHub.Web.CoreComponents, only: [data_grid_frame: 1]
+  alias SecretHub.Core.SSH.Evaluator
+
+  @rule_fields ~w(id effect enabled source_kind source_id destination_kind destination_id destination_user starts_at ends_at)a
 
   attr :inventory, :map, required: true
   attr :editing_group, :map, default: nil
 
   def tab(assigns) do
-    assigns = assign(assigns, rows: rows(assigns.inventory), columns: columns(assigns.inventory))
+    assigns =
+      assign(assigns,
+        rows: rows(assigns.inventory),
+        columns: columns(assigns.inventory),
+        now: DateTime.utc_now()
+      )
 
     ~H"""
     <div id="access-tab" class="space-y-6">
@@ -63,6 +71,7 @@ defmodule SecretHub.Web.SSHAccess.Access do
                     destination={{col_kind, col_id}}
                     rules={cell_rules(@inventory, row_kind, row_id, col_kind, col_id)}
                     list_id={users_list_id(col_kind, col_id)}
+                    now={@now}
                   />
                 </td>
               </tr>
@@ -158,6 +167,7 @@ defmodule SecretHub.Web.SSHAccess.Access do
   attr :destination, :any, required: true
   attr :rules, :list, required: true
   attr :list_id, :string, required: true
+  attr :now, :any, required: true
 
   defp cell(assigns) do
     {source_kind, source_id} = assigns.source
@@ -171,37 +181,114 @@ defmodule SecretHub.Web.SSHAccess.Access do
       )
 
     ~H"""
-    <.form for={%{}} id={@id} phx-submit="cell" class="space-y-1">
-      <input type="hidden" name="cell[source]" value={@source_value} />
-      <input type="hidden" name="cell[destination]" value={@destination_value} />
-      <p class={["text-xs", summary_class(@rules)]}>{summary(@rules)}</p>
-      <.dm_input
-        name="cell[user]"
-        list={@list_id}
-        placeholder="user"
-        size="xs"
-        class="w-24"
-        aria-label="Destination user"
-      />
-      <span class="flex gap-1">
-        <.dm_btn native_submit size="xs" variant="ghost" name="cell[effect]" value="allow">
-          allow
-        </.dm_btn>
-        <.dm_btn native_submit size="xs" variant="ghost" name="cell[effect]" value="deny">
-          deny
-        </.dm_btn>
-        <.dm_btn
-          :if={@rules != []}
-          native_submit
+    <div class="min-w-44 space-y-2">
+      <.access_rule :for={rule <- @rules} rule={rule} now={@now} />
+      <.form for={%{}} id={@id} phx-submit="cell" class="space-y-1">
+        <input type="hidden" name="cell[source]" value={@source_value} />
+        <input type="hidden" name="cell[destination]" value={@destination_value} />
+        <.dm_input
+          name="cell[user]"
+          list={@list_id}
+          placeholder="user"
           size="xs"
-          variant="ghost"
-          name="cell[effect]"
-          value="clear"
-        >
-          clear
-        </.dm_btn>
-      </span>
-    </.form>
+          class="w-24"
+          aria-label="Destination user"
+        />
+        <details>
+          <summary class="cursor-pointer text-xs">Access window (UTC)</summary>
+          <.window_fields id={@id} prefix="cell" />
+        </details>
+        <span class="flex gap-1">
+          <.dm_btn native_submit size="xs" variant="ghost" name="cell[effect]" value="allow">
+            allow
+          </.dm_btn>
+          <.dm_btn native_submit size="xs" variant="ghost" name="cell[effect]" value="deny">
+            deny
+          </.dm_btn>
+          <.dm_btn
+            :if={@rules != []}
+            native_submit
+            size="xs"
+            variant="ghost"
+            name="cell[effect]"
+            value="clear"
+          >
+            clear
+          </.dm_btn>
+        </span>
+      </.form>
+    </div>
+    """
+  end
+
+  attr :rule, :map, required: true
+  attr :now, :any, required: true
+
+  defp access_rule(assigns) do
+    assigns = assign(assigns, :state, Evaluator.rule_state(assigns.rule, assigns.now))
+
+    ~H"""
+    <details id={"ssh-rule-#{@rule.id}"} class="border-b border-outline-variant pb-1">
+      <summary class="cursor-pointer whitespace-nowrap text-xs">
+        {@rule.destination_user}
+        <span class={if @rule.effect == "deny", do: "text-error", else: "text-success"}>
+          {@rule.effect}
+        </span>
+        · {Phoenix.Naming.humanize(@state)}
+      </summary>
+      <.form for={%{}} id={"ssh-rule-window-#{@rule.id}"} phx-submit="rule_window" class="space-y-1">
+        <input type="hidden" name="rule[id]" value={@rule.id} />
+        <.window_fields
+          id={"ssh-rule-#{@rule.id}"}
+          prefix="rule"
+          starts_at={Map.get(@rule, :starts_at)}
+          ends_at={Map.get(@rule, :ends_at)}
+        />
+        <div class="flex items-center gap-1">
+          <.dm_btn type="submit" size="xs" variant="ghost">Update window</.dm_btn>
+          <.dm_btn
+            id={"ssh-rule-toggle-#{@rule.id}"}
+            type="button"
+            size="xs"
+            variant="ghost"
+            phx-click="rule_toggle"
+            phx-value-id={@rule.id}
+          >
+            {if @rule.enabled, do: "Disable", else: "Enable"}
+          </.dm_btn>
+        </div>
+      </.form>
+    </details>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :prefix, :string, required: true
+  attr :starts_at, :string, default: nil
+  attr :ends_at, :string, default: nil
+
+  defp window_fields(assigns) do
+    ~H"""
+    <div class="space-y-1">
+      <.dm_input
+        id={"#{@id}-starts-at"}
+        name={"#{@prefix}[starts_at]"}
+        type="datetime-local"
+        value={local_timestamp(@starts_at)}
+        step="1"
+        size="xs"
+        label="Starts (UTC)"
+      />
+      <.dm_input
+        id={"#{@id}-ends-at"}
+        name={"#{@prefix}[ends_at]"}
+        type="datetime-local"
+        value={local_timestamp(@ends_at)}
+        step="1"
+        size="xs"
+        label="Ends (UTC)"
+      />
+    </div>
     """
   end
 
@@ -226,23 +313,17 @@ defmodule SecretHub.Web.SSHAccess.Access do
       replaced =
         if effect == "clear", do: rules, else: Enum.filter(rules, &(&1.destination_user == user))
 
-      upsert =
-        if effect == "clear",
-          do: [],
-          else: [
-            %{
-              "op" => "rule_upsert",
-              "effect" => effect,
-              "enabled" => true,
-              "source_kind" => source_kind,
-              "source_id" => source_id,
-              "destination_kind" => destination_kind,
-              "destination_id" => destination_id,
-              "destination_user" => user
-            }
-          ]
+      draft = %{
+        "op" => "rule_upsert",
+        "effect" => effect,
+        "source_kind" => source_kind,
+        "source_id" => source_id,
+        "destination_kind" => destination_kind,
+        "destination_id" => destination_id,
+        "destination_user" => user
+      }
 
-      {:ok, Enum.map(replaced, &%{"op" => "rule_delete", "id" => &1.id}) ++ upsert}
+      {:ok, replace_cell_rules(replaced, draft, window_overrides(attrs, :keep_blank))}
     else
       :destination_user_required -> {:error, :destination_user_required}
       _ -> {:error, :invalid_cell}
@@ -250,6 +331,56 @@ defmodule SecretHub.Web.SSHAccess.Access do
   end
 
   def cell_changes(_, _), do: {:error, :invalid_cell}
+
+  def rule_changes(inventory, id, action) do
+    case Enum.find(inventory.rules, &(&1.id == id)) do
+      nil -> {:error, :rule_not_found}
+      rule -> {:ok, [rule_upsert(rule, rule_overrides(rule, action))]}
+    end
+  end
+
+  defp rule_overrides(rule, :toggle), do: %{"enabled" => !rule.enabled}
+  defp rule_overrides(_, {:window, attrs}), do: window_overrides(attrs, :clear_blank)
+
+  defp replace_cell_rules(rules, %{"effect" => "clear"}, _), do: delete_rules(rules)
+
+  defp replace_cell_rules([rule], draft, window),
+    do: [rule_upsert(rule, Map.merge(draft, window))]
+
+  defp replace_cell_rules(rules, draft, window),
+    do: delete_rules(rules) ++ [Map.merge(draft, window)]
+
+  defp delete_rules(rules), do: Enum.map(rules, &%{"op" => "rule_delete", "id" => &1.id})
+
+  defp rule_upsert(rule, overrides) do
+    rule
+    |> Map.take(@rule_fields)
+    |> Map.new(fn {key, value} -> {Atom.to_string(key), value} end)
+    |> Map.merge(overrides)
+    |> Map.put("op", "rule_upsert")
+  end
+
+  defp window_overrides(attrs, blank) do
+    values = Map.new(~w(starts_at ends_at), &{&1, utc_timestamp(attrs[&1])})
+
+    if blank == :clear_blank,
+      do: values,
+      else: Map.reject(values, fn {_, value} -> is_nil(value) end)
+  end
+
+  defp utc_timestamp(value) when value in [nil, ""], do: nil
+
+  defp utc_timestamp(
+         <<_year::binary-size(4), "-", _month::binary-size(2), "-", _day::binary-size(2), "T",
+           _hour::binary-size(2), ":", _minute::binary-size(2)>> = value
+       ),
+       do: value <> ":00Z"
+
+  defp utc_timestamp(value) when is_binary(value), do: value <> "Z"
+  defp utc_timestamp(value), do: value
+
+  defp local_timestamp(nil), do: nil
+  defp local_timestamp(timestamp), do: String.trim_trailing(timestamp, "Z")
 
   defp users_list_id(kind, id), do: "users-#{kind}-#{id}"
 
@@ -283,27 +414,6 @@ defmodule SecretHub.Web.SSHAccess.Access do
         rule.source_kind == source_kind and rule.source_id == source_id and
           rule.destination_kind == destination_kind and rule.destination_id == destination_id
       end)
-
-  defp summary([]), do: "—"
-
-  defp summary(rules) do
-    {deny, allow} = Enum.split_with(rules, &(&1.effect == "deny"))
-
-    [
-      if(allow != [], do: "allow as " <> Enum.map_join(allow, ", ", & &1.destination_user)),
-      if(deny != [], do: "deny " <> Enum.map_join(deny, ", ", & &1.destination_user))
-    ]
-    |> Enum.reject(&is_nil/1)
-    |> Enum.join(" · ")
-  end
-
-  defp summary_class(rules) do
-    cond do
-      Enum.any?(rules, &(&1.effect == "deny")) -> "text-error"
-      rules != [] -> "text-success"
-      true -> "text-on-surface-variant"
-    end
-  end
 
   defp destination_users(inventory, "endpoint", agent_id), do: users_of(inventory, [agent_id])
 

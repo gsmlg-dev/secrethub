@@ -270,6 +270,74 @@ defmodule SecretHub.Core.SSH.RuntimeTest do
              })
   end
 
+  test "moving or disabling an access rule affects each fresh Agent decision", ctx do
+    {key, identity} = enroll(ctx)
+    grant(ctx, identity)
+
+    rule = %{
+      "op" => "rule_upsert",
+      "id" => "grant",
+      "effect" => "allow",
+      "source_kind" => "identity",
+      "source_id" => identity.id,
+      "destination_kind" => "endpoint",
+      "destination_id" => "target",
+      "destination_user" => "app"
+    }
+
+    check_views = fn allowed ->
+      assert {:ok, %{lines: lines}} =
+               SSH.runtime_operation(principal(ctx.target), "authorized_keys", %{
+                 "username" => "app",
+                 "key" => key.public.encoded
+               })
+
+      assert lines != [] == allowed
+
+      assert {:ok, %{lines: host_keys}} =
+               SSH.runtime_operation(principal(ctx.source), "known_hosts", lookup())
+
+      assert host_keys != [] == allowed
+
+      assert {:ok, %{identities: identities}} =
+               SSH.runtime_operation(principal(ctx.source), "identities", %{
+                 "uid" => 1000,
+                 "username" => "gao"
+               })
+
+      assert identities != [] == allowed
+
+      case SSH.runtime_operation(principal(ctx.source), "authorize_sign", sign(key)) do
+        {:ok, %{allowed: true}} -> assert allowed
+        {:error, :denied} -> refute allowed
+      end
+    end
+
+    check_views.(true)
+    now = DateTime.utc_now() |> DateTime.truncate(:second)
+    future = DateTime.to_iso8601(DateTime.add(now, 3600))
+    past = DateTime.to_iso8601(DateTime.add(now, -3600))
+
+    revision = SSH.snapshot().revision
+    invalid = Map.merge(rule, %{"starts_at" => past, "ends_at" => past})
+    assert {:error, :invalid_window} = SSH.apply_changes([invalid], revision)
+    assert SSH.snapshot().revision == revision
+
+    for {updates, allowed} <- [
+          {%{"starts_at" => future}, false},
+          {%{"starts_at" => nil, "ends_at" => past}, false},
+          {%{"starts_at" => past, "ends_at" => future, "enabled" => false}, false},
+          {%{"enabled" => true}, true}
+        ] do
+      batch = [Map.merge(rule, updates)]
+      assert {:ok, _} = SSH.apply_changes(batch, SSH.snapshot().revision)
+      check_views.(allowed)
+    end
+
+    assert [%{id: "grant", starts_at: ^past, ends_at: ^future, enabled: true}] =
+             SSH.snapshot().rules
+  end
+
   test "authorized_keys stops serving an Agent identity once its source Agent is untrusted",
        ctx do
     {key, identity} = enroll(ctx)

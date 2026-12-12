@@ -246,6 +246,64 @@ defmodule SecretHub.Web.SSHAccessLiveTest do
     assert [%{name: "Servers", kind: "host", agent_ids: ["destination"]}] = SSH.snapshot().groups
   end
 
+  test "an access window and enablement are configurable independently", %{conn: conn} do
+    [identity] = matrix_fixture(["ci"])
+    {:ok, view, _} = live_isolated(conn, SSHAccessLive)
+    view |> element("#ssh-tab-access") |> render_click()
+
+    html =
+      view
+      |> form("#cell-identity-#{identity.id}-endpoint-destination", %{
+        "cell" => %{
+          "user" => "gao",
+          "starts_at" => "2099-11-12T12:00",
+          "ends_at" => "2099-11-12T13:00"
+        }
+      })
+      |> render_submit(%{"cell" => %{"effect" => "allow"}})
+
+    assert html =~ "2099-11-12T12:00:00Z to 2099-11-12T13:00:00Z"
+    assert SSH.snapshot().rules == []
+    confirm(view)
+
+    assert [
+             %{
+               id: id,
+               enabled: true,
+               starts_at: "2099-11-12T12:00:00Z",
+               ends_at: "2099-11-12T13:00:00Z"
+             }
+           ] = SSH.snapshot().rules
+
+    assert has_element?(view, "#ssh-rule-#{id} summary", "Scheduled")
+    assert SSH.snapshot().edges == []
+
+    html = view |> element("#ssh-rule-toggle-#{id}") |> render_click()
+    assert html =~ "Disable allow for ci as gao on destination"
+    confirm(view)
+    assert has_element?(view, "#ssh-rule-#{id} summary", "Disabled")
+
+    html =
+      view
+      |> form("#ssh-rule-window-#{id}", %{
+        "rule" => %{"starts_at" => "2000-01-01T00:00", "ends_at" => ""}
+      })
+      |> render_submit()
+
+    assert html =~ "2000-01-01T00:00:00Z to no end"
+    confirm(view)
+
+    assert [%{id: ^id, enabled: false, starts_at: "2000-01-01T00:00:00Z"} = updated] =
+             SSH.snapshot().rules
+
+    refute Map.has_key?(updated, :ends_at)
+
+    html = view |> element("#ssh-rule-toggle-#{id}") |> render_click()
+    assert html =~ "+ ci can log in as gao on destination"
+    confirm(view)
+    assert has_element?(view, "#ssh-rule-#{id} summary", "Active")
+  end
+
   test "signing-only Agents show no pending host keys and no devices count", %{conn: conn} do
     Agent
     |> Repo.get_by!(agent_id: "source")

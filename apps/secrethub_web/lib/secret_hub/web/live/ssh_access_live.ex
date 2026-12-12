@@ -101,6 +101,12 @@ defmodule SecretHub.Web.SSHAccessLive do
     end
   end
 
+  def handle_event("rule_window", %{"rule" => %{"id" => id} = attrs}, socket),
+    do: stage_rule(socket, id, {:window, attrs})
+
+  def handle_event("rule_toggle", %{"id" => id}, socket),
+    do: stage_rule(socket, id, :toggle)
+
   def handle_event("group_edit", %{"id" => id}, socket),
     do:
       {:noreply,
@@ -176,6 +182,13 @@ defmodule SecretHub.Web.SSHAccessLive do
   @impl true
   def handle_info({:ssh_policy_changed, _}, socket),
     do: {:noreply, socket |> reload() |> refresh_editing_group()}
+
+  defp stage_rule(socket, id, action) do
+    case Access.rule_changes(socket.assigns.inventory, id, action) do
+      {:ok, changes} -> stage(socket, changes)
+      {:error, reason} -> {:noreply, assign(socket, pending: nil, message: error_message(reason))}
+    end
+  end
 
   defp stage(socket, changes) when changes == [] or length(changes) > 500,
     do: {:noreply, assign(socket, pending: nil, message: "Select between 1 and 500 changes.")}
@@ -282,6 +295,11 @@ defmodule SecretHub.Web.SSHAccessLive do
   defp error_message(:name_taken), do: "That identity name is already used."
 
   defp error_message(:destination_user_required), do: "Enter a destination user."
+
+  defp error_message(:invalid_window),
+    do: "Enter valid UTC times. The end must be after the start."
+
+  defp error_message(:rule_not_found), do: "That access rule no longer exists."
 
   defp error_message(:group_in_use),
     do: "Remove this group's access cells before deleting the group."

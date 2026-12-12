@@ -20,10 +20,8 @@ defmodule SecretHub.Web.SSHAccess.Preview do
 
   def changes(changes, inventory) do
     {deletes, others} = Enum.split_with(changes, &(&1["op"] == "rule_delete"))
-    {upserts, others} = Enum.split_with(others, &(&1["op"] == "rule_upsert"))
 
-    Enum.map(others, &describe(&1, inventory)) ++
-      count(upserts, "Set", "access rule") ++ count(deletes, "Remove", "access rule")
+    Enum.map(others, &describe(&1, inventory)) ++ count(deletes, "Remove", "access rule")
   end
 
   defp describe(%{"op" => "identity_approve", "id" => id}, inv),
@@ -91,6 +89,26 @@ defmodule SecretHub.Web.SSHAccess.Preview do
     do: "Set #{length(ids)} group members"
 
   defp describe(%{"op" => "group_delete", "id" => id}, inv), do: "Delete group #{group(inv, id)}"
+
+  defp describe(%{"op" => "rule_upsert"} = change, inv) do
+    source =
+      if change["source_kind"] == "identity",
+        do: identity(inv, change["source_id"]),
+        else: group(inv, change["source_id"])
+
+    destination =
+      if change["destination_kind"] == "endpoint",
+        do: agent_name(inv, change["destination_id"]),
+        else: group(inv, change["destination_id"])
+
+    verb = if change["enabled"] == false, do: "Disable", else: "Enable"
+    start = change["starts_at"] || "any start"
+    stop = change["ends_at"] || "no end"
+
+    "#{verb} #{change["effect"]} for #{source} as #{change["destination_user"]} on #{destination} " <>
+      "(#{start} to #{stop})"
+  end
+
   defp describe(%{"op" => op}, _), do: op
 
   defp count([], _, _), do: []

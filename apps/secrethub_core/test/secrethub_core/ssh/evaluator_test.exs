@@ -80,6 +80,40 @@ defmodule SecretHub.Core.SSH.EvaluatorTest do
     assert Evaluator.decision(inv, "gao", "vultr-01", "gao").allowed
   end
 
+  test "an enabled rule applies from its start through the instant before its end" do
+    starting = DateTime.to_iso8601(@now)
+    ending = @now |> DateTime.add(60) |> DateTime.to_iso8601()
+    allow = rule(%{starts_at: starting, ends_at: ending})
+    inv = inventory([allow])
+
+    refute Evaluator.decision(inv, "gao", "vultr-01", "gao", DateTime.add(@now, -1)).allowed
+    assert Evaluator.decision(inv, "gao", "vultr-01", "gao", @now).allowed
+    assert Evaluator.decision(inv, "gao", "vultr-01", "gao", DateTime.add(@now, 59)).allowed
+    refute Evaluator.decision(inv, "gao", "vultr-01", "gao", DateTime.add(@now, 60)).allowed
+
+    disabled = inventory([%{allow | enabled: false}])
+    assert Evaluator.edges(disabled, @now) == []
+    assert %{lost: [_, _]} = Evaluator.diff(inv, disabled, @now)
+  end
+
+  test "a timed deny takes precedence while its window is active" do
+    deny = rule(%{id: "deny", effect: "deny", ends_at: DateTime.to_iso8601(@now)})
+    inv = inventory([rule(%{}), deny])
+
+    assert %{allowed: false, deny_rules: ["deny"]} =
+             Evaluator.decision(inv, "gao", "vultr-01", "gao", DateTime.add(@now, -1))
+
+    assert %{allowed: true, deny_rules: []} =
+             Evaluator.decision(inv, "gao", "vultr-01", "gao", @now)
+  end
+
+  test "unreadable window metadata denies a matching rule" do
+    inv = inventory([rule(%{}), rule(%{id: "broken", effect: "deny", starts_at: "invalid"})])
+
+    assert %{allowed: false, deny_rules: ["broken"]} =
+             Evaluator.decision(inv, "gao", "vultr-01", "gao", @now)
+  end
+
   test "edges include only usable identities and approved endpoints" do
     inv =
       inventory([
