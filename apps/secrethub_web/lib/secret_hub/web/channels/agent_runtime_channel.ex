@@ -559,6 +559,12 @@ defmodule SecretHub.Web.AgentRuntimeChannel do
     end
   end
 
+  # Consumers may reuse local material on a transient outage. Core's refusal to
+  # deliver a managed certificate must reach them as a denial.
+  defp credential_failure(reason)
+       when reason in [:certificate_quarantined, :certificate_expired, :unknown_managed_material],
+       do: credential_failure(:permission_denied)
+
   defp credential_failure(reason) do
     %{
       reason: credential_error(reason),

@@ -3,6 +3,7 @@ defmodule SecretHub.Web.AgentRuntimeChannelTest do
   import Ecto.Query, only: [from: 2]
 
   alias SecretHub.Agent.AccessAudit.Journal
+  alias SecretHub.Agent.Caddy.Source, as: CaddySource
   alias SecretHub.Agent.UDSAuth
   alias SecretHub.Agent.UDSServer
   alias SecretHub.CLI.AgentClient
@@ -11,6 +12,7 @@ defmodule SecretHub.Web.AgentRuntimeChannelTest do
   alias SecretHub.Core.Agents
   alias SecretHub.Core.Agents.ConnectionManager
   alias SecretHub.Core.Agents.Enrollment
+  alias SecretHub.Core.HostCredentials.Management, as: CredentialManagement
   alias SecretHub.Core.PKI.CA
   alias SecretHub.Core.PKI.CSR
   alias SecretHub.Core.PKI.ClientAuth
@@ -20,7 +22,8 @@ defmodule SecretHub.Web.AgentRuntimeChannelTest do
   alias SecretHub.Core.Vault.SealState
   alias SecretHub.Core.RuntimeDatabaseFixture
   alias SecretHub.Shared.Crypto.AgentCSRProof
-  alias SecretHub.Shared.Schemas.{Agent, Certificate}
+  alias SecretHub.Shared.Schemas.{AcmeAccount, AcmeOrder, Agent, Certificate}
+  alias SecretHub.Shared.Schemas.{ManagedCertificate, ManagedCertificateVersion}
   alias SecretHub.Web.{AgentRuntimeChannel, AgentTrustedSocket}
   alias X509.Certificate.Extension
 
@@ -1237,6 +1240,46 @@ defmodule SecretHub.Web.AgentRuntimeChannelTest do
   end
 
   @tag :tmp_dir
+  @tag timeout: 180_000
+  test "managed certificate denials reach Caddy through the Agent socket", fixture do
+    ctx = host_keyring_runtime!(fixture)
+    {resource, version, secret, pem} = managed_caddy_certificate!()
+
+    assert {:ok, binding} =
+             CredentialManagement.bind_reference(
+               ctx.agent.id,
+               %{
+                 namespace: "generic",
+                 service: "caddy",
+                 account: "server",
+                 secret_id: secret.id,
+                 value_field: "combined_pem"
+               },
+               "operator:test"
+             )
+
+    assert {:ok, _} =
+             Policies.create_policy(%{
+               name: "read-managed-caddy-#{ctx.agent.id}",
+               policy_document: %{
+                 "version" => "1.0",
+                 "allowed_secrets" => [secret.secret_path],
+                 "allowed_operations" => ["read"]
+               },
+               entity_bindings: ["agent:" <> ctx.agent.id]
+             })
+
+    config = %{socket_path: ctx.socket_path, timeout_ms: 20_000}
+    fetch = fn -> relay(ctx, fn -> CaddySource.fetch(config, binding.id) end) end
+
+    assert {:error, :source_denied} = fetch.()
+    Repo.update!(Ecto.Changeset.change(resource, current_version_id: version.id))
+    assert {:ok, ^pem} = fetch.()
+    Repo.update!(Ecto.Changeset.change(version, quarantined_at: version.not_before))
+    assert {:error, :source_denied} = fetch.()
+  end
+
+  @tag :tmp_dir
   @tag timeout: 300_000
   test "the Elixir SDK publishes static secrets through the real Agent socket and Core",
        fixture do
@@ -1641,6 +1684,77 @@ defmodule SecretHub.Web.AgentRuntimeChannelTest do
         },
         entity_bindings: ["agent:" <> agent.id]
       })
+  end
+
+  # Seed the published certificate rows directly. ACME issuance and CA network
+  # operations are covered separately by the Core workflow tests.
+  defp managed_caddy_certificate! do
+    now = DateTime.utc_now() |> DateTime.truncate(:second)
+    until = DateTime.add(now, 1, :day)
+    hostname = "caddy.example.test"
+    key = X509.PrivateKey.new_ec(:secp256r1)
+    cert = X509.Certificate.self_signed(key, "/CN=" <> hostname, template: :server)
+    certificate_pem = X509.Certificate.to_pem(cert)
+    pem = certificate_pem <> X509.PrivateKey.to_pem(key)
+
+    {:ok, secret} =
+      Secrets.create_secret(%{
+        name: "Caddy managed certificate",
+        secret_path: "pki.acme.caddy-test",
+        secret_data: %{"combined_pem" => pem}
+      })
+
+    account =
+      Repo.insert!(%AcmeAccount{
+        name: "Caddy certificate test account",
+        environment: "staging",
+        directory_url: "https://acme.example.test/dir",
+        terms_url: "https://acme.example.test/terms",
+        terms_accepted_at: now,
+        encrypted_key: "unused ACME fixture key"
+      })
+
+    resource =
+      Repo.insert!(%ManagedCertificate{
+        slug: "caddy-test",
+        account_id: account.id,
+        identifiers: [hostname],
+        bindings: [],
+        publication_sequence: 1,
+        output_secret_id: secret.id
+      })
+
+    order =
+      Repo.insert!(%AcmeOrder{
+        managed_certificate_id: resource.id,
+        request_id: "caddy-test",
+        request_digest: "caddy-test",
+        configuration_revision: 1,
+        state: "published",
+        identifiers: [hostname],
+        bindings: [],
+        account_snapshot: %{},
+        deadline_at: until
+      })
+
+    version =
+      Repo.insert!(%ManagedCertificateVersion{
+        managed_certificate_id: resource.id,
+        order_id: order.id,
+        publication_sequence: 1,
+        environment: "staging",
+        fingerprint: Certificate.fingerprint(X509.Certificate.to_der(cert)),
+        certificate_pem: certificate_pem,
+        fullchain_pem: certificate_pem,
+        identifiers: [hostname],
+        not_before: now,
+        not_after: until,
+        key_policy: "ec_p256",
+        output_secret_id: secret.id,
+        secret_version_number: secret.version
+      })
+
+    {resource, version, secret, pem}
   end
 
   defp revoke_host_credentials!(agent) do
