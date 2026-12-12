@@ -108,6 +108,7 @@ defmodule SecretHub.Web.Router do
     pipe_through :admin_browser
 
     get "/", AdminPageController, :index
+    post "/openvpn/clients/:name/profile", OpenVPNController, :download_profile
     get "/pki/trust-stores/:id/pem", AcmeController, :trust_bundle
     get "/pki/acme/versions/:id/export", AcmeController, :export_pem
 
@@ -121,6 +122,7 @@ defmodule SecretHub.Web.Router do
       live "/pending-agents/:id", AgentPendingLive, :show
       live "/cli-access", CliAccessLive, :index
       live "/ssh-access", SSHAccessLive, :index
+      live "/openvpn", OpenVPNLive, :index
       live "/agents/:id", AgentMonitoringLive, :show
       live "/secrets", SecretManagementLive, :index
       live "/secrets/:id/versions", SecretVersionHistoryLive, :index
@@ -182,6 +184,8 @@ defmodule SecretHub.Web.Router do
   scope "/admin/api", SecretHub.Web do
     pipe_through :admin_api
 
+    post "/openvpn/authority/import", OpenVPNController, :import_authority, log: false
+    post "/openvpn/clients/import", OpenVPNController, :import_client, log: false
     post "/pki/runtime-server-certificate", RuntimeServerCertificateController, :create
     get "/pki/trust-stores", AcmeController, :trust_stores
     get "/pki/trust-stores/:id", AcmeController, :trust_store
