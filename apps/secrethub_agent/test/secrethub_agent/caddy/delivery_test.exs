@@ -245,22 +245,40 @@ defmodule SecretHub.Agent.Caddy.DeliveryTest do
       end)
 
     on_exit(fn -> stop_source(server) end)
-    script = Path.join(ctx.dir, "validate")
+    # Hold the first validation open until the test has observed lock contention.
+    # Process startup and certificate fsync can both exceed ExUnit's receive timeout.
+    validating = Path.join(ctx.dir, "validating")
+    release = Path.join(ctx.dir, "release")
 
-    File.write!(
-      script,
-      "#!#{System.find_executable("sh")}\n#{System.find_executable("sleep")} 0.3\n"
-    )
+    validator = [
+      System.find_executable("sh"),
+      "-c",
+      ~S(: > "$1" && while [ ! -f "$2" ]; do sleep 0.02; done),
+      "validate",
+      validating,
+      release
+    ]
 
-    File.chmod!(script, 0o700)
-    assert {:ok, config} = Config.parse(%{ctx.json | "validate_command" => [script]})
+    assert {:ok, config} =
+             Config.parse(%{ctx.json | "validate_command" => validator, "timeout_ms" => 10_000})
+
     first = Task.async(fn -> Delivery.prepare(config) end)
-    assert_receive :fetched
+    assert_receive :fetched, 5_000
+
+    assert Enum.any?(1..500, fn _ ->
+             Process.sleep(20)
+             File.exists?(validating)
+           end)
+
+    lock = Path.join(config.directory, ".delivery.lock")
+    assert {_, 42} = System.cmd(config.flock_path, ["-n", "-E", "42", lock, "true"])
     second = Task.async(fn -> Delivery.prepare(config) end)
     refute_receive :fetched, 100
-    assert {:ok, %{status: :prepared}} = Task.await(first)
-    assert_receive :fetched
-    assert {:ok, %{status: :prepared}} = Task.await(second)
+    File.touch!(release)
+
+    assert {:ok, %{status: :prepared, fingerprints: fingerprints}} = Task.await(first, 10_000)
+    assert_receive :fetched, 5_000
+    assert {:ok, %{status: :prepared, fingerprints: ^fingerprints}} = Task.await(second, 10_000)
   end
 
   test "malformed Agent replies never authorize reuse of stored material", ctx do
