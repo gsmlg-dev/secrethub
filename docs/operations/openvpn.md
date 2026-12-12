@@ -1,10 +1,72 @@
-# OpenVPN authority migration and operation
+# OpenVPN with a dedicated SecretHub authority
 
-SecretHub manages the existing OpenVPN authority separately from its machine and
-management client CAs. The management UI and import API remain behind Caddy's
-mandatory management mTLS boundary.
+The fleet starts with a new CA, an empty revocation list and zero clients.
+Keep the existing UDP listeners, DNS, address pools and routing in nix-config.
+Every client needs a newly issued profile, including the home router. The
+existing EasyRSA material, client list and address leases stay out of SecretHub.
 
-## One-time EasyRSA import
+## Initialize the authority
+
+The NixOS module on the Core host passes the OpenVPN server's `serverName` and
+`port` to Core as `SECRET_HUB_OPENVPN_SERVER_NAME` and `SECRET_HUB_OPENVPN_PORT`.
+The fleet endpoint is `vpn-servers.gsmlg.net` on UDP 1294. Declare both values
+before enabling managed delivery on any gateway. A partial or invalid declaration
+stops Core startup. A declared endpoint disables both import APIs.
+
+1. Unseal the Vault and open `/admin/openvpn` through Caddy with a management
+   client certificate. Check the read-only endpoint and select **Initialize
+   authority** to create it immediately. The hourly reconciliation job at minute
+   19 also initializes a missing declared authority after unseal.
+2. Check the displayed CA SHA-256 fingerprint, CRL next update and empty client
+   list. Repeated initialization cannot replace the issuer. If the declared
+   endpoint differs from the stored one, reconciliation reports
+   `endpoint_mismatch`. Restore the correct declaration before retrying.
+3. Issue each client under a distinct name and download its inline `.ovpn`
+   profile. The name also determines any client-specific routes on the gateway.
+   Use `home-router` for the router. Protect profiles like private keys. Supply a
+   passphrase when the client supports it and keep it separate from the file.
+
+Core signs P-256 server and client certificates with distinct TLS purposes. The
+ten-year CA is independent of Agent enrollment and management mTLS. Its signing
+key stays encrypted in Core. The `openvpn` PKI event stream records initialization,
+issuance, revocation, renewal and CRL publication in the same database transaction
+as the corresponding state change. Audit events also cover profile downloads.
+
+## Switch and verify the gateways
+
+1. Bind each gateway Agent to the `bundle` field of `pki.openvpn.server`. It
+   contains the public CA, server certificate and key, TLS wrapping key and
+   signed CRL. Create a separate `generic` reference for each gateway, with
+   service `openvpn`, account `gateway` and value field `bundle`. Grant the
+   gateway Agent `credential_read` on
+   `host-credentials.<agent-uuid>.generic.<binding-uuid>` and `read` on
+   `pki.openvpn.server`. Set that gateway's `managedBundle.bindingId` to the
+   binding UUID. Check the delivered CA fingerprint against the management page.
+2. Keep an independent recovery path. Start with a gateway that is not serving
+   the home router. Use the staged rollout in nix-config's `docs/openvpn.md`.
+   During mixed operation, pin the test profile's `remote` to that gateway and
+   retain the original `verify-x509-name`. Verify TLS, DNS and routed traffic.
+3. Connect two fresh test clients. Disable one, check the CRL on the gateway,
+   and verify that the disabled session closes and cannot reconnect. The other
+   client must continue carrying traffic. Re-enable the first client, supply a
+   new passphrase if required and export its replacement profile. Verify its
+   new serial connects and the old serial remains revoked.
+4. Move the home router to a verified gateway with its new profile before
+   converting its previous gateway. Check each remaining gateway individually,
+   including rejection of old profiles, before resuming DNS-based selection.
+
+Server certificates last up to 365 days and renew with a new key within 30 days
+of expiry. The signed CRL lasts up to 30 days and refreshes within seven days
+of expiry. Check the next update on every gateway after renewal. Client
+certificates last up to 365 days. Export a replacement after re-enabling an
+expired or disabled client. Plan a separate CA rollover before issuer expiry.
+
+---
+
+## Optional compatibility import for standalone installations
+
+Only standalone installations without either endpoint variable can import
+existing trust. Skip this section for the Nix-managed fleet.
 
 Run `scripts/openvpn/import_easyrsa.py` locally with Python 3 and OpenSSL 3. Supply
 an operator-prepared, protected local copy of the authoritative EasyRSA `pki/`
@@ -15,7 +77,7 @@ complete import, `private/ca.key`, the server key, and active client keys. Keep 
 copy protected with owner-only access. Do not place private material or generated
 profiles in this repository, terminal logs, issue bodies or shell arguments.
 
-The fleet uses server CN `vpn-servers.gsmlg.net` on UDP port `1294`. Override these only to match the actual imported server certificate and
+Set the server CN and UDP port to match the imported server certificate and
 listener. Existing profiles retain their CA, server identity, client serials and
 tls-crypt key.
 
@@ -24,7 +86,7 @@ tls-crypt key.
 ```sh
 python3 scripts/openvpn/import_easyrsa.py preflight \
   --pki /protected/easyrsa/pki \
-  --server-name vpn-servers.gsmlg.net \
+  --server-name vpn.example.test \
   --port 1294
 ```
 
@@ -53,9 +115,9 @@ the issuer is outside the system trust store. Hostname verification applies to a
 python3 scripts/openvpn/import_easyrsa.py import \
   --pki /protected/easyrsa/pki \
   --tls-crypt /protected/easyrsa/tls-crypt.key \
-  --server-name vpn-servers.gsmlg.net \
+  --server-name vpn.example.test \
   --port 1294 \
-  --management-url https://secrethub-admin.gsmlg.net \
+  --management-url https://admin.example.test \
   --management-client-cert /protected/management/client.pem \
   --management-client-key /protected/management/client-key.pem
 ```
