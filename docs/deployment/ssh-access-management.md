@@ -121,7 +121,14 @@ tabs. Each badge on a tab counts the items that are waiting for an operator.
    is a host group or approved endpoint. A cell lists the destination users the
    row may log in as, and the matrix offers the usernames that the destination
    Agents report.
-   - Clicking **allow**, **deny** or **clear** replaces every rule in that cell.
+   - **allow** and **deny** replace the cell's rules for the selected destination
+     user. **clear** removes every rule in the cell.
+   - Use **Access window (UTC)** for a scheduled rule. Access starts at the
+     selected start time and ends when the clock reaches the end time. Either
+     field may be left open.
+   - Expand an existing rule to change its window or choose **Disable** or
+     **Enable**. Review the preview and confirm. Core checks the rule on each
+     new authorization. Established SSH sessions continue until disconnected.
    - Deny wins over allow, and the default is deny.
    - Groups are typed: identity groups contain identities, and host groups
      contain Agents.

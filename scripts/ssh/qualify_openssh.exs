@@ -537,6 +537,27 @@ defmodule SecretHub.SSH.OpenSSHQualification do
 
     assert reverse_output =~ "Permission denied"
 
+    # Pin the fixture host key so a blocked authentication must reach sshd.
+    now = DateTime.utc_now(:second)
+    past = DateTime.to_iso8601(DateTime.add(now, -3600))
+    future = DateTime.to_iso8601(DateTime.add(now, 3600))
+    grant = rule("gao-allow", "allow", {"identity", gao.id}, hd(users))
+
+    for {enabled, starts_at, ends_at, exit_code} <- [
+          {true, future, nil, 255},
+          {true, nil, past, 255},
+          {true, past, future, 0},
+          {false, past, future, 255},
+          {true, nil, nil, 0}
+        ] do
+      updated =
+        Map.merge(grant, %{"enabled" => enabled, "starts_at" => starts_at, "ends_at" => ends_at})
+
+      {:ok, _} = SSH.apply_changes([updated], SSH.snapshot().revision)
+      output = assert_login!(pinned ++ base_args, fixture, "gao", hd(users), exit_code, group)
+      if exit_code == 255, do: assert(output =~ "Permission denied")
+    end
+
     # Removing an identity from its identity group revokes only the access
     # granted through that group.
     {:ok, _} =
