@@ -3,6 +3,7 @@ defmodule SecretHub.Agent.Caddy.CLI do
 
   alias SecretHub.Agent.Caddy.{Config, Delivery}
 
+  @spec main([String.t()]) :: no_return()
   def main(args), do: System.halt(run(args))
 
   def run([mode, "--config", path]) when mode in ["prepare", "sync"] do
