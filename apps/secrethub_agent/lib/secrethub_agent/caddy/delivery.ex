@@ -3,8 +3,8 @@ defmodule SecretHub.Agent.Caddy.Delivery do
   Publishes an entire configured certificate batch, then verifies Caddy adoption.
 
   `prepare/1` validates disk material before Caddy starts and never claims adoption.
-  `sync/1` reloads a trusted, fixed configuration and checks the served leaf DER
-  fingerprints over verified TLS. Failed adoption restores the previous batch.
+  `sync/1` checks the served leaf DER fingerprints over verified TLS and reloads
+  the fixed configuration on rotation or drift. Failed adoption restores the previous batch.
   A kernel flock serializes independent CLI invocations through rollback.
   """
 
@@ -73,8 +73,20 @@ defmodule SecretHub.Agent.Caddy.Delivery do
   defp publish(config, batch, mode) do
     with {:ok, previous} <- current_target(config) do
       case current_batch(config) do
+        {:ok, ^batch} when mode == :sync -> verify_or_reload(config, batch, previous)
         {:ok, ^batch} -> finish(config, batch, mode, previous)
         _ -> publish_new(config, batch, mode, previous)
+      end
+    end
+  end
+
+  # A previous prepare may have published files that the listener has yet to load.
+  # Avoid a forced reload (and dropped upgraded connections) on a healthy timer tick.
+  defp verify_or_reload(config, batch, previous) do
+    with :ok <- validate(config) do
+      case probe_batch(config, batch) do
+        :ok -> {:ok, result(:adopted, batch)}
+        {:error, :probe_failed} -> adopt(config, batch, previous)
       end
     end
   end

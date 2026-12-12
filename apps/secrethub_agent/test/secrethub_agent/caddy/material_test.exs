@@ -4,6 +4,23 @@ defmodule SecretHub.Agent.Caddy.MaterialTest do
   alias SecretHub.Agent.Caddy.Material
   alias X509.Certificate.Extension
 
+  test "a wildcard covers sibling SNI probes but not an apex or nested hostname" do
+    key = X509.PrivateKey.new_ec(:secp256r1)
+
+    cert =
+      X509.Certificate.self_signed(key, "/CN=*.app.example.org",
+        template: :server,
+        extensions: [subject_alt_name: Extension.subject_alt_name(["*.app.example.org"])]
+      )
+
+    pem = X509.Certificate.to_pem(cert) <> X509.PrivateKey.to_pem(key)
+    assert {:ok, _} = Material.validate(pem, ["web.app.example.org", "admin.app.example.org"])
+
+    for name <- ["app.example.org", "nested.web.app.example.org", "other.example.org"] do
+      assert {:error, :invalid_certificate_material} = Material.validate(pem, name)
+    end
+  end
+
   test "rejects wrong hostname, mismatched key, extra or encrypted private keys" do
     key = X509.PrivateKey.new_ec(:secp256r1)
     other = X509.PrivateKey.new_ec(:secp256r1)

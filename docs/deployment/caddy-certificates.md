@@ -33,4 +33,6 @@ Run `prepare` before switching the Caddyfile to `<directory>/current/<name>/full
 
 After every HTTPS hostname has a published certificate and a binding, configure Caddy with `auto_https disable_certs`, preserve HTTPS redirection and client authentication, and remove site issuers. A site with client authentication uses one `tls <fullchain> <key> { ... }` directive containing its existing client-auth options. Start Caddy, run `sync` and schedule it for renewal. A successful sync confirms the running listener served the selected leaf. If validation, reload or a probe fails, inspect the service exit status and rollback result. Verify the listener directly when rollback reports failure.
 
+When the authorized batch matches the files on disk, `sync` validates the configuration and probes every listener before attempting a reload. Healthy listeners keep their existing connections. If the running certificates are stale, the Agent reloads and verifies them again. A changed batch always triggers a reload.
+
 The files have mode 0600 and their directories have mode 0700. Restrict backups and destruction of previous generation directories to the host's key-retention policy.

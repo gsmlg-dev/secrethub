@@ -465,10 +465,19 @@ defmodule SecretHub.Agent.Caddy.DeliveryTest do
 
     wait_listener(port)
     if mtls, do: wait_listener(secondary_port)
-    assert {:ok, %{status: :adopted, fingerprints: ^first}} = Delivery.sync(config)
+    # A periodic check must not unload healthy WebSocket connections.
+    no_reload = %{config | reload_command: [System.find_executable("false")]}
+    assert {:ok, %{status: :adopted, fingerprints: ^first}} = Delivery.sync(no_reload)
+
+    # A previous prepare can leave disk ahead of the running listener.
+    Agent.update(state, fn _ -> new_material.() end)
+    assert {:ok, %{status: :prepared, fingerprints: staged}} = Delivery.prepare(config)
+    refute first == staged
+    assert {:ok, %{status: :adopted, fingerprints: ^staged}} = Delivery.sync(config)
+    assert {:ok, %{status: :adopted, fingerprints: ^staged}} = Delivery.sync(no_reload)
     Agent.update(state, fn _ -> new_material.() end)
     assert {:ok, %{status: :adopted, fingerprints: second}} = Delivery.sync(config)
-    refute first == second
+    refute second == staged
     # The fixed reload command fails once, then permits restoration and verifies A/B on TLS.
     marker = Path.join(ctx.dir, "fail-reload-once")
     File.write!(marker, "fail")
