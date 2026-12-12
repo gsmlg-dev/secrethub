@@ -4,6 +4,7 @@ defmodule SecretHub.Web.OpenVPNManagementTest do
   import ExUnit.CaptureLog
   import Phoenix.LiveViewTest
 
+  alias SecretHub.Core.OpenVPN
   alias SecretHub.Core.OpenVPN.PKI
   alias SecretHub.Core.Vault.SealState
   alias SecretHub.Core.VaultTestHelpers
@@ -16,19 +17,107 @@ defmodule SecretHub.Web.OpenVPNManagementTest do
     "/admin/api/openvpn/clients/import"
   ]
 
-  test "the management page reports missing OpenVPN configuration", %{conn: conn} do
+  test "the management page accepts an endpoint for a new authority", %{conn: conn} do
+    unseal_vault!()
     {:ok, view, html} = live(conn, @manager)
 
     assert html =~ "OpenVPN"
-    assert html =~ "No OpenVPN authority has been imported."
+
+    assert has_element?(
+             view,
+             "#openvpn-authority-initialize input[name='authority[server_name]']"
+           )
+
+    assert has_element?(view, "#openvpn-authority-initialize input[name='authority[port]']")
     refute has_element?(view, "#openvpn-client-issue")
-    refute has_element?(view, "#openvpn-clients-grid form[action]")
+
+    view
+    |> form("#openvpn-authority-initialize", %{
+      "authority" => %{"server_name" => "vpn.example.test", "port" => "65536"}
+    })
+    |> render_submit()
+
+    assert has_element?(view, "#flash-error", "Enter a valid server name and UDP port.")
+    refute OpenVPN.status().configured
+
+    view
+    |> form("#openvpn-authority-initialize", %{
+      "authority" => %{"server_name" => "vpn.example.test", "port" => "1194"}
+    })
+    |> render_submit()
+
+    assert has_element?(view, "#flash-info", "OpenVPN authority initialized.")
+    assert %{configured: true, server_name: "vpn.example.test", port: 1194} = OpenVPN.status()
+  end
+
+  test "initializes a fresh authority at the declared endpoint and exports a client", %{
+    conn: conn
+  } do
+    previous = Application.fetch_env(:secrethub_core, :openvpn_endpoint)
+
+    Application.put_env(:secrethub_core, :openvpn_endpoint, %{
+      server_name: "vpn.example.test",
+      port: 1294
+    })
+
+    on_exit(fn ->
+      case previous do
+        {:ok, endpoint} -> Application.put_env(:secrethub_core, :openvpn_endpoint, endpoint)
+        :error -> Application.delete_env(:secrethub_core, :openvpn_endpoint)
+      end
+    end)
+
+    {:ok, view, _html} = live(conn, @manager)
+    assert has_element?(view, "#openvpn-authority-initialize", "vpn.example.test:1294")
+
+    refute has_element?(
+             view,
+             "#openvpn-authority-initialize input[name='authority[server_name]']"
+           )
+
+    unseal_vault!()
+
+    for path <- @import_paths do
+      conn = management_post(path, %{})
+      assert json_response(conn, 403) == %{"error" => "import_disabled"}
+    end
+
+    view |> form("#openvpn-authority-initialize") |> render_submit()
+    assert has_element?(view, "#flash-info", "OpenVPN authority initialized.")
+
+    assert %{
+             configured: true,
+             server_name: "vpn.example.test",
+             port: 1294,
+             ca_fingerprint: fingerprint,
+             crl_next_update: next_update,
+             clients: []
+           } = OpenVPN.status()
+
+    assert has_element?(view, "#openvpn-ca-fingerprint", fingerprint)
+
+    assert has_element?(
+             view,
+             "#openvpn-crl-next-update[datetime='#{DateTime.to_iso8601(next_update)}']"
+           )
+
+    refute has_element?(view, "#openvpn-authority-initialize")
+    refute render(view) =~ "PRIVATE KEY"
+
+    view
+    |> form("#openvpn-client-issue", %{"client" => %{"name" => "test-client"}})
+    |> render_submit()
+
+    assert has_element?(view, "form[action='#{@profile}'] input[name='_csrf_token']")
+    assert response(management_post(@profile), 200) =~ "remote vpn.example.test 1294"
   end
 
   test "an external peer cannot use the OpenVPN management, import or profile routes" do
     external_conn = %{build_conn() | remote_ip: {203, 0, 113, 12}}
 
-    assert get(external_conn, @manager).status == 403
+    denied = get(external_conn, @manager)
+    assert denied.status == 403
+    refute denied.resp_body =~ "openvpn-authority-initialize"
     assert post(external_conn, @profile).status == 403
 
     for path <- @import_paths do
@@ -61,10 +150,7 @@ defmodule SecretHub.Web.OpenVPNManagementTest do
   end
 
   test "imports an authority and client, then issues, revokes, and downloads a replacement" do
-    start_supervised!(SealState)
-    :ok = VaultTestHelpers.await_vault_state(:not_initialized)
-    {:ok, shares} = SealState.initialize(3, 2)
-    for share <- Enum.take(shares, 2), do: assert({:ok, _} = SealState.unseal(share))
+    unseal_vault!()
 
     ca_key = PrivateKey.new_ec(:secp256r1)
     ca = Certificate.self_signed(ca_key, "/CN=OpenVPN Web Test CA", template: :root_ca)
@@ -147,6 +233,13 @@ defmodule SecretHub.Web.OpenVPNManagementTest do
     replacement = management_post(@profile)
     assert response(replacement, 200) =~ "remote vpn.example.test 1294"
     refute replacement.resp_body == first.resp_body
+  end
+
+  defp unseal_vault! do
+    start_supervised!(SealState)
+    :ok = VaultTestHelpers.await_vault_state(:not_initialized)
+    {:ok, shares} = SealState.initialize(3, 2)
+    for share <- Enum.take(shares, 2), do: assert({:ok, _} = SealState.unseal(share))
   end
 
   defp management_post(path, json \\ nil) do

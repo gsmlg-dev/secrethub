@@ -63,6 +63,8 @@ defmodule SecretHub.Web.OpenVPNController do
   defp error_response(reason) when reason in [:already_configured, :already_exists],
     do: {:conflict, Atom.to_string(reason)}
 
+  defp error_response(:import_disabled), do: {:forbidden, "import_disabled"}
+
   defp error_response(reason) when reason in [:not_found, :not_configured],
     do: {:not_found, Atom.to_string(reason)}
 

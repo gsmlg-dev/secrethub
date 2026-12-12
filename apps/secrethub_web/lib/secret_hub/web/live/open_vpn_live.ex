@@ -1,5 +1,5 @@
 defmodule SecretHub.Web.OpenVPNLive do
-  @moduledoc "Management view for OpenVPN client certificates."
+  @moduledoc "Management view for the OpenVPN authority and client certificates."
 
   use SecretHub.Web, :live_view
 
@@ -7,10 +7,35 @@ defmodule SecretHub.Web.OpenVPNLive do
 
   @impl true
   def mount(_params, _session, socket) do
-    {:ok, assign(socket, vpn: OpenVPN.status(), issue_form: issue_form())}
+    {:ok,
+     assign(socket,
+       vpn: OpenVPN.status(),
+       endpoint: OpenVPN.configured_endpoint(),
+       authority_form: authority_form(nil),
+       issue_form: issue_form()
+     )}
   end
 
   @impl true
+  def handle_event("initialize_authority", params, socket) do
+    fields = params["authority"]
+
+    case initialize_authority(socket.assigns.endpoint, fields) do
+      {:ok, :initialized} = result ->
+        respond(socket, result, "OpenVPN authority initialized.")
+
+      {:error, reason} ->
+        {:noreply,
+         socket
+         |> assign(
+           vpn: OpenVPN.status(),
+           endpoint: OpenVPN.configured_endpoint(),
+           authority_form: authority_form(fields)
+         )
+         |> put_flash(:error, authority_error(reason))}
+    end
+  end
+
   def handle_event("issue_client", %{"client" => %{"name" => name} = params}, socket)
       when is_binary(name) do
     case OpenVPN.issue_client(String.trim(name), params["password"]) do
@@ -42,6 +67,25 @@ defmodule SecretHub.Web.OpenVPNLive do
 
   def handle_event(_event, _params, socket), do: {:noreply, socket}
 
+  defp initialize_authority(%{server_name: name, port: port}, _fields),
+    do: OpenVPN.initialize(name, port)
+
+  defp initialize_authority(nil, %{"server_name" => name, "port" => port})
+       when is_binary(name) and is_binary(port) do
+    case Integer.parse(port) do
+      {port, ""} -> OpenVPN.initialize(String.trim(name), port)
+      _ -> {:error, :invalid_endpoint}
+    end
+  end
+
+  defp initialize_authority(nil, _fields), do: {:error, :invalid_endpoint}
+
+  defp authority_form(%{"server_name" => name, "port" => port})
+       when is_binary(name) and is_binary(port),
+       do: to_form(%{"server_name" => name, "port" => port}, as: :authority)
+
+  defp authority_form(_fields), do: to_form(%{"port" => "1194"}, as: :authority)
+
   defp respond(socket, {:ok, _}, message) do
     {:noreply, socket |> assign(:vpn, OpenVPN.status()) |> put_flash(:info, message)}
   end
@@ -51,12 +95,19 @@ defmodule SecretHub.Web.OpenVPNLive do
 
   defp issue_form(name \\ ""), do: to_form(%{"name" => name}, as: :client)
 
+  defp authority_error(:invalid_endpoint), do: "Enter a valid server name and UDP port."
+  defp authority_error(:endpoint_mismatch), do: "The configured endpoint changed. Submit again."
+  defp authority_error(:already_configured), do: "The OpenVPN authority is already initialized."
+  defp authority_error(:vault_sealed), do: "Unseal the vault to initialize the OpenVPN authority."
+  defp authority_error(:vault_unavailable), do: "The vault is unavailable."
+  defp authority_error(_reason), do: "The OpenVPN authority could not be initialized."
+
   defp error_message(:invalid_name), do: "Enter a valid client name."
   defp error_message(:passphrase_required), do: "Set a passphrase for the replacement profile."
   defp error_message(:invalid_passphrase), do: "Use a passphrase of up to 1024 bytes."
   defp error_message(:already_exists), do: "A client with that name already exists."
   defp error_message(:not_found), do: "This client no longer exists."
-  defp error_message(:not_configured), do: "No OpenVPN authority has been imported."
+  defp error_message(:not_configured), do: "Initialize the OpenVPN authority first."
   defp error_message(:vault_sealed), do: "Unseal the vault to manage OpenVPN clients."
   defp error_message(:vault_unavailable), do: "The vault is unavailable."
   defp error_message(_reason), do: "The OpenVPN client could not be updated."
@@ -72,15 +123,70 @@ defmodule SecretHub.Web.OpenVPNLive do
         </:subtitle>
       </.header>
 
-      <p :if={!@vpn.configured} class="alert alert-info" role="status">
-        No OpenVPN authority has been imported.
-      </p>
+      <.dm_card :if={!@vpn.configured} variant="bordered">
+        <:title>Initialize OpenVPN authority</:title>
+        <.form
+          for={@authority_form}
+          id="openvpn-authority-initialize"
+          phx-submit="initialize_authority"
+          class="max-w-xl space-y-4"
+        >
+          <p class="text-sm text-on-surface-variant">
+            SecretHub will generate a dedicated CA, server certificate, revocation list, and tls-crypt key.
+          </p>
+          <p :if={@endpoint} class="text-sm">
+            Endpoint configured by deployment
+            <code class="break-all">{@endpoint.server_name}:{@endpoint.port}</code>
+          </p>
+          <div :if={is_nil(@endpoint)} class="grid gap-4 sm:grid-cols-[2fr_1fr]">
+            <.dm_input
+              field={@authority_form[:server_name]}
+              label="Server name"
+              placeholder="vpn.example.com"
+              required
+            />
+            <.dm_input
+              field={@authority_form[:port]}
+              type="number"
+              label="UDP port"
+              min="1"
+              max="65535"
+              required
+            />
+          </div>
+          <.dm_btn type="submit" variant="primary" phx-disable-with="Initializing…">
+            Initialize authority
+          </.dm_btn>
+        </.form>
+      </.dm_card>
 
-      <.data_grid_frame id="openvpn-clients-grid" label="OpenVPN clients" pinned_actions>
+      <.dm_card :if={@vpn.configured} variant="bordered">
+        <:title>OpenVPN authority</:title>
+        <dl class="grid gap-3 text-sm">
+          <div>
+            <dt class="text-on-surface-variant">CA SHA-256 fingerprint</dt>
+            <dd><code id="openvpn-ca-fingerprint" class="break-all">{@vpn.ca_fingerprint}</code></dd>
+          </div>
+          <div>
+            <dt class="text-on-surface-variant">CRL next update</dt>
+            <dd>
+              <time id="openvpn-crl-next-update" datetime={DateTime.to_iso8601(@vpn.crl_next_update)}>
+                {Calendar.strftime(@vpn.crl_next_update, "%Y-%m-%d %H:%M UTC")}
+              </time>
+            </dd>
+          </div>
+        </dl>
+      </.dm_card>
+
+      <.data_grid_frame
+        :if={@vpn.configured}
+        id="openvpn-clients-grid"
+        label="OpenVPN clients"
+        pinned_actions
+      >
         <:toolbar>
           <h2 class="text-sm font-semibold">Clients</h2>
           <.form
-            :if={@vpn.configured}
             for={@issue_form}
             id="openvpn-client-issue"
             phx-submit="issue_client"
