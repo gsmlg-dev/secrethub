@@ -3,6 +3,7 @@ defmodule SecretHub.Core.OpenVPNTest do
   import SecretHub.Core.VaultTestHelpers
   alias SecretHub.Core.{OpenVPN, Repo, RuntimeDatabaseFixture, Secrets}
   alias SecretHub.Core.OpenVPN.PKI
+  alias SecretHub.Core.PKI.{Events, RootCA}
   alias SecretHub.Core.Vault.SealState
   alias SecretHub.Shared.Schemas.OpenVPNAuthority
   alias X509.{Certificate, CRL, PrivateKey}
@@ -43,6 +44,124 @@ defmodule SecretHub.Core.OpenVPNTest do
     }
 
     %{attrs: attrs, ca: ca, ca_key: ca_key}
+  end
+
+  test "provisions fresh VPN trust and tracks new certificates independently of machine PKI" do
+    assert {:ok, :not_configured} = OpenVPN.reconcile()
+    assert {:ok, :initialized} = OpenVPN.initialize("vpn.example.test", 1294)
+    assert {:error, :already_configured} = OpenVPN.initialize("other.example.test", 1194)
+    assert {:error, :no_active_ca} = RootCA.active_ca()
+    assert %{configured: true, clients: [], ca_fingerprint: fingerprint} = OpenVPN.status()
+
+    {:ok, %{"bundle" => json}, %{version: 1}} = Secrets.read_decrypted("pki.openvpn.server")
+    bundle = Jason.decode!(json)
+
+    assert Map.keys(bundle) |> Enum.sort() ==
+             ~w(ca_certificate certificate crl private_key tls_crypt_key)
+
+    ca = Certificate.from_pem!(bundle["ca_certificate"])
+    assert fingerprint == SecretHub.Shared.Schemas.Certificate.fingerprint(Certificate.to_der(ca))
+
+    assert {:Extension, _, _, {:BasicConstraints, true, 0}} =
+             Certificate.extension(ca, :basic_constraints)
+
+    crl = CRL.from_pem!(bundle["crl"])
+    assert CRL.valid?(crl, ca)
+    assert CRL.list(crl) == []
+    assert OpenVPN.status().crl_next_update == CRL.next_update(crl)
+    assert {:ok, :enabled} = OpenVPN.issue_client("home-router")
+    assert {:ok, profile} = OpenVPN.export_client("home-router")
+    assert String.contains?(profile, "remote vpn.example.test 1294")
+    [_, profile_ca] = Regex.run(~r|<ca>\n(.*?)\n</ca>|s, profile)
+    assert Certificate.from_pem!(profile_ca) == ca
+    [_, tls_key] = Regex.run(~r|<tls-crypt>\n(.*?)\n</tls-crypt>|s, profile)
+
+    assert :crypto.hash(:sha256, tls_key) ==
+             :crypto.hash(:sha256, String.trim(bundle["tls_crypt_key"]))
+
+    refute String.contains?(profile, String.trim(bundle["private_key"]))
+    assert [%{serial: serial}] = OpenVPN.status().clients
+    assert {:ok, %{status: :active}} = Events.get_certificate_state(serial)
+    assert {:ok, :disabled} = OpenVPN.disable_client("home-router")
+
+    assert {:ok, %{status: :revoked, revocation_reason: :cessationOfOperation}} =
+             Events.get_certificate_state(serial)
+
+    assert {:ok, :disabled} = OpenVPN.disable_client("home-router")
+    assert {:ok, [%{serial: ^serial}]} = Events.get_revocations("openvpn")
+    assert {:ok, :enabled} = OpenVPN.enable_client("home-router")
+    assert [%{serial: new_serial}] = OpenVPN.status().clients
+    refute new_serial == serial
+    assert {:ok, %{status: :active}} = Events.get_certificate_state(new_serial)
+    assert {:ok, events} = Events.query_by_ca("openvpn")
+
+    assert Enum.map(events, & &1.event_type) ==
+             [
+               :ca_initialized,
+               :certificate_issued,
+               :crl_generated,
+               :certificate_issued,
+               :certificate_revoked,
+               :crl_generated,
+               :certificate_issued
+             ]
+
+    refute inspect(events, limit: :infinity) =~ "PRIVATE KEY"
+  end
+
+  test "declarative bootstrap is retryable, refuses imports and never replaces the authority", %{
+    attrs: attrs
+  } do
+    previous = Application.fetch_env(:secrethub_core, :openvpn_endpoint)
+
+    on_exit(fn ->
+      case previous do
+        :error -> Application.delete_env(:secrethub_core, :openvpn_endpoint)
+        {:ok, value} -> Application.put_env(:secrethub_core, :openvpn_endpoint, value)
+      end
+    end)
+
+    endpoint = %{server_name: "vpn.example.test", port: 1294}
+    Application.put_env(:secrethub_core, :openvpn_endpoint, endpoint)
+    assert {:error, :import_disabled} = OpenVPN.import_authority(attrs)
+    assert {:error, :endpoint_mismatch} = OpenVPN.initialize("other.test", 1194)
+    repo = Repo.get_dynamic_repo()
+
+    results =
+      1..2
+      |> Task.async_stream(fn _ ->
+        Repo.put_dynamic_repo(repo)
+        OpenVPN.reconcile()
+      end)
+      |> Enum.sort()
+
+    assert results == [{:ok, {:ok, :initialized}}, {:ok, {:ok, :ok}}]
+    assert {:ok, [_, _, _]} = Events.query_by_ca("openvpn")
+    assert {:error, :import_disabled} = OpenVPN.import_client(%{})
+    authority = Repo.get!(OpenVPNAuthority, "openvpn")
+    assert {:ok, :ok} = OpenVPN.reconcile()
+    Application.put_env(:secrethub_core, :openvpn_endpoint, %{endpoint | port: 1194})
+    assert {:error, :endpoint_mismatch} = OpenVPN.reconcile()
+    assert Repo.get!(OpenVPNAuthority, "openvpn") == authority
+    assert {:ok, %{version: 1}} = Secrets.get_secret_by_path("pki.openvpn.server")
+  end
+
+  test "invalid endpoint or sealed Vault cannot initialize a partial authority" do
+    for {name, port} <- [
+          {"vpn.test\nroute injected", 1294},
+          {"vpn.test", 0},
+          {nil, 1294},
+          {"vpn.test", 65_536}
+        ] do
+      assert {:error, :invalid_endpoint} = OpenVPN.initialize(name, port)
+    end
+
+    stop_supervised!(SealState)
+    start_supervised!({SealState, repo: RuntimeDatabaseFixture.VaultRepo}, restart: :temporary)
+    await_vault_state(:sealed)
+    assert {:error, :vault_sealed} = OpenVPN.initialize("vpn.test", 1294)
+    refute OpenVPN.status().configured
+    assert {:ok, []} = Events.query_by_ca("openvpn")
   end
 
   test "imports existing trust, exports inline credentials, and publishes durable revocation", %{
@@ -171,6 +290,18 @@ defmodule SecretHub.Core.OpenVPNTest do
     assert CRL.valid?(crl, ca) and PKI.covers_revocations?(crl, ["43"])
     assert {:ok, :ok} = OpenVPN.reconcile()
     assert {:ok, %{version: 2}} = Secrets.get_secret_by_path("pki.openvpn.server")
+    old_serial = Integer.to_string(Certificate.serial(cert), 16)
+    serial = Integer.to_string(Certificate.serial(renewed), 16)
+
+    assert {:ok, %{status: :active, renewed_from: ^old_serial}} =
+             Events.get_certificate_state(serial)
+
+    assert {:ok,
+            [
+              %{event_type: :certificate_issued},
+              %{event_type: :certificate_renewed},
+              %{event_type: :crl_generated, metadata: %{revoked_count: 1}}
+            ]} = Events.query_by_ca("openvpn")
   end
 
   test "imports managed-only and encrypted-key clients without discarding key protection", %{

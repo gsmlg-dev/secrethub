@@ -1,5 +1,5 @@
 defmodule SecretHub.Core.OpenVPN.Reconciler do
-  @moduledoc "Renews the OpenVPN server certificate and signed revocation list before expiry."
+  @moduledoc "Initializes declared OpenVPN trust and renews the server certificate and signed CRL."
   use Styx.Worker, queue: :openvpn, max_attempts: 3
 
   @impl true

@@ -9,7 +9,8 @@ defmodule SecretHub.Core.PrelaunchRuntimeConfigTest do
       @keys ++
         ~w(SECRET_HUB_MANAGEMENT_ALLOWED_ORIGINS SECRET_HUB_MANAGEMENT_ALLOWED_ORIGINS_FILE
           SECRET_HUB_AGENT_ENDPOINT_CERT_PATH SECRET_HUB_AGENT_ENDPOINT_KEY_PATH
-          SECRET_HUB_AGENT_ENDPOINT_CA_CERT_PATH HUMAN_ENABLED)
+          SECRET_HUB_AGENT_ENDPOINT_CA_CERT_PATH HUMAN_ENABLED
+          SECRET_HUB_OPENVPN_SERVER_NAME SECRET_HUB_OPENVPN_PORT)
 
     saved = Map.new(keys, &{&1, System.get_env(&1)})
     for key <- keys, do: System.delete_env(key)
@@ -41,6 +42,33 @@ defmodule SecretHub.Core.PrelaunchRuntimeConfigTest do
         env: :prod,
         target: :host
       )
+
+  test "Core requires a complete, valid OpenVPN declaration when configured" do
+    refute read("core")[:secrethub_core][:openvpn_endpoint]
+
+    System.put_env("SECRET_HUB_OPENVPN_PORT", "1294")
+    assert_raise ArgumentError, ~r/SECRET_HUB_OPENVPN_SERVER_NAME/, fn -> read("core") end
+
+    System.put_env("SECRET_HUB_OPENVPN_SERVER_NAME", "vpn.example.test")
+
+    assert read("core")[:secrethub_core][:openvpn_endpoint] == %{
+             server_name: "vpn.example.test",
+             port: 1294
+           }
+
+    System.delete_env("SECRET_HUB_OPENVPN_PORT")
+    assert_raise ArgumentError, ~r/SECRET_HUB_OPENVPN_PORT/, fn -> read("core") end
+
+    for port <- ["0", "65536", "1194extra"] do
+      System.put_env("SECRET_HUB_OPENVPN_PORT", port)
+      assert_raise ArgumentError, ~r/SECRET_HUB_OPENVPN_PORT/, fn -> read("core") end
+    end
+
+    System.put_env("SECRET_HUB_OPENVPN_PORT", "1294")
+    System.put_env("SECRET_HUB_OPENVPN_SERVER_NAME", "vpn.test\nroute injected")
+    error = assert_raise ArgumentError, fn -> read("core") end
+    refute Exception.message(error) =~ "injected"
+  end
 
   test "production Core configuration passes all runtime preflight checks" do
     checks = "core" |> read() |> runtime_checks()

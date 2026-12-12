@@ -74,6 +74,18 @@ if System.get_env("SECRET_HUB_AGENT_ENDPOINT_SERVER") in ~w(true 1) do
     agent_trusted_endpoint: "wss://#{agent_host}:#{agent_port}/agent/socket/websocket"
 end
 
+vpn_name = System.get_env("SECRET_HUB_OPENVPN_SERVER_NAME")
+
+if vpn_name || System.get_env("SECRET_HUB_OPENVPN_PORT") do
+  vpn_port = SecretHub.Shared.RuntimeConfig.port!("SECRET_HUB_OPENVPN_PORT", nil)
+
+  unless SecretHub.Core.OpenVPN.PKI.valid_endpoint?(vpn_name, vpn_port) do
+    raise ArgumentError, "SECRET_HUB_OPENVPN_SERVER_NAME: invalid_endpoint"
+  end
+
+  config :secrethub_core, openvpn_endpoint: %{server_name: vpn_name, port: vpn_port}
+end
+
 if config_env() == :prod do
   alias SecretHub.Shared.{RuntimeConfig, RuntimeSecrets}
 

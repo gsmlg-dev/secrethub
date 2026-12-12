@@ -5,6 +5,7 @@ defmodule SecretHub.Core.HostCredentialsTest do
   alias SecretHub.Core.{
     AccessAudit,
     HostCredentials,
+    OpenVPN,
     Policies,
     Repo,
     RuntimeAuthorization,
@@ -275,6 +276,49 @@ defmodule SecretHub.Core.HostCredentialsTest do
       assert {:error, :not_found} =
                RuntimeAuthorization.authorize_agent_static_read(ctx.a.principal, path)
     end
+  end
+
+  test "the VPN gateway binding delivers the new CRL even with a cached bundle", ctx do
+    assert {:ok, :initialized} = OpenVPN.initialize("vpn.example.test", 1294)
+    assert {:ok, :enabled} = OpenVPN.issue_client("test-device")
+    [%{serial: serial}] = OpenVPN.status().clients
+    {:ok, source} = Secrets.get_secret_by_path("pki.openvpn.server")
+
+    {:ok, binding} =
+      Management.bind_reference(
+        ctx.a.id,
+        %{
+          namespace: "generic",
+          service: "openvpn",
+          account: "gateway",
+          secret_id: source.id,
+          value_field: "bundle"
+        },
+        "operator:test"
+      )
+
+    entry = %{"entry_id" => binding.id}
+    grant!(ctx.a, ~w(credential_read), ["host-credentials.#{ctx.a.id}.generic.#{binding.id}"])
+    assert {:error, :permission_denied} = call(ctx.a, "credential_get", entry)
+    grant!(ctx.a, ~w(read), [source.secret_path])
+    grant!(ctx.b, ~w(credential_read))
+    assert {:error, :not_found} = call(ctx.b, "credential_get", entry)
+
+    {:ok, first} = call(ctx.a, "credential_get", entry)
+
+    cached =
+      Map.put(entry, "known", Map.take(first, ~w(entry_id binding_revision source_revision)))
+
+    assert {:ok, %{"not_modified" => true}} = call(ctx.a, "credential_get", cached)
+    assert {:ok, :disabled} = OpenVPN.disable_client("test-device")
+    {:ok, updated} = call(ctx.a, "credential_get", cached)
+    assert updated["secret_version"] == first["secret_version"] + 1
+    assert updated["source_revision"] > first["source_revision"]
+    bundle = Jason.decode!(Map.fetch!(updated, "value"))
+    crl = X509.CRL.from_pem!(bundle["crl"])
+    assert X509.CRL.valid?(crl, X509.Certificate.from_pem!(bundle["ca_certificate"]))
+    assert OpenVPN.PKI.covers_revocations?(crl, [serial])
+    refute inspect(observations(ctx.a), limit: :infinity) =~ "PRIVATE KEY"
   end
 
   describe "managed references" do

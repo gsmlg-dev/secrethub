@@ -1,6 +1,6 @@
 defmodule SecretHub.Core.OpenVPN.PKI do
   @moduledoc """
-  EasyRSA-compatible OpenVPN PKI material. An imported authority stays independent
+  OpenVPN certificate issuance and validation. The VPN authority stays independent
   of the machine and management client CAs. Only canonical PEM enters profiles.
   """
 
@@ -15,11 +15,51 @@ defmodule SecretHub.Core.OpenVPN.PKI do
 
   def valid_name?(name), do: is_binary(name) and Regex.match?(~r/\A[A-Za-z0-9_-]{1,64}\z/, name)
 
+  def valid_endpoint?(name, port),
+    do:
+      is_binary(name) and Regex.match?(@hostname, name) and is_integer(port) and port in 1..65_535
+
+  def generate(name, port) do
+    key = PrivateKey.new_ec(:secp256r1)
+
+    ca =
+      Certificate.self_signed(key, "/O=SecretHub/CN=SecretHub OpenVPN CA",
+        template: :root_ca,
+        serial: {:random, 16},
+        validity: 3650,
+        extensions: [
+          basic_constraints: Extension.basic_constraints(true, 0),
+          key_usage: Extension.key_usage([:keyCertSign, :cRLSign])
+        ]
+      )
+
+    with {:ok, {server, server_key}} <- issue(name, ca, key, :serverAuth) do
+      authority(%{
+        "server_name" => name,
+        "port" => port,
+        "ca_certificate" => Certificate.to_pem(ca),
+        "ca_private_key" => PrivateKey.to_pem(key),
+        "server_certificate" => server,
+        "server_private_key" => server_key,
+        "tls_crypt_key" => static_key(),
+        "crl" => sign_crl([], ca, key, 1, DateTime.truncate(DateTime.utc_now(), :second))
+      })
+    end
+  end
+
+  defp static_key do
+    bytes = :crypto.strong_rand_bytes(256)
+    lines = for <<line::binary-size(16) <- bytes>>, do: Base.encode16(line, case: :lower)
+
+    "-----BEGIN OpenVPN Static key V1-----\n" <>
+      Enum.join(lines, "\n") <> "\n-----END OpenVPN Static key V1-----\n"
+  end
+
   def authority(attrs) do
     name = attrs["server_name"]
     port = attrs["port"]
 
-    with true <- is_binary(name) and Regex.match?(@hostname, name) and port in 1..65_535,
+    with true <- valid_endpoint?(name, port),
          {:ok, ca} <- Certificate.from_pem(attrs["ca_certificate"]),
          {:ok, ca_key} <- matching_key(ca, attrs["ca_private_key"], attrs["password"]),
          {:BasicConstraints, true, _} <- extension(ca, :basic_constraints),
@@ -124,10 +164,14 @@ defmodule SecretHub.Core.OpenVPN.PKI do
         {:Extension, _, _, der} -> :public_key.der_decode(:CRLNumber, der)
       end
 
+    sign_crl(entries, ca, ca_key, number + 1, now)
+  end
+
+  defp sign_crl(entries, ca, ca_key, number, now) do
     CRL.new(entries, ca, ca_key,
       this_update: now,
       next_update: Enum.min([DateTime.add(now, 30, :day), expiry(ca)], DateTime),
-      extensions: [crl_number: CRL.Extension.crl_number(number + 1)]
+      extensions: [crl_number: CRL.Extension.crl_number(number)]
     )
     |> CRL.to_pem()
   end

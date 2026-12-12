@@ -1,6 +1,6 @@
 defmodule SecretHub.Core.OpenVPN do
   @moduledoc """
-  Manages the fleet's existing OpenVPN PKI behind the private management boundary.
+  Manages a dedicated OpenVPN PKI behind the private management boundary.
   Changes to revocation state and the corresponding Agent delivery version commit
   together. Re-enabling a client issues a fresh key and serial.
   """
@@ -8,10 +8,12 @@ defmodule SecretHub.Core.OpenVPN do
 
   alias SecretHub.Core.{Audit, AuthorizationVersions, Repo, Secrets}
   alias SecretHub.Core.OpenVPN.PKI
+  alias SecretHub.Core.PKI.Events
   alias SecretHub.Core.Vault.SealState
   alias SecretHub.Shared.Crypto.Encryption
+  alias SecretHub.Shared.Schemas.Certificate, as: CertificateSchema
   alias SecretHub.Shared.Schemas.{OpenVPNAuthority, OpenVPNClient}
-  alias X509.{CRL, Certificate, PrivateKey}
+  alias X509.{Certificate, CRL, PrivateKey}
 
   @id "openvpn"
 
@@ -27,6 +29,8 @@ defmodule SecretHub.Core.OpenVPN do
           configured: true,
           server_name: a.server_name,
           port: a.port,
+          ca_fingerprint: CertificateSchema.fingerprint_from_pem(a.ca_certificate),
+          crl_next_update: CRL.next_update(crl(a)),
           clients:
             Repo.all(
               from(c in OpenVPNClient,
@@ -50,39 +54,37 @@ defmodule SecretHub.Core.OpenVPN do
     Repo.exists?(from(a in OpenVPNAuthority, where: a.output_secret_id == ^secret_id))
   end
 
+  def configured_endpoint, do: Application.get_env(:secrethub_core, :openvpn_endpoint)
+
+  def initialize(name, port) do
+    cond do
+      !PKI.valid_endpoint?(name, port) ->
+        {:error, :invalid_endpoint}
+
+      configured_endpoint() not in [nil, %{server_name: name, port: port}] ->
+        {:error, :endpoint_mismatch}
+
+      true ->
+        create_authority(&initialize!(name, port, &1))
+    end
+  end
+
+  defp initialize!(name, port, master) do
+    input = checked!(PKI.generate(name, port))
+    save_authority!(input, master)
+    certificate_event!(:ca_initialized, input.ca_certificate, :root_ca)
+    certificate_event!(:certificate_issued, input.server_certificate, :server)
+    crl_event!(input.crl)
+    audit!("openvpn.authority.initialized", name)
+    :initialized
+  end
+
   def import_authority(attrs) when is_map(attrs) do
-    with {:ok, input} <- PKI.authority(attrs),
+    with :ok <- allow_import(),
+         {:ok, input} <- PKI.authority(attrs),
          {:ok, clients} <- import_inventory(input, attrs) do
-      Repo.transaction(fn ->
-        AuthorizationVersions.lock_global()
-        if Repo.get(OpenVPNAuthority, @id), do: Repo.rollback(:already_configured)
-        master = master_key!()
-
-        output =
-          publish!(
-            nil,
-            %{
-              "ca_certificate" => input.ca_certificate,
-              "certificate" => input.server_certificate,
-              "private_key" => input.server_private_key,
-              "tls_crypt_key" => input.tls_crypt_key,
-              "crl" => input.crl
-            },
-            master
-          )
-
-        encrypted_issuer = encrypt!(input.ca_private_key, master)
-
-        Repo.insert!(%OpenVPNAuthority{
-          id: @id,
-          server_name: input.server_name,
-          port: input.port,
-          ca_certificate: input.ca_certificate,
-          encrypted_issuer: encrypted_issuer,
-          crl: input.crl,
-          output_secret_id: output.id
-        })
-
+      create_authority(fn master ->
+        save_authority!(input, master)
         audit!("openvpn.authority.imported", input.server_name)
 
         Enum.each(clients, fn client ->
@@ -93,6 +95,37 @@ defmodule SecretHub.Core.OpenVPN do
         :imported
       end)
     end
+  end
+
+  defp allow_import, do: if(configured_endpoint(), do: {:error, :import_disabled}, else: :ok)
+
+  defp create_authority(fun) do
+    with_locked_authority(fn
+      nil -> fun.(master_key!())
+      _ -> Repo.rollback(:already_configured)
+    end)
+  end
+
+  defp save_authority!(input, master) do
+    bundle = %{
+      "ca_certificate" => input.ca_certificate,
+      "certificate" => input.server_certificate,
+      "private_key" => input.server_private_key,
+      "tls_crypt_key" => input.tls_crypt_key,
+      "crl" => input.crl
+    }
+
+    output = publish!(nil, bundle, master)
+
+    Repo.insert!(%OpenVPNAuthority{
+      id: @id,
+      server_name: input.server_name,
+      port: input.port,
+      ca_certificate: input.ca_certificate,
+      encrypted_issuer: encrypt!(input.ca_private_key, master),
+      crl: input.crl,
+      output_secret_id: output.id
+    })
   end
 
   defp import_inventory(input, attrs) do
@@ -125,6 +158,10 @@ defmodule SecretHub.Core.OpenVPN do
   end
 
   def import_client(attrs) when is_map(attrs) do
+    with :ok <- allow_import(), do: do_import_client(attrs)
+  end
+
+  defp do_import_client(attrs) do
     transact(fn a, master ->
       client =
         checked!(
@@ -173,6 +210,7 @@ defmodule SecretHub.Core.OpenVPN do
             String.to_integer(client.serial, 16)
           )
 
+        event!(:certificate_revoked, %{serial: client.serial, reason: :cessationOfOperation})
         save_server!(a, Map.put(server!(a, master), "crl", next_crl), master)
         Repo.update!(Ecto.Changeset.change(client, enabled: false, encrypted_key: nil))
         audit!("openvpn.client.disabled", name, client.serial)
@@ -218,52 +256,75 @@ defmodule SecretHub.Core.OpenVPN do
   end
 
   def reconcile do
-    if Repo.exists?(OpenVPNAuthority) do
-      transact(fn a, master ->
-        bundle = server!(a, master)
-        server = Certificate.from_pem!(bundle["certificate"])
-        renew_leaf = due?(PKI.expiry(server), 30)
-        renew_crl = due?(CRL.next_update(crl(a)), 7)
+    endpoint = configured_endpoint()
 
-        if (renew_leaf or renew_crl) and
-             DateTime.compare(PKI.expiry(ca(a)), DateTime.utc_now()) == :gt do
-          signer = issuer_key!(a, master)
+    with_locked_authority(fn
+      nil when is_nil(endpoint) ->
+        :not_configured
 
-          updated =
-            if renew_leaf and DateTime.compare(PKI.expiry(server), PKI.expiry(ca(a))) == :lt do
-              {pem, key} = checked!(PKI.issue(a.server_name, ca(a), signer, :serverAuth))
-              Map.merge(bundle, %{"certificate" => pem, "private_key" => key})
-            else
-              bundle
-            end
+      nil ->
+        initialize!(endpoint.server_name, endpoint.port, master_key!())
 
-          updated =
-            if renew_crl and DateTime.compare(CRL.next_update(crl(a)), PKI.expiry(ca(a))) == :lt,
-              do: Map.put(updated, "crl", PKI.refresh_crl(crl(a), ca(a), signer)),
-              else: updated
+      a ->
+        if endpoint && (endpoint.server_name != a.server_name || endpoint.port != a.port),
+          do: Repo.rollback(:endpoint_mismatch)
 
-          if updated != bundle do
-            save_server!(a, updated, master)
-            audit!("openvpn.server.refreshed", a.server_name)
-          end
-        end
-
-        :ok
-      end)
-    else
-      {:ok, :not_configured}
-    end
+        refresh!(a, master_key!())
+    end)
   end
 
-  defp due?(expiry, days),
-    do: DateTime.compare(expiry, DateTime.add(DateTime.utc_now(), days, :day)) != :gt
+  defp refresh!(a, master) do
+    bundle = server!(a, master)
+    server = Certificate.from_pem!(bundle["certificate"])
+    issuer = ca(a)
+    list = crl(a)
+    ca_expiry = PKI.expiry(issuer)
+    renew_leaf = renewal_due?(PKI.expiry(server), 30, ca_expiry)
+    renew_crl = renewal_due?(CRL.next_update(list), 7, ca_expiry)
+
+    if (renew_leaf or renew_crl) and DateTime.compare(ca_expiry, DateTime.utc_now()) == :gt do
+      signer = issuer_key!(a, master)
+
+      updated =
+        if renew_leaf do
+          {pem, key} = checked!(PKI.issue(a.server_name, issuer, signer, :serverAuth))
+          serial = certificate_event!(:certificate_issued, pem, :server)
+          event!(:certificate_renewed, %{serial: serial, old_serial: serial(server)})
+          Map.merge(bundle, %{"certificate" => pem, "private_key" => key})
+        else
+          bundle
+        end
+
+      updated =
+        if renew_crl,
+          do: Map.put(updated, "crl", PKI.refresh_crl(list, issuer, signer)),
+          else: updated
+
+      save_server!(a, updated, master)
+      audit!("openvpn.server.refreshed", a.server_name)
+    end
+
+    :ok
+  end
+
+  defp renewal_due?(expiry, days, ca_expiry),
+    do:
+      DateTime.compare(expiry, ca_expiry) == :lt and
+        DateTime.compare(expiry, DateTime.add(DateTime.utc_now(), days, :day)) != :gt
 
   defp transact(fun) do
+    with_locked_authority(fn
+      nil -> Repo.rollback(:not_configured)
+      a -> fun.(a, master_key!())
+    end)
+  end
+
+  # Lock before checking for a missing authority. A scheduled bootstrap and a
+  # management request can both arrive immediately after the Vault is unsealed.
+  defp with_locked_authority(fun) do
     Repo.transaction(fn ->
       AuthorizationVersions.lock_global()
-      a = Repo.one(from(a in OpenVPNAuthority, where: a.id == @id, lock: "FOR UPDATE"))
-      if is_nil(a), do: Repo.rollback(:not_configured)
-      fun.(a, master_key!())
+      fun.(Repo.one(from(a in OpenVPNAuthority, where: a.id == @id, lock: "FOR UPDATE")))
     end)
   end
 
@@ -292,6 +353,7 @@ defmodule SecretHub.Core.OpenVPN do
         else: client
 
     save_client!(record, client, master)
+    certificate_event!(:certificate_issued, pem, :client)
     audit!(event, record.name, client.serial)
     :enabled
   end
@@ -327,7 +389,9 @@ defmodule SecretHub.Core.OpenVPN do
 
   defp save_server!(a, bundle, master) do
     publish!(a.output_secret_id, bundle, master)
-    Repo.update!(Ecto.Changeset.change(a, crl: Map.fetch!(bundle, "crl")))
+    crl = Map.fetch!(bundle, "crl")
+    if crl != a.crl, do: crl_event!(crl)
+    Repo.update!(Ecto.Changeset.change(a, crl: crl))
   end
 
   defp publish!(id, bundle, master) do
@@ -336,6 +400,38 @@ defmodule SecretHub.Core.OpenVPN do
     encrypted = encrypt!(Jason.encode!(%{"bundle" => Jason.encode!(bundle)}), master)
     checked!(Secrets.write_openvpn_output_locked(id, encrypted))
   end
+
+  defp serial(cert), do: Integer.to_string(Certificate.serial(cert), 16)
+
+  defp certificate_event!(event, pem, type) do
+    cert = Certificate.from_pem!(pem)
+    {:Validity, start, expire} = Certificate.validity(cert)
+    serial = serial(cert)
+
+    event!(event, %{
+      serial: serial,
+      certificate_type: type,
+      subject: X509.RDNSequence.to_string(Certificate.subject(cert)),
+      fingerprint: CertificateSchema.fingerprint_from_pem(pem),
+      not_before: X509.DateTime.to_datetime(start),
+      not_after: X509.DateTime.to_datetime(expire)
+    })
+
+    serial
+  end
+
+  defp crl_event!(pem) do
+    crl = CRL.from_pem!(pem)
+
+    event!(:crl_generated, %{
+      this_update: CRL.this_update(crl),
+      next_update: CRL.next_update(crl),
+      revoked_count: length(CRL.list(crl))
+    })
+  end
+
+  defp event!(type, metadata),
+    do: checked!(Events.append(type, metadata, ca_id: @id, actor: @id))
 
   defp audit!(event, name, serial \\ nil) do
     checked!(

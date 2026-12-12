@@ -21,7 +21,9 @@ defmodule SecretHub.Shared.Schemas.AuditLog do
   @primary_key {:id, :id, autogenerate: true}
   @foreign_key_type :binary_id
   @hash_versions [1, 2]
-  @openvpn_events ~w(openvpn.authority.imported openvpn.client.imported openvpn.client.issued openvpn.client.disabled openvpn.client.enabled openvpn.client.exported openvpn.server.refreshed)
+  @openvpn_events ~w(openvpn.authority.initialized openvpn.authority.imported
+    openvpn.client.imported openvpn.client.issued openvpn.client.disabled
+    openvpn.client.enabled openvpn.client.exported openvpn.server.refreshed)
   @acme_events ~w(acme.account.created acme.account.updated acme.account.registered
     acme.provider.created acme.provider.updated acme.provider.zones_discovered acme.certificate.configured
     acme.certificate.updated acme.issuance.requested acme.order.cancelled acme.order.failed
