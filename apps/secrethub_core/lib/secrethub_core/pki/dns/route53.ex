@@ -329,7 +329,7 @@ defmodule SecretHub.Core.PKI.DNS.Route53 do
       |> Enum.map(&text_value/1)
 
     with true <- Enum.all?(child_names, &(&1 in [:Name, :Type, :TTL, :ResourceRecords])),
-         {ttl, ""} when ttl > 0 <- Integer.parse(text(node, ~c"./TTL/text()")),
+         {ttl, ""} when ttl >= 0 <- Integer.parse(text(node, ~c"./TTL/text()")),
          true <- raw_values != [],
          {:ok, values} <- decode_values(raw_values) do
       {:ok, %{"name" => owner, "ttl" => ttl, "values" => values, "raw_values" => raw_values}}

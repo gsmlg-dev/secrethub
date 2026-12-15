@@ -58,6 +58,30 @@ defmodule SecretHub.Core.PKI.DNS.Route53Test do
              Route53.poll_change(@config, @credentials, receipt, transport: transport)
   end
 
+  test "presentation and cleanup preserve a zero TTL and the existing TXT value" do
+    transport = fn values, expect_challenge? ->
+      fn
+        :get, url, _, _, _ ->
+          if String.ends_with?(URI.parse(url).path, "/rrset"), do: rrset(values, 0), else: zone()
+
+        :post, _, _, body, _ ->
+          [delete, create] = String.split(body, "<Action>CREATE</Action>")
+          assert delete =~ "<Action>DELETE</Action>"
+          assert delete =~ "<TTL>0</TTL>"
+          assert create =~ "<TTL>0</TTL>"
+          assert create =~ "&quot;existing&quot;"
+          assert String.contains?(create, "&quot;challenge&quot;") == expect_challenge?
+          change("INSYNC")
+      end
+    end
+
+    present = [transport: transport.(["existing"], true)]
+    cleanup = [transport: transport.(["existing", "challenge"], false)]
+    assert {:ok, prepared} = Route53.prepare(@config, @credentials, @intent, present)
+    assert {:ok, receipt} = Route53.present(@config, @credentials, prepared, present)
+    assert {:ok, _} = Route53.cleanup(@config, @credentials, receipt, cleanup)
+  end
+
   test "cleanup rereads current RRset and preserves external additions and TTL" do
     receipt =
       Map.merge(@intent, %{
