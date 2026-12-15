@@ -13,6 +13,8 @@ defmodule SecretHub.Agent.Enrollment do
 
   @default_poll_interval_ms 2_500
   @default_timeout_ms 300_000
+  @get_retry_delays_ms [50, 100]
+  @retryable_get_errors [:closed, :econnreset]
   @allow_insecure_enrollment_default Mix.env() in [:dev, :test]
 
   def enroll(opts) do
@@ -201,9 +203,11 @@ defmodule SecretHub.Agent.Enrollment do
   end
 
   defp poll_until_approved(core_url, pending, deadline) do
-    case status(core_url, pending) do
+    case status(core_url, pending, deadline) do
       {:ok, %{"status" => "approved_waiting_for_csr"} = approved} ->
-        {:ok, approved}
+        if approval_deadline_expired?(deadline),
+          do: {:error, :approval_timeout},
+          else: {:ok, approved}
 
       {:ok, %{"status" => status} = payload}
       when status in ["rejected", "expired", "csr_invalid", "revoked"] ->
@@ -225,11 +229,11 @@ defmodule SecretHub.Agent.Enrollment do
   defp approval_deadline(:infinity), do: :infinity
   defp approval_deadline(timeout_ms), do: System.monotonic_time(:millisecond) + timeout_ms
 
-  defp approval_deadline_expired?(:infinity), do: false
+  defp approval_deadline_expired?(deadline, delay_ms \\ 0)
+  defp approval_deadline_expired?(:infinity, _delay_ms), do: false
 
-  defp approval_deadline_expired?(deadline) do
-    System.monotonic_time(:millisecond) >= deadline
-  end
+  defp approval_deadline_expired?(deadline, delay_ms),
+    do: System.monotonic_time(:millisecond) + delay_ms >= deadline
 
   defp host_key(opts) do
     case Keyword.fetch(opts, :host_key) do
@@ -245,10 +249,10 @@ defmodule SecretHub.Agent.Enrollment do
     end
   end
 
-  defp status(core_url, pending) do
+  defp status(core_url, pending, deadline) do
     core_url
     |> endpoint_url("/v1/agent/enrollments/#{pending["enrollment_id"]}/status")
-    |> get_json(bearer_headers(pending))
+    |> get_json(bearer_headers(pending), deadline)
   end
 
   defp bearer_headers(%{"pending_token" => token}) do
@@ -291,9 +295,11 @@ defmodule SecretHub.Agent.Enrollment do
     end
   end
 
-  defp get_json(url, headers) do
+  defp get_json(url, headers, deadline \\ :infinity) do
     with :ok <- verify_enrollment_request_url(url) do
-      case request(:get, url, enrollment_http_options(headers: headers)) do
+      opts = enrollment_http_options(headers: headers)
+
+      case request_enrollment_read(url, opts, deadline, @get_retry_delays_ms) do
         {:ok, %HTTP.Response{status: code, body: body}} when code in 200..299 ->
           decode_json(body)
 
@@ -303,6 +309,28 @@ defmodule SecretHub.Agent.Enrollment do
         {:error, reason} ->
           {:error, reason}
       end
+    end
+  end
+
+  # A lost response to status or connect-info can be read again for the same
+  # enrollment. POSTs may have changed Core state and are not replayed here.
+  defp request_enrollment_read(url, opts, deadline, retry_delays) do
+    response = request(:get, url, opts)
+
+    case {response, retry_delays} do
+      {{:error, reason}, [delay_ms | rest]} when reason in @retryable_get_errors ->
+        if approval_deadline_expired?(deadline, delay_ms) do
+          {:error, :approval_timeout}
+        else
+          Process.sleep(delay_ms)
+
+          if approval_deadline_expired?(deadline),
+            do: {:error, :approval_timeout},
+            else: request_enrollment_read(url, opts, deadline, rest)
+        end
+
+      _ ->
+        response
     end
   end
 

@@ -107,6 +107,120 @@ defmodule SecretHub.Agent.EnrollmentTest do
   end
 
   @tag :tmp_dir
+  test "enroll keeps the pending registration after a transient GET failure", %{tmp_dir: tmp_dir} do
+    host_key_path = generate_key!(tmp_dir, "ssh_host_rsa_key", "rsa")
+    {:ok, host_key} = HostKey.discover(paths: [rsa: host_key_path])
+
+    pending = %{"enrollment_id" => "enrollment-1", "pending_token" => "pending-token"}
+
+    approved = %{
+      "status" => "approved_waiting_for_csr",
+      "required_csr_fields" => Map.put(required_csr_fields(), "challenge", "challenge-1")
+    }
+
+    issued = %{
+      "agent_id" => "agent-1",
+      "certificate_pem" => "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n",
+      "ca_chain_pem" => "-----BEGIN CERTIFICATE-----\nMIIC\n-----END CERTIFICATE-----\n"
+    }
+
+    connect_info = %{"trusted_websocket_endpoint" => "wss://core.example/agent/socket/websocket"}
+
+    expect_enrollment_requests([
+      {:post, "/v1/agent/enrollments", json_response(201, pending)},
+      {:get, "/v1/agent/enrollments/enrollment-1/status", {:error, :closed}},
+      {:get, "/v1/agent/enrollments/enrollment-1/status", json_response(200, approved)},
+      {:post, "/v1/agent/enrollments/enrollment-1/csr", json_response(200, issued)},
+      {:get, "/v1/agent/enrollments/enrollment-1/connect-info", {:error, :closed}},
+      {:get, "/v1/agent/enrollments/enrollment-1/connect-info", json_response(200, connect_info)}
+    ])
+
+    assert {:ok, %{agent_id: "agent-1", connect_info: ^connect_info, pending: saved_pending}} =
+             Enrollment.enroll(
+               core_url: "https://core.example",
+               storage_dir: Path.join(tmp_dir, "certs"),
+               host_key: host_key
+             )
+
+    assert saved_pending["enrollment_id"] == pending["enrollment_id"]
+  end
+
+  test "connect_info stops after bounded transient GET failures" do
+    expect_enrollment_requests([
+      {:get, "/v1/agent/enrollments/enrollment-1/connect-info", {:error, :closed}},
+      {:get, "/v1/agent/enrollments/enrollment-1/connect-info", {:error, :econnreset}},
+      {:get, "/v1/agent/enrollments/enrollment-1/connect-info", {:error, :closed}}
+    ])
+
+    assert {:error, :closed} = Enrollment.connect_info("https://core.example", pending())
+  end
+
+  test "connect_info returns HTTP rejection without retrying" do
+    expect_enrollment_requests([
+      {:get, "/v1/agent/enrollments/enrollment-1/connect-info",
+       json_response(401, %{"error" => "invalid_pending_token"})}
+    ])
+
+    assert {:error, {:http_error, 401, %{"error" => "invalid_pending_token"}}} =
+             Enrollment.connect_info("https://core.example", pending())
+  end
+
+  test "connect_info returns a TLS verification error without retrying" do
+    failure = {:error, {:tls_alert, {:unknown_ca, ~c"Unknown CA"}}}
+
+    expect_enrollment_requests([
+      {:get, "/v1/agent/enrollments/enrollment-1/connect-info", failure}
+    ])
+
+    assert Enrollment.connect_info("https://core.example", pending()) == failure
+  end
+
+  test "status polling preserves operator rejection after a transient GET failure" do
+    expect_enrollment_requests([
+      {:get, "/v1/agent/enrollments/enrollment-1/status", {:error, :closed}},
+      {:get, "/v1/agent/enrollments/enrollment-1/status",
+       json_response(200, %{"status" => "rejected"})}
+    ])
+
+    assert {:error, {:enrollment_rejected, %{"status" => "rejected"}}} =
+             Enrollment.wait_for_approval("https://core.example", pending())
+  end
+
+  test "status polling does not retry beyond the approval deadline" do
+    expect_enrollment_requests([
+      {:get, "/v1/agent/enrollments/enrollment-1/status", {:error, :closed}}
+    ])
+
+    assert {:error, :approval_timeout} =
+             Enrollment.wait_for_approval("https://core.example", pending(),
+               approval_timeout_ms: 0
+             )
+  end
+
+  test "status polling does not accept an approval after its deadline" do
+    expect_enrollment_requests([
+      {:get, "/v1/agent/enrollments/enrollment-1/status",
+       json_response(200, %{"status" => "approved_waiting_for_csr"})}
+    ])
+
+    assert {:error, :approval_timeout} =
+             Enrollment.wait_for_approval("https://core.example", pending(),
+               approval_timeout_ms: 0
+             )
+  end
+
+  test "finalize does not retry an ambiguous POST failure" do
+    expect_enrollment_requests([
+      {:post, "/v1/agent/enrollments/enrollment-1/finalize", {:error, :closed}}
+    ])
+
+    assert {:error, :closed} =
+             Enrollment.finalize("https://core.example", pending(), %{
+               "status" => "trusted_connected"
+             })
+  end
+
+  @tag :tmp_dir
   test "store_material writes a TLS PEM key separate from the OpenSSH host key", %{
     tmp_dir: tmp_dir
   } do
@@ -357,6 +471,41 @@ defmodule SecretHub.Agent.EnrollmentTest do
   defp mode(path) do
     {:ok, stat} = File.stat(path)
     Bitwise.band(stat.mode, 0o777)
+  end
+
+  defp pending, do: %{"enrollment_id" => "enrollment-1", "pending_token" => "pending-token"}
+
+  defp json_response(status, body),
+    do: {:ok, HTTP.Response.new(status: status, body: Jason.encode!(body))}
+
+  defp expect_enrollment_requests(requests) do
+    original = Application.get_env(:secrethub_agent, :enrollment_http_options)
+    requests = List.to_tuple(requests)
+    counter = :atomics.new(1, signed: false)
+
+    transport = fn method, url, options ->
+      index = :atomics.add_get(counter, 1, 1)
+      assert index <= tuple_size(requests), "unexpected HTTP request"
+      {expected_method, path, response} = elem(requests, index - 1)
+      assert method == expected_method
+      assert url == "https://core.example" <> path
+      assert options[:redirect] == :manual
+
+      if path != "/v1/agent/enrollments" do
+        assert {"authorization", "Bearer pending-token"} in options[:headers]
+      end
+
+      response
+    end
+
+    Application.put_env(:secrethub_agent, :enrollment_http_options, transport: transport)
+
+    on_exit(fn ->
+      restore_env(:enrollment_http_options, original)
+
+      assert :atomics.get(counter, 1) == tuple_size(requests),
+             "expected HTTP requests were not sent"
+    end)
   end
 
   defp restore_env(key, nil), do: Application.delete_env(:secrethub_agent, key)
