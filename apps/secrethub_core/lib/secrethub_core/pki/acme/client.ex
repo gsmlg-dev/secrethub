@@ -8,14 +8,21 @@ defmodule SecretHub.Core.PKI.ACME.Client do
 
   alias SecretHub.Core.PKI.HTTP
 
+  @zerossl "https://acme.zerossl.com/v2/DV90"
   @directories %{
-    "production" => "https://acme-v02.api.letsencrypt.org/directory",
-    "staging" => "https://acme-staging-v02.api.letsencrypt.org/directory"
+    {"letsencrypt", "production"} => "https://acme-v02.api.letsencrypt.org/directory",
+    {"letsencrypt", "staging"} => "https://acme-staging-v02.api.letsencrypt.org/directory",
+    {"zerossl", "production"} => @zerossl
   }
   @required_endpoints ~w(newNonce newAccount newOrder revokeCert)
   @bad_nonce "urn:ietf:params:acme:error:badNonce"
 
-  def directory_url(environment), do: Map.fetch(@directories, to_string(environment))
+  def directory_url(environment, issuer \\ "letsencrypt")
+
+  def directory_url(environment, issuer) when is_atom(environment),
+    do: directory_url(Atom.to_string(environment), issuer)
+
+  def directory_url(environment, issuer), do: Map.fetch(@directories, {issuer, environment})
 
   def directory(url, opts \\ []) do
     with :ok <- directory_policy(url, opts),
@@ -35,16 +42,47 @@ defmodule SecretHub.Core.PKI.ACME.Client do
   def register_account(_, _, _, false, _), do: {:error, :terms_not_accepted}
 
   def register_account(directory, key_pem, contacts, true, opts) do
-    signed(
-      directory,
-      %{key_pem: key_pem},
-      directory["newAccount"],
-      %{
-        "contact" => contacts,
-        "termsOfServiceAgreed" => true
-      },
-      opts
-    )
+    {credentials, opts} = Keyword.pop(opts, :external_account_binding)
+    payload = %{"contact" => contacts, "termsOfServiceAgreed" => true}
+
+    with {:ok, payload} <- bind_account(directory, key_pem, payload, credentials) do
+      signed(directory, %{key_pem: key_pem}, directory["newAccount"], payload, opts)
+    end
+  end
+
+  # RFC 8555 §7.3.4. Bind the public account key to the exact newAccount URL.
+  # The inner JWS has no nonce and the MAC key never reaches the transport.
+  defp bind_account(
+         %{"_directory_url" => @zerossl, "newAccount" => url},
+         key_pem,
+         payload,
+         %{"kid" => kid, "hmac_key" => encoded}
+       )
+       when is_binary(kid) and byte_size(kid) in 1..1024 and is_binary(encoded) do
+    with true <- String.trim(kid) != "",
+         {:ok, secret} when byte_size(secret) in 16..2048 <-
+           Base.url_decode64(encoded, padding: false) do
+      {_, public} = key_pem |> JOSE.JWK.from_pem() |> JOSE.JWK.to_public_map()
+      protected = %{"alg" => "HS256", "kid" => kid, "url" => url}
+      {_, binding} = JOSE.JWS.sign(JOSE.JWK.from_oct(secret), JSON.encode!(public), protected)
+      {:ok, Map.put(payload, "externalAccountBinding", binding)}
+    else
+      _ -> {:error, :invalid_external_account_binding}
+    end
+  rescue
+    _ -> {:error, :invalid_external_account_binding}
+  end
+
+  defp bind_account(%{"_directory_url" => @zerossl}, _, _, nil),
+    do: {:error, :external_account_binding_required}
+
+  defp bind_account(%{"meta" => %{"externalAccountRequired" => true}}, _, _, nil),
+    do: {:error, :external_account_binding_required}
+
+  defp bind_account(_, _, payload, nil), do: {:ok, payload}
+
+  defp bind_account(_, _, _, _) do
+    {:error, :invalid_external_account_binding}
   end
 
   def recover_account(directory, key_pem, opts \\ []) do

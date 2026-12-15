@@ -44,13 +44,17 @@ defmodule SecretHub.Core.PKI.ACME.Workflow do
 
   def register_account(id, opts \\ []) do
     account = Repo.get(AcmeAccount, id)
+    opts = Keyword.delete(opts, :external_account_binding)
 
     with :ok <- LaunchProfile.check(:acme),
          %AcmeAccount{enabled: true} <- account,
          {:ok, key} <- Managed.decrypt(account.encrypted_key),
          {:ok, directory} <- Client.directory(account.directory_url, opts),
          :ok <- accepted_terms(account, directory),
-         {:ok, result} <- Client.register_account(directory, key, account.contact, true, opts),
+         {:ok, binding} <- Managed.account_external_binding(account),
+         registration_opts = Keyword.put(opts, :external_account_binding, binding),
+         {:ok, result} <-
+           Client.register_account(directory, key, account.contact, true, registration_opts),
          url when is_binary(url) <- result.location do
       Repo.transaction(fn ->
         account = Managed.locked!(AcmeAccount, id)
@@ -471,7 +475,17 @@ defmodule SecretHub.Core.PKI.ACME.Workflow do
 
   defp accepted_terms(account, directory) do
     url = get_in(directory, ["meta", "termsOfService"])
-    if is_nil(url) or account.terms_url == url, do: :ok, else: {:error, :terms_changed}
+
+    cond do
+      Managed.account_issuer(account) == "zerossl" and (not is_binary(url) or url == "") ->
+        {:error, :terms_unavailable}
+
+      is_nil(url) or account.terms_url == url ->
+        :ok
+
+      true ->
+        {:error, :terms_changed}
+    end
   end
 
   defp issuance_profile("staging", opts) do

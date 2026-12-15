@@ -2,6 +2,7 @@ defmodule SecretHub.Core.PKI.ManagedCertificatesTest do
   use ExUnit.Case, async: false
   alias SecretHub.Core.PKI.ACME.Keys
   alias SecretHub.Core.PKI.ACME.Publication
+  alias SecretHub.Core.PKI.ACME.Workflow
   alias SecretHub.Core.PKI.ManagedCertificates, as: Managed
   alias SecretHub.Core.Repo
   alias SecretHub.Core.RuntimeDatabaseFixture
@@ -273,7 +274,188 @@ defmodule SecretHub.Core.PKI.ManagedCertificatesTest do
     refute inspect(account) =~ "BEGIN PRIVATE"
     refute account.encrypted_key =~ "BEGIN"
     assert Repo.get!(AcmeAccount, account.id).encrypted_key == account.encrypted_key
+    assert Managed.account_issuer(account) == "letsencrypt"
+    assert is_nil(account.eab_secret_id)
     assert {:error, _} = Managed.create_account(Map.put(account_attrs(), "terms_accepted", false))
+  end
+
+  test "ZeroSSL accounts retain only an encrypted-secret reference and fixed production directory" do
+    secret = eab_secret("test.zerossl.eab")
+    attrs = zerossl_attrs(secret.secret_path)
+    assert {:ok, account} = Managed.create_account(attrs)
+    assert account.directory_url == "https://acme.zerossl.com/v2/DV90"
+    assert account.environment == "production"
+    assert Managed.account_issuer(account) == "zerossl"
+    assert account.eab_secret_id == secret.id
+    assert Repo.get!(AcmeAccount, account.id).eab_secret_id == secret.id
+    refute inspect(account) =~ "fixture-eab-kid"
+    refute inspect(account) =~ eab_key("first")
+
+    assert {:error, :unsupported_environment} =
+             Managed.create_account(Map.put(attrs, "environment", "staging"))
+
+    assert {:error, :terms_acceptance_required} =
+             Managed.create_account(Map.put(attrs, "terms_accepted", false))
+
+    assert {:error, :eab_reference_required} =
+             Managed.create_account(Map.delete(attrs, "eab_secret_path"))
+
+    assert {:error, :eab_not_supported} =
+             Managed.create_account(Map.put(account_attrs(), "eab_secret_id", secret.id))
+  end
+
+  test "ZeroSSL credential paths replace stale IDs and reject unusable or unknown references" do
+    first = eab_secret("test.zerossl.original")
+    second = eab_secret("test.zerossl.replacement")
+
+    assert {:ok, account} =
+             Managed.create_account(
+               Map.put(zerossl_attrs(second.secret_path), "eab_secret_id", first.id)
+             )
+
+    assert account.eab_secret_id == second.id
+
+    assert {:ok, updated} =
+             Managed.update_account(account.id, %{"eab_secret_path" => first.secret_path})
+
+    assert updated.eab_secret_id == first.id
+
+    assert {:error, :eab_secret_not_found} =
+             Managed.update_account(account.id, %{
+               "eab_secret_path" => "test.zerossl.missing",
+               "eab_secret_id" => second.id
+             })
+
+    assert Repo.get!(AcmeAccount, account.id).eab_secret_id == first.id
+
+    for path <- [nil, ""] do
+      assert {:error, :eab_reference_required} =
+               Managed.create_account(Map.put(zerossl_attrs(path), "eab_secret_id", first.id))
+    end
+
+    Repo.update!(Ecto.Changeset.change(second, status: "error"))
+
+    assert {:error, :eab_secret_not_found} =
+             Managed.create_account(
+               zerossl_attrs(second.secret_path)
+               |> Map.delete("eab_secret_path")
+               |> Map.put("eab_secret_id", second.id)
+             )
+  end
+
+  test "ZeroSSL discovers its own terms and requires them before resolving EAB credentials" do
+    terms = "https://www.sectigo.com/fixture-subscriber-agreement.pdf"
+    base = "https://acme.zerossl.com/v2/DV90/"
+
+    transport = fn :get, url, _headers, "", opts ->
+      assert url == String.trim_trailing(base, "/")
+      refute Keyword.has_key?(opts, :external_account_binding)
+      terms_directory(terms, base)
+    end
+
+    assert {:ok, ^terms} =
+             Managed.discover_account_terms("production", issuer: "zerossl", transport: transport)
+
+    secret = eab_secret("test.zerossl.terms")
+
+    assert {:ok, account} =
+             Managed.create_account(
+               Map.put(
+                 zerossl_attrs(secret.secret_path),
+                 "terms_url",
+                 account_attrs()["terms_url"]
+               )
+             )
+
+    assert {:error, :terms_changed} = Workflow.register_account(account.id, transport: transport)
+
+    assert {:error, :terms_unavailable} =
+             Workflow.register_account(account.id,
+               transport: fn :get, _, _, "", _ -> terms_directory(nil, base) end
+             )
+
+    assert Repo.get!(AcmeAccount, account.id).status == "pending"
+  end
+
+  test "ZeroSSL registration signs EAB with the latest referenced credential without leaking it" do
+    secret = eab_secret("test.zerossl.registration")
+    assert {:ok, account} = Managed.create_account(zerossl_attrs(secret.secret_path))
+
+    assert {:ok, _} =
+             Secrets.update_secret(secret.id, %{
+               "secret_data" => %{
+                 "kid" => "fixture-rotated-kid",
+                 "hmac_key" => eab_key("rotated")
+               }
+             })
+
+    base = "https://acme.zerossl.com/v2/DV90/"
+    parent = self()
+
+    transport = fn method, url, _headers, body, opts ->
+      refute Keyword.has_key?(opts, :external_account_binding)
+
+      case {method, url} do
+        {:get, "https://acme.zerossl.com/v2/DV90"} ->
+          terms_directory(account.terms_url, base)
+
+        {:head, _} ->
+          assert url == base <> "newNonce"
+          {:ok, %{status: 200, headers: %{"replay-nonce" => ["nonce"]}, body: ""}}
+
+        {:post, _} ->
+          assert url == base <> "newAccount"
+          jws = Jason.decode!(body)
+          payload = jws["payload"] |> Base.url_decode64!(padding: false) |> Jason.decode!()
+          binding = payload["externalAccountBinding"]
+
+          protected =
+            binding["protected"] |> Base.url_decode64!(padding: false) |> Jason.decode!()
+
+          assert protected == %{"alg" => "HS256", "kid" => "fixture-rotated-kid", "url" => url}
+          public_key = jws["protected"] |> Base.url_decode64!(padding: false) |> Jason.decode!()
+
+          assert binding["payload"] |> Base.url_decode64!(padding: false) |> Jason.decode!() ==
+                   public_key["jwk"]
+
+          signed = binding["protected"] <> "." <> binding["payload"]
+          key = Base.url_decode64!(eab_key("rotated"), padding: false)
+
+          assert binding["signature"] ==
+                   Base.url_encode64(:crypto.mac(:hmac, :sha256, key, signed), padding: false)
+
+          refute body =~ eab_key("rotated")
+          send(parent, :bound_registration)
+
+          {:ok,
+           %{
+             status: 201,
+             headers: %{"location" => [base <> "account/1"]},
+             body: Jason.encode!(%{"status" => "valid"})
+           }}
+      end
+    end
+
+    assert {:ok, registered} = Workflow.register_account(account.id, transport: transport)
+    assert registered.status == "valid"
+    assert registered.account_url == base <> "account/1"
+    assert registered.eab_secret_id == secret.id
+    assert_receive :bound_registration
+  end
+
+  test "unavailable or malformed EAB data fails before an account request" do
+    secret = eab_secret("test.zerossl.invalid")
+    assert {:ok, account} = Managed.create_account(zerossl_attrs(secret.secret_path))
+
+    for data <- [%{"kid" => "fixture"}, %{"kid" => "fixture", "hmac_key" => "not+base64"}] do
+      assert {:ok, _} = Secrets.update_secret(secret.id, %{"secret_data" => data})
+
+      assert {:error, :invalid_external_account_binding} =
+               Managed.account_external_binding(account)
+    end
+
+    Repo.update!(Ecto.Changeset.change(secret, status: "error"))
+    assert {:error, :eab_credentials_unavailable} = Managed.account_external_binding(account)
   end
 
   test "account terms discovery uses the fixed environment directory and current metadata" do
@@ -791,6 +973,30 @@ defmodule SecretHub.Core.PKI.ManagedCertificatesTest do
       "terms_url" => "https://letsencrypt.org/repository/",
       "terms_accepted" => true
     }
+  end
+
+  defp zerossl_attrs(path) do
+    account_attrs()
+    |> Map.merge(%{
+      "name" => "ZeroSSL production",
+      "issuer" => "zerossl",
+      "environment" => "production",
+      "terms_url" => "https://www.sectigo.com/fixture-subscriber-agreement.pdf",
+      "eab_secret_path" => path
+    })
+  end
+
+  defp eab_key(seed), do: Base.url_encode64(:crypto.hash(:sha256, seed), padding: false)
+
+  defp eab_secret(path) do
+    {:ok, secret} =
+      Secrets.create_secret(%{
+        "name" => "ZeroSSL EAB",
+        "secret_path" => path,
+        "secret_data" => %{"kid" => "fixture-eab-kid", "hmac_key" => eab_key("first")}
+      })
+
+    secret
   end
 
   defp credential(path) do

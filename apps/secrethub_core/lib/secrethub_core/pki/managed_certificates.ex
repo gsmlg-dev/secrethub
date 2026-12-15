@@ -23,13 +23,22 @@ defmodule SecretHub.Core.PKI.ManagedCertificates do
   import Ecto.Query
 
   @terminal ["published", "failed", "cancelled"]
-  @directories %{
-    "production" => "https://acme-v02.api.letsencrypt.org/directory",
-    "staging" => "https://acme-staging-v02.api.letsencrypt.org/directory"
-  }
+  @zerossl_directory "https://acme.zerossl.com/v2/DV90"
+  @letsencrypt_directories [
+    "https://acme-v02.api.letsencrypt.org/directory",
+    "https://acme-staging-v02.api.letsencrypt.org/directory"
+  ]
 
   def now, do: DateTime.utc_now() |> DateTime.truncate(:second)
   def list_accounts, do: Repo.all(from(a in AcmeAccount, order_by: a.inserted_at))
+
+  @doc "Identifies the account issuer from its fixed ACME directory."
+  def account_issuer(%{directory_url: @zerossl_directory}), do: "zerossl"
+
+  def account_issuer(%{directory_url: url}) when url in @letsencrypt_directories,
+    do: "letsencrypt"
+
+  def account_issuer(_), do: nil
   def list_providers, do: Repo.all(from(p in DNSProvider, order_by: p.name))
   @doc "Lists credential secret paths without loading encrypted or plaintext values."
   def credential_secret_options do
@@ -125,14 +134,15 @@ defmodule SecretHub.Core.PKI.ManagedCertificates do
   @doc "Reads the current service agreement from a supported environment's ACME directory."
   def discover_account_terms(environment, opts \\ []) do
     with :ok <- LaunchProfile.check(:acme),
-         directory when is_binary(directory) <- @directories[environment],
+         {:ok, directory} <-
+           Client.directory_url(environment, Keyword.get(opts, :issuer, "letsencrypt")),
          {:ok, metadata} <- Client.directory(directory, opts),
          %{"meta" => %{"termsOfService" => url}} when is_binary(url) <- metadata,
          %URI{scheme: "https", host: host, userinfo: nil, fragment: nil} when is_binary(host) <-
            URI.parse(url) do
       {:ok, url}
     else
-      nil -> {:error, :unsupported_environment}
+      :error -> {:error, :unsupported_environment}
       {:error, _} = error -> error
       _ -> {:error, :terms_unavailable}
     end
@@ -141,13 +151,16 @@ defmodule SecretHub.Core.PKI.ManagedCertificates do
   def create_account(attrs) do
     with :ok <- LaunchProfile.check(:acme),
          true <- attrs["terms_accepted"] == true,
-         directory when is_binary(directory) <- @directories[attrs["environment"]],
+         {:ok, directory} <-
+           Client.directory_url(attrs["environment"], Map.get(attrs, "issuer", "letsencrypt")),
+         {:ok, eab_secret_id} <- account_eab_reference(directory, attrs),
          {:ok, key} <- Keys.generate(),
          {:ok, encrypted} <- encrypt(key.private_key_pem) do
       attrs =
         Map.take(attrs, ~w(name environment contact terms_url))
         |> Map.merge(%{
           "directory_url" => directory,
+          "eab_secret_id" => eab_secret_id,
           "terms_accepted_at" => now(),
           "encrypted_key" => encrypted
         })
@@ -160,7 +173,7 @@ defmodule SecretHub.Core.PKI.ManagedCertificates do
       end)
     else
       false -> {:error, :terms_acceptance_required}
-      nil -> {:error, :unsupported_environment}
+      :error -> {:error, :unsupported_environment}
       error -> error
     end
   end
@@ -169,6 +182,16 @@ defmodule SecretHub.Core.PKI.ManagedCertificates do
     transaction(fn ->
       account = locked!(AcmeAccount, id)
       changes = Map.take(attrs, ~w(enabled))
+
+      changes =
+        if Map.has_key?(attrs, "eab_secret_id") or Map.has_key?(attrs, "eab_secret_path") do
+          case account_eab_reference(account.directory_url, attrs) do
+            {:ok, id} -> Map.put(changes, "eab_secret_id", id)
+            {:error, reason} -> Repo.rollback(reason)
+          end
+        else
+          changes
+        end
 
       accepting_terms = attrs["terms_accepted"] == true and is_binary(attrs["terms_url"])
 
@@ -558,6 +581,39 @@ defmodule SecretHub.Core.PKI.ManagedCertificates do
          do: {:ok, data}
   end
 
+  @doc "Resolves the current encrypted EAB credentials only for account registration."
+  def account_external_binding(%AcmeAccount{directory_url: @zerossl_directory, eab_secret_id: id}) do
+    with {:ok, id} <- usable_eab_reference(id),
+         %{secret_path: path} <- Repo.one(where(credential_secrets_query(), [s], s.id == ^id)),
+         {:ok, data, _} <- Secrets.read_decrypted(path) do
+      validate_external_binding(data)
+    else
+      {:error, reason} when reason in [:sealed, :not_initialized, :vault_unavailable] ->
+        {:error, reason}
+
+      _ ->
+        {:error, :eab_credentials_unavailable}
+    end
+  catch
+    :exit, _ -> {:error, :vault_unavailable}
+  end
+
+  def account_external_binding(%AcmeAccount{}), do: {:ok, nil}
+
+  defp validate_external_binding(%{"kid" => kid, "hmac_key" => key})
+       when is_binary(kid) and byte_size(kid) in 1..1024 and is_binary(key) and
+              byte_size(key) in 1..4096 do
+    case Base.url_decode64(key, padding: false) do
+      {:ok, decoded} when byte_size(decoded) in 16..2048 ->
+        {:ok, %{"kid" => kid, "hmac_key" => key}}
+
+      _ ->
+        {:error, :invalid_external_account_binding}
+    end
+  end
+
+  defp validate_external_binding(_), do: {:error, :invalid_external_account_binding}
+
   defp enqueue_account_registration!(id) do
     args = %{"account_id" => id}
     worker = Styx.Worker.to_string(Worker)
@@ -650,6 +706,36 @@ defmodule SecretHub.Core.PKI.ManagedCertificates do
       order_by: s.secret_path,
       select: %{id: s.id, secret_path: s.secret_path}
     )
+  end
+
+  defp account_eab_reference(@zerossl_directory, %{"eab_secret_path" => path})
+       when is_binary(path) and path != "" do
+    case Repo.one(where(credential_secrets_query(), [s], s.secret_path == ^path)) do
+      %{id: id} -> {:ok, id}
+      nil -> {:error, :eab_secret_not_found}
+    end
+  end
+
+  defp account_eab_reference(@zerossl_directory, %{"eab_secret_path" => _}),
+    do: {:error, :eab_reference_required}
+
+  defp account_eab_reference(@zerossl_directory, attrs),
+    do: usable_eab_reference(attrs["eab_secret_id"])
+
+  defp account_eab_reference(_, attrs) do
+    if Enum.all?(~w(eab_secret_id eab_secret_path), &(Map.get(attrs, &1) in [nil, ""])),
+      do: {:ok, nil},
+      else: {:error, :eab_not_supported}
+  end
+
+  defp usable_eab_reference(id) do
+    with {:ok, id} <- Ecto.UUID.cast(id),
+         %{id: id} <- Repo.one(where(credential_secrets_query(), [s], s.id == ^id)) do
+      {:ok, id}
+    else
+      :error -> {:error, :eab_reference_required}
+      nil -> {:error, :eab_secret_not_found}
+    end
   end
 
   defp resolve_provider_reference(%{"credential_mode" => "aws_environment"} = attrs),

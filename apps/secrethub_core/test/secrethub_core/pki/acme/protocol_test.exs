@@ -180,6 +180,88 @@ defmodule SecretHub.Core.PKI.ACME.ProtocolTest do
              DateTime.add(now, 120)
   end
 
+  test "ZeroSSL binds the public account JWK to newAccount using a nonce-free HS256 JWS" do
+    assert :error = Client.directory_url("staging", "zerossl")
+    assert {:ok, base} = Client.directory_url("production", "zerossl")
+    assert base == "https://acme.zerossl.com/v2/DV90"
+
+    directory = %{
+      "_directory_url" => base,
+      "newAccount" => base <> "/newAccount",
+      "newNonce" => base <> "/newNonce"
+    }
+
+    {:ok, key} = Keys.generate()
+    secret = :crypto.strong_rand_bytes(32)
+    eab = %{"kid" => "test-account", "hmac_key" => Base.url_encode64(secret, padding: false)}
+    parent = self()
+
+    transport = fn method, url, _, body, opts ->
+      send(parent, {method, url, body, Keyword.has_key?(opts, :external_account_binding)})
+      {:ok, %{status: 200, headers: %{"replay-nonce" => ["outer"]}, body: "{}"}}
+    end
+
+    assert {:ok, _} =
+             Client.register_account(directory, key.private_key_pem, [], true,
+               external_account_binding: eab,
+               transport: transport
+             )
+
+    assert_receive {:head, _, _, false}
+    assert_receive {:post, url, body, false}
+    assert url == directory["newAccount"]
+    refute body =~ eab["hmac_key"]
+    {true, payload, _} = JOSE.JWS.verify(JOSE.JWK.from_map(key.public_jwk), JSON.decode!(body))
+    binding = JSON.decode!(payload)["externalAccountBinding"]
+    decode = fn s -> s |> Base.url_decode64!(padding: false) |> JSON.decode!() end
+
+    assert decode.(binding["protected"]) == %{
+             "kid" => "test-account",
+             "alg" => "HS256",
+             "url" => url
+           }
+
+    assert decode.(binding["payload"]) == key.public_jwk
+    input = binding["protected"] <> "." <> binding["payload"]
+
+    assert Base.url_decode64!(binding["signature"], padding: false) ==
+             :crypto.mac(:hmac, :sha256, secret, input)
+  end
+
+  test "missing, invalid and wrong-issuer EAB never reach the transport" do
+    {:ok, base} = Client.directory_url("production", "zerossl")
+    {:ok, le} = Client.directory_url("production")
+    {:ok, key} = Keys.generate()
+    parent = self()
+    transport = fn _, _, _, _, _ -> send(parent, :unexpected_call) end
+
+    eab = %{
+      "kid" => "test-account",
+      "hmac_key" => Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
+    }
+
+    for {issuer, credentials, expected} <- [
+          {base, nil, :external_account_binding_required},
+          {base, %{eab | "hmac_key" => "bad*"}, :invalid_external_account_binding},
+          {base, %{eab | "kid" => ""}, :invalid_external_account_binding},
+          {le, eab, :invalid_external_account_binding}
+        ] do
+      directory = %{
+        "_directory_url" => issuer,
+        "newAccount" => issuer <> "/account",
+        "newNonce" => issuer <> "/nonce"
+      }
+
+      assert {:error, ^expected} =
+               Client.register_account(directory, key.private_key_pem, [], true,
+                 external_account_binding: credentials,
+                 transport: transport
+               )
+    end
+
+    refute_received :unexpected_call
+  end
+
   test "renewal fallback follows actual 90/64/45/6-day lifetimes" do
     start = ~U[2026-10-22 00:00:00Z]
 

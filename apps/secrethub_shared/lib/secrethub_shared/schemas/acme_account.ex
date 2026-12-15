@@ -8,6 +8,7 @@ defmodule SecretHub.Shared.Schemas.AcmeAccount do
     field(:name, :string)
     field(:environment, :string)
     field(:directory_url, :string)
+    field(:eab_secret_id, :binary_id)
     field(:contact, {:array, :string}, default: [])
     field(:terms_url, :string)
     field(:terms_accepted_at, :utc_datetime)
@@ -25,6 +26,7 @@ defmodule SecretHub.Shared.Schemas.AcmeAccount do
       :name,
       :environment,
       :directory_url,
+      :eab_secret_id,
       :contact,
       :terms_url,
       :terms_accepted_at,
@@ -43,5 +45,6 @@ defmodule SecretHub.Shared.Schemas.AcmeAccount do
       :encrypted_key
     ])
     |> validate_inclusion(:environment, ["production", "staging"])
+    |> foreign_key_constraint(:eab_secret_id)
   end
 end
