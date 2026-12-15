@@ -1,7 +1,7 @@
 # Managed public server certificates
 
-SecretHub provides a Mozilla-derived public root catalogue and Let's Encrypt
-ACME v2 DNS-01 certificates through Cloudflare and Route 53. Management remains
+SecretHub provides a Mozilla-derived public root catalogue and manages Let's Encrypt
+and ZeroSSL ACME v2 DNS-01 certificates through Cloudflare and Route 53. Management remains
 behind the existing Caddy mTLS proxy. Internal CA, Agent, application and client
 identity trust are separate; public certificates do not authorize machines.
 
@@ -52,11 +52,12 @@ pinned profile; they never enter production HTTPS or internal identity trust.
 
 ## Account and provider setup
 
-Use `/admin/pki/acme` (or `/admin/api/pki/acme/*`). Choose production or staging
-explicitly and supply contact addresses. The account modal loads the current
+Use `/admin/pki/acme` (or `/admin/api/pki/acme/*`). Select a certificate authority,
+environment and contact addresses. Let's Encrypt supports staging and production.
+ZeroSSL supports production only. The account modal loads the current
 Terms of Service from that environment's official ACME directory and shows a
 link to the actual agreement. Review it and explicitly check acceptance; opening
-the modal, changing environments, or retrying a failed lookup clears acceptance.
+the modal, changing issuers or environments, or retrying a failed lookup clears acceptance.
 The form cannot submit until the current agreement has loaded. Confirming an
 update saves the exact displayed agreement and queues registration for enabled
 accounts, making an existing waiting retry due immediately.
@@ -64,6 +65,16 @@ A changed terms URL fails closed until the operator accepts it again. API
 callers continue to supply the agreement URL with explicit acceptance.
 Account keys are distinct from leaf keys and are encrypted
 with existing Vault primitives. Account-key rollover is outside this version.
+
+For ZeroSSL, obtain External Account Binding (EAB) credentials from ZeroSSL.
+Store `kid` and `hmac_key` (unpadded base64url) together as structured data in an
+encrypted static secret. Select its path in the account form and review the
+separate subscriber agreement. The API accepts `issuer: "zerossl"`,
+`environment: "production"` and either `eab_secret_path` or `eab_secret_id`.
+The path takes precedence. Core stores the reference and reads the current
+value only at registration. Rotate credentials by updating the same secret.
+Keep raw EAB values out of account requests and job arguments. Existing
+accounts and requests without an issuer continue to use Let's Encrypt.
 
 The page shows existing accounts and managed certificates. Use **Add ACME
 account**, **Add managed certificate**, or a row's edit action to open its form

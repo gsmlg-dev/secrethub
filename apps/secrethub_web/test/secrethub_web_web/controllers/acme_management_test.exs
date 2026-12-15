@@ -65,6 +65,47 @@ defmodule SecretHub.Web.AcmeManagementTest do
   end
 
   @tag :database
+  test "ZeroSSL account responses expose only issuer and EAB reference metadata", %{conn: conn} do
+    credential = credential_metadata("pki.zerossl.eab")
+    account = zerossl_account(credential.id)
+
+    response = AcmeController.index(conn, %{})
+
+    assert [%{"issuer" => "zerossl", "eab_secret_id" => secret_id}] =
+             Jason.decode!(response.resp_body)["data"]["accounts"]
+
+    assert secret_id == credential.id
+    refute response.resp_body =~ "encrypted-modal-fixture"
+    refute response.resp_body =~ "encrypted-credential-fixture"
+
+    public =
+      account
+      |> Map.merge(%{kid: "private-kid", hmac_key: "private-hmac", eab: %{secret: "private"}})
+      |> AcmeController.public_account()
+
+    refute Map.has_key?(public, :kid)
+    refute Map.has_key?(public, :hmac_key)
+    refute Map.has_key?(public, :eab)
+
+    response =
+      AcmeController.update_account(build_conn(), %{
+        "id" => account.id,
+        "enabled" => false,
+        "issuer" => "letsencrypt",
+        "environment" => "staging",
+        "directory_url" => "https://attacker.example/directory",
+        "eab_secret_id" => Ecto.UUID.generate()
+      })
+
+    assert response.status == 200
+    saved = Repo.get!(AcmeAccount, account.id)
+    assert saved.directory_url == account.directory_url
+    assert saved.environment == "production"
+    assert saved.eab_secret_id == credential.id
+    refute saved.enabled
+  end
+
+  @tag :database
   test "provider configuration accepts encrypted references without plaintext credentials", %{
     conn: conn
   } do
@@ -591,6 +632,133 @@ defmodule SecretHub.Web.AcmeManagementTest do
   end
 
   @tag :database
+  test "changing issuer clears acceptance and rejects a previous issuer's agreement" do
+    credential_metadata("pki.zerossl.eab")
+    {:noreply, socket} = AcmeLive.handle_event("new_account", %{}, acme_socket())
+
+    {:noreply, socket} =
+      AcmeLive.handle_event(
+        "account_change",
+        %{"account" => %{"environment" => "production"}},
+        socket
+      )
+
+    letsencrypt_key = socket.assigns.account_terms_request_key
+
+    {:noreply, socket} =
+      AcmeLive.handle_async(
+        {:account_terms, letsencrypt_key},
+        {:ok, {:ok, "https://letsencrypt.org/current-terms"}},
+        socket
+      )
+
+    {:noreply, socket} =
+      AcmeLive.handle_event(
+        "account_change",
+        %{"account" => %{"terms_accepted" => "true"}},
+        socket
+      )
+
+    assert socket.assigns.account_form["terms_accepted"] == "true"
+
+    {:noreply, socket} =
+      AcmeLive.handle_event(
+        "account_change",
+        %{
+          "account" => %{
+            "issuer" => "zerossl",
+            "environment" => "staging",
+            "eab_secret_path" => "pki.zerossl.eab",
+            "kid" => "must-never-enter-form",
+            "hmac_key" => "must-never-enter-form",
+            "terms_accepted" => "true"
+          }
+        },
+        socket
+      )
+
+    zerossl_key = socket.assigns.account_terms_request_key
+    refute zerossl_key == letsencrypt_key
+    assert socket.assigns.account_form["environment"] == "production"
+    assert socket.assigns.account_form["terms_accepted"] == "false"
+    assert socket.assigns.account_terms_url == nil
+    assert socket.assigns.account_terms_loading
+
+    {:noreply, socket} =
+      AcmeLive.handle_async(
+        {:account_terms, letsencrypt_key},
+        {:ok, {:ok, "https://letsencrypt.org/current-terms"}},
+        socket
+      )
+
+    assert socket.assigns.account_terms_url == nil
+
+    {:noreply, rejected} =
+      AcmeLive.handle_event("save_account", %{"account" => %{"terms_accepted" => "true"}}, socket)
+
+    assert rejected.assigns.account_error =~ "Load the current"
+    assert Repo.all(AcmeAccount) == []
+
+    {:noreply, socket} =
+      AcmeLive.handle_async(
+        {:account_terms, zerossl_key},
+        {:ok, {:ok, "https://www.sectigo.com/current-terms"}},
+        socket
+      )
+
+    assert socket.assigns.account_form["terms_accepted"] == "false"
+    html = render_component(&AcmeLive.render/1, socket.assigns)
+    assert html =~ ~s(href="https://www.sectigo.com/current-terms")
+    assert html =~ ~s(name="account[eab_secret_path]")
+    assert html =~ ~s(value="pki.zerossl.eab")
+    refute html =~ ~s(value="staging")
+    refute html =~ "must-never-enter-form"
+
+    {:noreply, socket} = AcmeLive.handle_event("close_account_modal", %{}, socket)
+
+    {:noreply, socket} =
+      AcmeLive.handle_async({:account_terms, zerossl_key}, {:exit, :timeout}, socket)
+
+    assert socket.assigns.account_terms_url == nil
+    refute socket.assigns.account_modal_open
+  end
+
+  @tag :database
+  test "editing a ZeroSSL agreement preserves issuer, environment and EAB reference" do
+    credential = credential_metadata("pki.zerossl.eab")
+    account = zerossl_account(credential.id)
+
+    {:noreply, socket} =
+      AcmeLive.handle_event("edit_account", %{"id" => account.id}, acme_socket())
+
+    key = socket.assigns.account_terms_request_key
+    assert socket.assigns.account_form["issuer"] == "zerossl"
+    assert socket.assigns.account_form["environment"] == "production"
+
+    {:noreply, socket} =
+      AcmeLive.handle_event(
+        "account_change",
+        %{
+          "account" => %{
+            "issuer" => "letsencrypt",
+            "environment" => "staging",
+            "eab_secret_path" => "replacement.path"
+          }
+        },
+        socket
+      )
+
+    assert socket.assigns.account_form["issuer"] == "zerossl"
+    assert socket.assigns.account_form["environment"] == "production"
+    assert socket.assigns.account_form["eab_secret_id"] == credential.id
+    assert socket.assigns.account_terms_request_key == key
+    html = render_component(&AcmeLive.render/1, socket.assigns)
+    assert html =~ ~r/<select(?=[^>]*name="account\[issuer\]")(?=[^>]*disabled)[^>]*>/
+    refute html =~ ~s(name="account[eab_secret_path]")
+    refute html =~ "replacement.path"
+  end
+
+  @tag :database
   test "account terms failures are visible and retryable without stale task exits replacing fresh data" do
     {:noreply, socket} = AcmeLive.handle_event("new_account", %{}, acme_socket())
     failed_key = socket.assigns.account_terms_request_key
@@ -923,6 +1091,19 @@ defmodule SecretHub.Web.AcmeManagementTest do
       contact: ["mailto:owner@example.com"],
       terms_url: "https://example.com/terms",
       terms_accepted_at: DateTime.utc_now() |> DateTime.truncate(:second),
+      encrypted_key: "encrypted-modal-fixture"
+    })
+  end
+
+  defp zerossl_account(secret_id) do
+    Repo.insert!(%AcmeAccount{
+      name: "ZeroSSL account",
+      environment: "production",
+      directory_url: "https://acme.zerossl.com/v2/DV90",
+      contact: ["mailto:owner@example.com"],
+      terms_url: "https://www.sectigo.com/current-terms",
+      terms_accepted_at: DateTime.utc_now() |> DateTime.truncate(:second),
+      eab_secret_id: secret_id,
       encrypted_key: "encrypted-modal-fixture"
     })
   end

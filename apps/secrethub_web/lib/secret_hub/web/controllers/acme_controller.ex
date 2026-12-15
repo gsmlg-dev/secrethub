@@ -4,7 +4,7 @@ defmodule SecretHub.Web.AcmeController do
 
   alias SecretHub.Core.PKI.{ManagedCertificates, TrustStores}
 
-  @account_fields ~w(id name environment directory_url contact terms_url terms_accepted_at account_url status enabled last_error inserted_at updated_at)a
+  @account_fields ~w(id name environment directory_url contact terms_url terms_accepted_at account_url status enabled eab_secret_id last_error inserted_at updated_at)a
   @provider_fields ~w(id name provider credential_mode credential_secret_id zones enabled inserted_at updated_at)a
   @managed_fields ~w(id name slug account_id identifiers bindings key_policy configuration_revision publication_sequence enabled current_version_id output_secret_id next_renewal_at last_error inserted_at updated_at)a
   @version_fields ~w(id managed_certificate_id order_id publication_sequence environment fingerprint certificate_pem chain_pem fullchain_pem identifiers not_before not_after key_policy output_secret_id secret_version_number ari renewal_due_at ari_refresh_at quarantined_at revocation_state revocation_reason revocation_next_attempt_at revocation_error inserted_at)a
@@ -157,7 +157,12 @@ defmodule SecretHub.Web.AcmeController do
     end
   end
 
-  def public_account(record), do: Map.take(record, @account_fields)
+  def public_account(record),
+    do:
+      record
+      |> Map.take(@account_fields)
+      |> Map.put(:issuer, ManagedCertificates.account_issuer(record))
+
   def public_provider(record), do: Map.take(record, @provider_fields)
   def public_managed(record), do: Map.take(record, @managed_fields)
   def public_version(record), do: Map.take(record, @version_fields)

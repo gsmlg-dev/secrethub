@@ -522,6 +522,8 @@ defmodule SecretHub.Web.AcmeLive do
     do: "error"
 
   defp account_status_variant(_status), do: "neutral"
+  defp issuer_label("zerossl"), do: "ZeroSSL"
+  defp issuer_label(_issuer), do: "Let's Encrypt"
 
   defp reset_provider_form(socket) do
     socket
@@ -571,28 +573,42 @@ defmodule SecretHub.Web.AcmeLive do
         if String.starts_with?(contact, "mailto:"), do: contact, else: "mailto:" <> contact
       end)
 
-    form
-    |> Map.take(~w(name environment))
-    |> Map.put("terms_url", terms_url)
-    |> Map.put("contact", contacts)
-    |> Map.put("terms_accepted", form["terms_accepted"] == "true")
+    attrs =
+      form
+      |> Map.take(~w(name issuer environment))
+      |> Map.put("terms_url", terms_url)
+      |> Map.put("contact", contacts)
+      |> Map.put("terms_accepted", form["terms_accepted"] == "true")
+
+    if form["issuer"] == "zerossl",
+      do: Map.put(attrs, "eab_secret_path", form["eab_secret_path"]),
+      else: attrs
   end
 
   defp put_account_form(socket, params) do
     params =
       if socket.assigns.account_edit_id,
         do: Map.take(params, ~w(terms_accepted)),
-        else: Map.take(params, ~w(name environment contact terms_accepted))
+        else: Map.take(params, ~w(name issuer environment contact eab_secret_path terms_accepted))
 
     form = Map.merge(socket.assigns.account_form, params)
-    environment_changed = form["environment"] != socket.assigns.account_form["environment"]
+
+    form =
+      if form["issuer"] == "zerossl",
+        do: Map.put(form, "environment", "production"),
+        else: Map.put(form, "eab_secret_path", "")
+
+    issuer_changed =
+      account_terms_identity(form) != account_terms_identity(socket.assigns.account_form)
+
     socket = assign(socket, account_form: form, account_error: nil)
-    if environment_changed, do: load_account_terms(socket), else: socket
+    if issuer_changed, do: load_account_terms(socket), else: socket
   end
 
   defp load_account_terms(socket) do
     environment = socket.assigns.account_form["environment"]
-    key = {environment, make_ref()}
+    issuer = socket.assigns.account_form["issuer"]
+    key = {issuer, environment, make_ref()}
 
     socket
     |> cancel_async({:account_terms, socket.assigns.account_terms_request_key})
@@ -604,12 +620,16 @@ defmodule SecretHub.Web.AcmeLive do
       account_error: nil,
       account_form: Map.put(socket.assigns.account_form, "terms_accepted", "false")
     )
-    |> start_async({:account_terms, key}, fn -> Managed.discover_account_terms(environment) end)
+    |> start_async({:account_terms, key}, fn ->
+      Managed.discover_account_terms(environment, issuer: issuer)
+    end)
   end
 
-  defp current_account_terms_request?(socket, {environment, _} = key) do
+  defp account_terms_identity(form), do: {form["issuer"], form["environment"]}
+
+  defp current_account_terms_request?(socket, {issuer, environment, _} = key) do
     socket.assigns.account_modal_open and key == socket.assigns.account_terms_request_key and
-      environment == socket.assigns.account_form["environment"]
+      {issuer, environment} == account_terms_identity(socket.assigns.account_form)
   end
 
   defp account_terms_ready?(socket) do
@@ -775,8 +795,10 @@ defmodule SecretHub.Web.AcmeLive do
   defp account_defaults,
     do: %{
       "name" => "",
+      "issuer" => "letsencrypt",
       "environment" => "staging",
       "contact" => "",
+      "eab_secret_path" => "",
       "terms_accepted" => "false"
     }
 
@@ -1064,7 +1086,7 @@ defmodule SecretHub.Web.AcmeLive do
       <header class="flex flex-wrap justify-between items-start gap-4">
         <div>
           <h1 class="text-3xl font-bold">Public server certificates</h1><p class="text-on-surface-variant">
-            Let's Encrypt DNS-01 · explicit staging or production accounts · durable renewal and cleanup
+            Let's Encrypt and ZeroSSL DNS-01 · durable renewal and cleanup
           </p>
         </div>
         <div class="flex flex-wrap gap-3">
@@ -1254,7 +1276,9 @@ defmodule SecretHub.Web.AcmeLive do
           </div>
           <div :for={account <- @accounts} class="border-b border-outline-variant py-3 space-y-2">
             <div class="flex flex-wrap items-center gap-2">
-              <p class="font-semibold">{account.name} · {account.environment}</p>
+              <p class="font-semibold">
+                {account.name} · {issuer_label(Managed.account_issuer(account))} · {account.environment}
+              </p>
               <.dm_badge variant={account_status_variant(account.status)} size="sm">
                 {account.status}
               </.dm_badge>
@@ -1315,14 +1339,25 @@ defmodule SecretHub.Web.AcmeLive do
               required
             />
             <.dm_select
+              name="account[issuer]"
+              value={@account_form["issuer"]}
+              label="Certificate authority"
+              disabled={!is_nil(@account_edit_id)}
+              options={[{"letsencrypt", "Let's Encrypt"}, {"zerossl", "ZeroSSL"}]}
+            />
+            <.dm_select
               name="account[environment]"
               value={@account_form["environment"]}
               label="Environment"
               disabled={!is_nil(@account_edit_id)}
-              options={[
-                {"staging", "Staging — test certificates"},
-                {"production", "Production — publicly trusted certificates"}
-              ]}
+              options={
+                if @account_form["issuer"] == "zerossl",
+                  do: [{"production", "Production — publicly trusted certificates"}],
+                  else: [
+                    {"staging", "Staging — test certificates"},
+                    {"production", "Production — publicly trusted certificates"}
+                  ]
+              }
             />
             <.dm_input
               name="account[contact]"
@@ -1331,6 +1366,21 @@ defmodule SecretHub.Web.AcmeLive do
               disabled={!is_nil(@account_edit_id)}
               required
             />
+            <.dm_input
+              :if={@account_form["issuer"] == "zerossl" && is_nil(@account_edit_id)}
+              id="account-eab-secret-path"
+              name="account[eab_secret_path]"
+              value={@account_form["eab_secret_path"]}
+              label="External account binding secret path"
+              list="acme-eab-secret-paths"
+              autocomplete="off"
+              placeholder="Select an existing secret path"
+              helper="Select Structured data containing the ZeroSSL kid and hmac_key."
+              required
+            />
+            <datalist :if={@account_form["issuer"] == "zerossl"} id="acme-eab-secret-paths">
+              <option :for={secret <- @credential_secrets} value={secret.secret_path} />
+            </datalist>
             <div class="space-y-2">
               <p class="font-medium">Current Terms of Service</p>
               <p :if={@account_terms_loading} role="status">Loading the current agreement…</p>
