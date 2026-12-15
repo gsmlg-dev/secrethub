@@ -287,6 +287,67 @@ defmodule SecretHub.Core.PKI.ACME.WorkflowTest do
     assert Agent.get(c.remote, & &1.orders) == 1
   end
 
+  test "authoritative TXT propagation retries on the DNS operation's schedule after successful progress",
+       c do
+    {order, operation} = first_presented_dns(c, "dns-propagation")
+    expected_receipt = operation.receipt
+
+    for {reason, observation} <- [
+          {:nxdomain, {:error, :nxdomain}},
+          {:not_propagated, {:ok, [%{authoritative: true, values: []}]}}
+        ] do
+      opts = Keyword.put(c.opts, :authoritative_resolver, fn _ -> observation end)
+      due_now(order.id)
+      before = ManagedCertificates.now()
+      assert {:snooze, delay} = Workflow.step(order.id, opts)
+      assert delay in 1..30
+
+      current_order = Repo.get!(AcmeOrder, order.id)
+      current_operation = Repo.get!(DNSChallengeOperation, operation.id)
+      assert current_order.state == "running"
+      assert current_order.last_error == %{"code" => to_string(reason)}
+      assert current_order.next_attempt_at == current_operation.next_attempt_at
+      assert DateTime.diff(current_order.next_attempt_at, before) >= 30
+      assert current_operation.state == "presented"
+      assert current_operation.receipt == expected_receipt
+      assert map_size(Agent.get(c.remote, & &1.records)) == 1
+    end
+
+    drive(order.id, c.opts)
+    assert Agent.get(c.remote, & &1.orders) == 1
+    cleanup(order.id, c.opts)
+    assert Agent.get(c.remote, & &1.records) == %{}
+  end
+
+  test "a DNS propagation wait cannot defer checks past the order deadline", c do
+    {order, operation} = first_presented_dns(c, "dns-deadline")
+    deadline = DateTime.add(ManagedCertificates.now(), 10)
+    Repo.update!(Changeset.change(order, deadline_at: deadline))
+    opts = Keyword.put(c.opts, :authoritative_resolver, fn _ -> {:error, :nxdomain} end)
+
+    assert {:snooze, delay} = Workflow.step(order.id, opts)
+    assert delay in 1..10
+    assert Repo.get!(AcmeOrder, order.id).next_attempt_at == deadline
+
+    assert DateTime.compare(
+             Repo.get!(DNSChallengeOperation, operation.id).next_attempt_at,
+             deadline
+           ) ==
+             :gt
+
+    # Simulate the next tick after expiry without waiting for the clock.
+    current = Repo.get!(AcmeOrder, order.id)
+    expired = DateTime.add(ManagedCertificates.now(), -1)
+    Repo.update!(Changeset.change(current, deadline_at: expired, next_attempt_at: expired))
+    Workflow.step(order.id, opts)
+
+    assert %{state: "failed", last_error: %{"code" => "order_deadline"}} =
+             Repo.get!(AcmeOrder, order.id)
+
+    cleanup(order.id, c.opts)
+    assert Agent.get(c.remote, & &1.records) == %{}
+  end
+
   test "acknowledgment intent recovers when the first request never reaches the CA", c do
     {:ok, lost} = Agent.start_link(fn -> false end)
 
@@ -468,6 +529,32 @@ defmodule SecretHub.Core.PKI.ACME.WorkflowTest do
 
   defp due_now(id),
     do: Repo.update_all(from(o in AcmeOrder, where: o.id == ^id), set: [next_attempt_at: nil])
+
+  defp first_presented_dns(context, request_id) do
+    {:ok, order} = ManagedCertificates.request_issue(context.resource.id, request_id)
+    drive_until(order.id, "dns", context.opts)
+
+    operation =
+      Repo.one!(
+        from(d in DNSChallengeOperation, where: d.order_id == ^order.id, order_by: d.id, limit: 1)
+      )
+
+    Repo.update!(
+      Changeset.change(operation, inserted_at: DateTime.add(ManagedCertificates.now(), -60))
+    )
+
+    assert {:snooze, 1} = Workflow.step(order.id, context.opts)
+    assert {:snooze, 1} = Workflow.step(order.id, context.opts)
+    assert %{state: "presented"} = presented = Repo.get!(DNSChallengeOperation, operation.id)
+
+    # The first observation on a real 25-SAN certificate is claim 33.
+    order =
+      Repo.get!(AcmeOrder, order.id)
+      |> Changeset.change(attempts: 32)
+      |> Repo.update!()
+
+    {order, presented}
+  end
 
   defp cleanup(id, opts) do
     for op <- Repo.all(from(d in DNSChallengeOperation, where: d.order_id == ^id)) do

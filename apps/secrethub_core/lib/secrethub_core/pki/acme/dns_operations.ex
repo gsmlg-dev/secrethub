@@ -4,8 +4,9 @@ defmodule SecretHub.Core.PKI.ACME.DNSOperations do
 
   `advance/2` performs one bounded step. The only pinned connection spans a short
   provider mutation/reconciliation critical section. Authoritative propagation
-  queries run after database checkout has ended. Provider receipts survive an
-  order cancellation or a superseded order claim.
+  queries run after database checkout has ended. A propagation wait returns
+  `{:wait, reason, retry_at}` with the persisted retry time. Provider receipts
+  survive an order cancellation or a superseded order claim.
   """
   import Ecto.Query
   alias Ecto.Changeset
@@ -193,6 +194,11 @@ defmodule SecretHub.Core.PKI.ACME.DNSOperations do
       {:ok, :propagated} ->
         finish(operation, %{receipt: receipt, state: "propagated"}, "acme.dns.propagated")
 
+      {:error, reason} when reason in [:nxdomain, :not_propagated] ->
+        with {:ok, updated} <- persist_failure(operation, reason, %{receipt: receipt}) do
+          {:wait, reason, updated.next_attempt_at}
+        end
+
       {:error, reason} ->
         fail(operation, reason, %{receipt: receipt})
     end
@@ -370,20 +376,19 @@ defmodule SecretHub.Core.PKI.ACME.DNSOperations do
   defp fail(operation, reason, attrs \\ %{}) do
     reason = sanitize(reason)
 
-    case persist(
-           operation,
-           Map.merge(
-             %{
-               last_error: %{"reason" => to_string(reason)},
-               next_attempt_at: DateTime.add(ManagedCertificates.now(), 30)
-             },
-             attrs
-           ),
-           nil
-         ) do
+    case persist_failure(operation, reason, attrs) do
       {:ok, _} -> {:error, reason}
       error -> error
     end
+  end
+
+  defp persist_failure(operation, reason, attrs) do
+    defaults = %{
+      last_error: %{"reason" => to_string(reason)},
+      next_attempt_at: DateTime.add(ManagedCertificates.now(), 30)
+    }
+
+    persist(operation, Map.merge(defaults, attrs), nil)
   end
 
   defp persist(operation, attrs, event) do

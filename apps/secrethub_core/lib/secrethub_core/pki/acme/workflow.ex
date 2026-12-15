@@ -30,10 +30,20 @@ defmodule SecretHub.Core.PKI.ACME.Workflow do
 
   defp perform_claimed(order, opts) do
     case advance(order, opts) do
-      {:ok, :published} -> :ok
-      {:ok, _} -> {:snooze, 1}
-      {:wait, retry_at} -> defer(order, :remote_processing, retry_at)
-      {:error, reason} -> handle_error(order, reason)
+      {:ok, :published} ->
+        :ok
+
+      {:ok, _} ->
+        {:snooze, 1}
+
+      {:wait, retry_at} ->
+        defer(order, :remote_processing, retry_at)
+
+      {:wait, reason, retry_at} ->
+        defer(order, reason, Enum.min([retry_at, order.deadline_at], DateTime))
+
+      {:error, reason} ->
+        handle_error(order, reason)
     end
   after
     Repo.update_all(
