@@ -2,6 +2,8 @@
 
 Use the ACME page in the mTLS-protected SecretHub management UI to configure the account, DNS provider and certificate names. Wait for a published certificate version. For each Caddy host, bind an Agent host credential reference to that certificate's output secret and select the `combined_pem` field. Use the binding ID for that host.
 
+For client CA/CRL delivery and Agent-backed HTTP credentials, see [Caddy authentication](caddy-authentication.md).
+
 The Linux Agent release provides these commands for a local service:
 
 ```sh
