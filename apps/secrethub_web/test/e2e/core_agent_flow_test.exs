@@ -1,3 +1,5 @@
+Code.require_file("../../../secrethub_agent/test/support/caddy_http_auth.exs", __DIR__)
+
 defmodule SecretHub.E2E.CoreAgentFlowTest do
   @moduledoc """
   End-to-end test: validates the full SecretHub Core <-> Agent lifecycle.
@@ -26,7 +28,11 @@ defmodule SecretHub.E2E.CoreAgentFlowTest do
     UDSServer
   }
 
+  alias SecretHub.Agent.AccessAudit.Journal
+  alias SecretHub.Agent.CaddyHTTPAuthTest
+  alias SecretHub.Agent.HostCredentials.{HTTPAuth, Provider}
   alias SecretHub.Core.Agents.{ConnectionManager, Enrollment}
+  alias SecretHub.Core.HostCredentials.Management, as: CredentialManagement
   alias SecretHub.Core.PKI.{AppCertificates, CA, CSR, Issuer}
   alias SecretHub.Core.{Agents, Apps, Policies, Secrets, UpgradeGates}
   alias SecretHub.Core.Repo
@@ -765,6 +771,92 @@ defmodule SecretHub.E2E.CoreAgentFlowTest do
     assert [%{version_number: 2}, %{version_number: 1}] = Secrets.list_secret_versions(secret_id)
   end
 
+  @tag :tmp_dir
+  @tag :caddy_http_auth
+  @tag timeout: 120_000
+  @tag skip:
+         if(is_nil(System.get_env("SECRETHUB_TEST_AUTH_CADDY")),
+           do: "requires a Caddy build with the SecretHub HTTP authentication plugin",
+           else: false
+         )
+  test "Caddy uses real Core bindings for authentication, disable and rotation", %{
+    tmp_dir: tmp_dir
+  } do
+    %{certificate: certificate, enrollment: enrollment, tls_private_key: key} =
+      issue_valid_agent_certificate!()
+
+    agent = Agents.get_agent(enrollment.agent_id)
+    password = "e2e-caddy-initial-password"
+    rotated_password = "e2e-caddy-rotated-password"
+    assert {:ok, verifier} = HTTPAuth.hash_password(password)
+    assert {:ok, rotated_verifier} = HTTPAuth.hash_password(rotated_password)
+
+    entries =
+      for mode <- ["basic", "proxy"],
+          do: caddy_auth_binding!(agent, mode, verifier)
+
+    assert {:ok, _} = UpgradeGates.verify_typed_runtime_authorization(actor_id: "operator:e2e")
+    _agent_socket = start_owner_publication!(tmp_dir, enrollment, certificate, key)
+    assert "host_credentials_v1" in Agents.get_agent(enrollment.agent_id).runtime_capabilities
+
+    root =
+      Path.join(System.tmp_dir!(), "shauth_#{Base.url_encode64(:crypto.strong_rand_bytes(9))}")
+
+    directory = Path.join(root, "secrethub-credentials")
+    File.mkdir!(root)
+    on_exit(fn -> File.rm_rf!(root) end)
+    File.chmod!(root, 0o700)
+    File.mkdir!(directory)
+    File.chmod!(directory, 0o700)
+    {:ok, %{uid: uid}} = File.stat("/proc/self")
+
+    config = %{
+      socket_dir: directory,
+      allowed_uids: [uid],
+      endpoints:
+        Enum.map(entries, fn entry ->
+          %{name: entry.mode, entry_id: entry.binding.id, field: "http_#{entry.mode}", units: []}
+        end)
+    }
+
+    start_supervised!({Provider, config: config})
+    binary = System.fetch_env!("SECRETHUB_TEST_AUTH_CADDY")
+
+    for entry <- entries do
+      challenge = if entry.mode == "basic", do: 401, else: 407
+      socket = Path.join(directory, "#{entry.mode}.sock")
+
+      CaddyHTTPAuthTest.run(binary, entry.mode, socket, fn request ->
+        assert request.(nil) == challenge
+        assert request.("wrong-password") == challenge
+        assert request.(password) == 204
+        assert {:ok, _} = CredentialManagement.disable_reference(entry.binding.id, "operator:e2e")
+        assert request.(password) == 503
+        assert {:ok, _} = CredentialManagement.enable_reference(entry.binding.id, "operator:e2e")
+        assert request.(password) == 204
+
+        assert {:ok, _} =
+                 Secrets.update_secret(entry.source.id, %{
+                   "secret_data" => %{
+                     "document" => caddy_auth_document(entry.mode, rotated_verifier)
+                   }
+                 })
+
+        assert request.(password) == challenge
+        assert request.(rotated_password) == 204
+      end)
+    end
+
+    assert {:ok, events} = Journal.batch()
+    assert Enum.any?(events, &(&1["operation"] == "authenticate"))
+    assert Enum.any?(events, &(&1["operation"] == "credential_read"))
+    evidence = Jason.encode!(events)
+    refute evidence =~ password
+    refute evidence =~ rotated_password
+    refute evidence =~ verifier
+    refute evidence =~ rotated_verifier
+  end
+
   # ─── Scenario 8: Health Endpoints ──────────────────────────
 
   test "S8: health endpoints respond" do
@@ -804,6 +896,50 @@ defmodule SecretHub.E2E.CoreAgentFlowTest do
   end
 
   def hold_static_write_ack(_, _, _, _), do: :ok
+
+  defp caddy_auth_binding!(agent, mode, verifier) do
+    path = "e2e.caddy.auth.#{mode}.#{System.unique_integer([:positive])}"
+
+    assert {:ok, source} =
+             Secrets.create_secret(%{
+               name: "E2E Caddy #{mode}",
+               secret_path: path,
+               value_format: "structured",
+               secret_data: %{"document" => caddy_auth_document(mode, verifier)}
+             })
+
+    assert {:ok, binding} =
+             CredentialManagement.bind_reference(
+               agent.id,
+               %{
+                 namespace: "generic",
+                 service: "caddy-#{mode}",
+                 account: "caddy-user",
+                 secret_id: source.id,
+                 value_field: "document"
+               },
+               "operator:e2e"
+             )
+
+    assert {:ok, _} =
+             Policies.create_policy(%{
+               name: path,
+               policy_document: %{
+                 "version" => "1.0",
+                 "allowed_secrets" => [
+                   "host-credentials.#{agent.id}.generic.#{binding.id}",
+                   path
+                 ],
+                 "allowed_operations" => ~w(credential_read read)
+               },
+               entity_bindings: ["agent:" <> agent.id]
+             })
+
+    %{mode: mode, source: source, binding: binding}
+  end
+
+  defp caddy_auth_document(mode, verifier),
+    do: Jason.encode!(%{version: 1, mode: mode, users: %{"caddy-user" => verifier}})
 
   defp start_owner_publication!(tmp_dir, enrollment, certificate, key) do
     {_fixture, port} = start_loopback_agent_endpoint!(tmp_dir)

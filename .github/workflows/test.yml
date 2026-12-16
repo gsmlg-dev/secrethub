@@ -99,10 +99,13 @@ jobs:
       - name: Verify Caddy HTTP authentication over real Agent sockets
         env:
           MIX_ENV: test
+          DATABASE_URL: postgresql://secrethub:secrethub_test_password@localhost:5432/secrethub_test
+          REDIS_URL: redis://localhost:6379
         run: |
           export SECRETHUB_TEST_AUTH_CADDY="$RUNNER_TEMP/caddy-secrethub"
           (cd caddy-secrethub-pki && go build -o "$SECRETHUB_TEST_AUTH_CADDY" ./cmd/caddy)
           mix test --no-start apps/secrethub_agent/test/secrethub_agent/host_credentials_test.exs --only caddy_http_auth
+          mix test apps/secrethub_web/test/e2e/core_agent_flow_test.exs --only caddy_http_auth
 
       - name: Generate coverage report
         if: success()
