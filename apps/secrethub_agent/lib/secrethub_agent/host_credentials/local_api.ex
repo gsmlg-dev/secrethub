@@ -13,6 +13,7 @@ defmodule SecretHub.Agent.HostCredentials.LocalAPI do
   """
   alias SecretHub.Agent.AccessAudit.Journal
   alias SecretHub.Agent.{Cache, Connection}
+  alias SecretHub.Agent.HostCredentials.HTTPAuth
   alias SecretHub.Shared.AccessAudit.Event
   alias SecretHub.Shared.HostCredentials, as: Contract
   alias SecretHub.Shared.StaticSecretWrites
@@ -74,6 +75,102 @@ defmodule SecretHub.Agent.HostCredentials.LocalAPI do
     request = %{"entry_id" => entry_id, "known" => nil}
     admitted(responder, nil, "credential_read", request, ctx, started)
   end
+
+  @doc false
+  def authenticate_http(socket, entry_id, mode, request, ctx) do
+    started = System.monotonic_time(:microsecond)
+
+    attrs =
+      "authenticate"
+      |> attrs(ctx.agent_id, nil)
+      |> Map.put(:secret_path, "caddy.http.#{mode}.#{entry_id}")
+
+    result =
+      http_audited(attrs, fn audit ->
+        decision = http_decision(entry_id, request, ctx, audit.request_id)
+        http_reply(socket, decision, audit, attrs, started)
+      end)
+
+    if result == {:error, :unavailable}, do: :gen_tcp.send(socket, "unavailable\n")
+  end
+
+  defp http_reply(socket, decision, audit, attrs, started) do
+    {outcome, reason} = http_outcome(decision)
+    intent = Map.put(attrs, :phase, "release_intent")
+
+    case Journal.append(audit.reservation, intent) do
+      {:ok, _} ->
+        sent = :gen_tcp.send(socket, Atom.to_string(decision) <> "\n")
+        finish(audit, attrs, sent, outcome, reason, started)
+        :responded
+
+      _ ->
+        {:error, :unavailable}
+    end
+  end
+
+  defp http_decision(entry_id, {:ok, request}, ctx, request_id) do
+    case http_verifier(entry_id, ctx, request_id) do
+      {:ok, value} -> HTTPAuth.verify(value, request)
+      _ -> :unavailable
+    end
+  end
+
+  defp http_decision(_entry_id, _invalid, _ctx, _request_id), do: :deny
+
+  # Read into the verifier process only after the same durable admission and
+  # fresh Core revision decision used by ordinary credential delivery. Neither
+  # the response field nor the credential bytes leave this internal path.
+  defp http_verifier(entry_id, ctx, request_id) do
+    started = System.monotonic_time(:microsecond)
+    attrs = attrs("credential_read", ctx.agent_id, request_id)
+
+    http_audited(attrs, fn audit ->
+      request = %{"entry_id" => entry_id, "known" => nil}
+      http_verifier_result(forward("credential_read", request, audit, ctx), audit, attrs, started)
+    end)
+  catch
+    _, _ -> {:error, :unavailable}
+  end
+
+  defp http_audited(attrs, fun) do
+    case Journal.admit(attrs) do
+      {:ok, audit} ->
+        try do
+          case Journal.append(audit.reservation, Map.put(attrs, :phase, "attempt")) do
+            {:ok, _} -> fun.(audit)
+            _ -> {:error, :unavailable}
+          end
+        after
+          Journal.release(audit.reservation)
+        end
+
+      _ ->
+        {:error, :unavailable}
+    end
+  end
+
+  defp http_verifier_result({:ok, %{"value" => value}, release}, audit, attrs, started) do
+    release = Map.merge(attrs, Map.put(release, :phase, "release_intent"))
+
+    with {:ok, _} <- Journal.append(audit.reservation, release),
+         {:ok, _} <- finish(audit, release, :ok, "success", "allowed", started) do
+      {:ok, value}
+    else
+      _ -> {:error, :unavailable}
+    end
+  end
+
+  defp http_verifier_result({:error, _code, details}, audit, attrs, started) do
+    {outcome, reason} = details.classification
+    failed = attrs |> Map.merge(details) |> Map.delete(:classification)
+    finish(audit, failed, :ok, outcome, reason, started)
+    {:error, :unavailable}
+  end
+
+  defp http_outcome(:allow), do: {"success", "allowed"}
+  defp http_outcome(:deny), do: {"denied", "unauthorized"}
+  defp http_outcome(:unavailable), do: {"error", "authorization_unavailable"}
 
   defp contract(action) do
     if action in StaticSecretWrites.actions(), do: StaticSecretWrites, else: Contract

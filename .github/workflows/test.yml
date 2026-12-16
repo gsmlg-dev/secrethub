@@ -96,6 +96,14 @@ jobs:
         working-directory: caddy-secrethub-pki
         run: go test -v -race ./...
 
+      - name: Verify Caddy HTTP authentication over real Agent sockets
+        env:
+          MIX_ENV: test
+        run: |
+          export SECRETHUB_TEST_AUTH_CADDY="$RUNNER_TEMP/caddy-secrethub"
+          (cd caddy-secrethub-pki && go build -o "$SECRETHUB_TEST_AUTH_CADDY" ./cmd/caddy)
+          mix test --no-start apps/secrethub_agent/test/secrethub_agent/host_credentials_test.exs --only caddy_http_auth
+
       - name: Generate coverage report
         if: success()
         continue-on-error: true

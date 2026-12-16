@@ -351,6 +351,10 @@ jobs:
           cmp rel/agent/overlays/config/agent.example.toml "$agent_config_file"
           _build/prod/rel/secrethub_agent/bin/secrethub_agent config validate "$agent_config_file"
 
+      - name: Check Caddy authentication document pipes (Linux)
+        if: runner.os == 'Linux'
+        run: python3 scripts/verify_caddy_auth_cli.py _build/prod/rel/secrethub_agent/bin/secrethub_agent
+
       - name: Check Agent configuration commands (Windows)
         if: runner.os == 'Windows'
         shell: pwsh

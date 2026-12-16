@@ -379,6 +379,7 @@
             && !(lib.hasPrefix "/nix/store/" path) && !(lib.hasInfix "/../" path)
             && !(lib.hasInfix "/./" path) && !(lib.hasInfix "//" path);
           providersEnabled = cfg.credentialProviders != { };
+          httpProvider = provider: builtins.elem provider.field [ "http_basic" "http_proxy" ];
           # Identifiers only: binding IDs, fields and unit names, never values.
           providerConfig = pkgs.writeText "secrethub-credential-providers.json" (builtins.toJSON {
             socket_dir = credentialSocketDir;
@@ -545,10 +546,11 @@
             credentialProviders = lib.mkOption {
               default = { };
               description = ''
-                systemd LoadCredential= provider sockets served by the Agent
-                under ${credentialSocketDir}/NAME.sock. Each maps to exactly
-                one credential binding ID and field; values are fetched from
-                Core at every service activation and never enter the Nix store.
+                Agent sockets under ${credentialSocketDir}/NAME.sock. Each has
+                a fixed host credential binding authorized by Core on every use.
+                The value and username fields serve systemd LoadCredential=.
+                The http_basic and http_proxy fields verify requests from Caddy
+                and return only a decision. Credential values stay out of Nix.
               '';
               type = lib.types.attrsOf (lib.types.submodule {
                 options = {
@@ -557,7 +559,7 @@
                     description = "Credential binding ID (an identifier, not a value).";
                   };
                   field = lib.mkOption {
-                    type = lib.types.enum [ "value" "username" ];
+                    type = lib.types.enum [ "value" "username" "http_basic" "http_proxy" ];
                     default = "value";
                   };
                   units = lib.mkOption {
@@ -674,11 +676,17 @@
                 message = "services.secrethub-agent.credentialProviders names must match [A-Za-z0-9_.-]{1,64}.";
               }
               {
+                assertion = lib.all (provider: !(httpProvider provider) || provider.units == [ ])
+                  (lib.attrValues cfg.credentialProviders);
+                message = "services.secrethub-agent.credentialProviders cannot apply systemd unit selectors to HTTP authentication sockets.";
+              }
+              {
                 assertion = lib.all (service:
-                  lib.all (provider: cfg.credentialProviders ? ${provider}) (lib.attrValues service.credentials)
+                  lib.all (provider: cfg.credentialProviders ? ${provider} && !(httpProvider cfg.credentialProviders.${provider}))
+                    (lib.attrValues service.credentials)
                   && lib.all (credential: service.credentials ? ${credential}) (lib.attrValues service.environment)
                 ) (lib.attrValues cfg.serviceCredentials);
-                message = "services.secrethub-agent.serviceCredentials must reference configured providers and credentials.";
+                message = "services.secrethub-agent.serviceCredentials must reference configured systemd providers and credentials.";
               }
             ];
 

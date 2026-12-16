@@ -1,7 +1,8 @@
 defmodule SecretHub.Agent.Caddy.CLI do
-  @moduledoc "Offline entry point for the separate local Caddy certificate delivery service."
+  @moduledoc "Offline entry point for Caddy certificate delivery and authentication setup."
 
   alias SecretHub.Agent.Caddy.{Config, Delivery}
+  alias SecretHub.Agent.HostCredentials.HTTPAuth
 
   @spec main([String.t()]) :: no_return()
   def main(args), do: System.halt(run(args))
@@ -17,8 +18,32 @@ defmodule SecretHub.Agent.Caddy.CLI do
     end
   end
 
+  def run(["auth-document", "--mode", mode, "--username", username])
+      when mode in ["basic", "proxy"] do
+    # Read only a bounded pipe. Never accept the password as an argument or
+    # echo it to an interactive terminal. A single final LF is optional.
+    with true <- HTTPAuth.username?(username),
+         {:error, _} <- :io.columns(:standard_io),
+         input when is_binary(input) and byte_size(input) <= 1025 <- IO.read(:stdio, 1026),
+         password = String.replace_suffix(input, "\n", ""),
+         {:ok, verifier} <- HTTPAuth.hash_password(password) do
+      IO.puts(Jason.encode!(%{version: 1, mode: mode, users: %{username => verifier}}))
+      0
+    else
+      _ ->
+        IO.puts(:stderr, "Invalid Caddy authentication input. Pipe one password on stdin.")
+        2
+    end
+  end
+
   def run(_) do
     IO.puts(:stderr, "Usage: secrethub_agent caddy <prepare|sync> --config <file.json>")
+
+    IO.puts(
+      :stderr,
+      "       secrethub_agent caddy auth-document --mode <basic|proxy> --username <name>"
+    )
+
     2
   end
 

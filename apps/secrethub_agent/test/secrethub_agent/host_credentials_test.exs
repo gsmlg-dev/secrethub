@@ -1,13 +1,22 @@
+Code.require_file("../support/caddy_http_auth.exs", __DIR__)
+
 defmodule SecretHub.Agent.HostCredentialsTest do
   use ExUnit.Case, async: false
 
   alias SecretHub.Agent.AccessAudit.Journal
   alias SecretHub.Agent.{Cache, CertVerifier, UDSServer}
+  alias SecretHub.Agent.CaddyHTTPAuthTest
   alias SecretHub.Agent.CredentialCoreFixture
-  alias SecretHub.Agent.HostCredentials.Provider
+  alias SecretHub.Agent.HostCredentials.{HTTPAuth, Provider}
 
   @moduletag :tmp_dir
   @entry "11111111-2222-4333-8444-555555555555"
+
+  setup_all do
+    {:ok, verifier} = HTTPAuth.hash_password("caddy-test-password")
+    {:ok, next_verifier} = HTTPAuth.hash_password("rotated-test-password")
+    %{http_verifier: verifier, next_http_verifier: next_verifier}
+  end
 
   setup %{tmp_dir: dir} do
     {:ok, _} = Application.ensure_all_started(:telemetry)
@@ -263,6 +272,287 @@ defmodule SecretHub.Agent.HostCredentialsTest do
     end
   end
 
+  describe "HTTP authentication provider" do
+    setup %{tmp_dir: dir} do
+      socket_dir = Path.join(short_dir(dir), "secrethub-credentials")
+      File.mkdir_p!(socket_dir)
+      File.chmod!(socket_dir, 0o700)
+
+      config = %{
+        socket_dir: socket_dir,
+        allowed_uids: [current_uid()],
+        endpoints: [
+          %{name: "basic", entry_id: @entry, field: "http_basic", units: []},
+          %{name: "proxy", entry_id: @entry, field: "http_proxy", units: []}
+        ]
+      }
+
+      start_supervised!({Provider, config: config})
+
+      %{
+        basic_socket: Path.join(config.socket_dir, "basic.sock"),
+        proxy_socket: Path.join(config.socket_dir, "proxy.sock")
+      }
+    end
+
+    @tag :caddy_http_auth
+    @tag skip:
+           if(is_nil(System.get_env("SECRETHUB_TEST_AUTH_CADDY")),
+             do: "requires a Caddy build with the SecretHub HTTP authentication plugin",
+             else: false
+           )
+    test "real Caddy challenges, authorizes and honors fresh Core decisions", context do
+      binary = System.fetch_env!("SECRETHUB_TEST_AUTH_CADDY")
+
+      for {mode, path, challenge} <- [
+            {"basic", context.basic_socket, 401},
+            {"proxy", context.proxy_socket, 407}
+          ] do
+        value = http_document(context.http_verifier, mode)
+        reply_with(fn "get", _ -> {:ok, get_response(value, 1, 1)} end)
+
+        CaddyHTTPAuthTest.run(binary, mode, path, fn request ->
+          assert request.(nil) == challenge
+          assert request.("wrong") == challenge
+          assert request.("caddy-test-password") == 204
+          rotated = http_document(context.next_http_verifier, mode)
+          reply_with(fn "get", _ -> {:ok, get_response(rotated, 1, 2)} end)
+          assert request.("caddy-test-password") == challenge
+          assert request.("rotated-test-password") == 204
+          reply_with(fn "get", _ -> {:error, %{"reason" => "FORBIDDEN"}} end)
+          assert request.("rotated-test-password") == 503
+        end)
+      end
+    end
+
+    test "returns a decision and EOF while preserving separate Core and authentication audits",
+         %{basic_socket: path, http_verifier: verifier} do
+      value = http_document(verifier)
+
+      reply_with(fn "get", payload ->
+        assert payload["entry_id"] == @entry
+
+        assert Map.keys(payload) |> Enum.sort() ==
+                 Enum.sort(~w(entry_id known audit_request_id audit_attempt_id))
+
+        {:ok, get_response(value, 1, 1)}
+      end)
+
+      assert http_request(path) == "allow\n"
+      assert {:ok, stat} = File.stat(path)
+      assert Bitwise.band(stat.mode, 0o777) == 0o600
+      await_phases(8)
+      {:ok, events} = Journal.batch()
+
+      assert Enum.count(events, &(&1["operation"] == "authenticate")) == 4
+      assert Enum.count(events, &(&1["operation"] == "credential_read")) == 4
+
+      assert Enum.any?(
+               events,
+               &(&1["operation"] == "authenticate" and &1["outcome"] == "success")
+             )
+
+      refute Jason.encode!(events) =~ "caddy-test-password"
+      refute Jason.encode!(events) =~ verifier
+      refute Jason.encode!(events) =~ "users"
+    end
+
+    test "rejects wrong passwords and unknown usernames with no verifier response",
+         %{basic_socket: path, http_verifier: verifier} do
+      reply_with(fn "get", _ -> {:ok, get_response(http_document(verifier), 1, 1)} end)
+      assert http_request(path, %{"password" => "wrong-test-password"}) == "deny\n"
+      assert http_request(path, %{"username" => "unknown-test-user"}) == "deny\n"
+      await_phases(16)
+      {:ok, events} = Journal.batch()
+
+      assert Enum.count(events, fn event ->
+               event["operation"] == "authenticate" and event["phase"] == "response_sent" and
+                 event["outcome"] == "denied" and event["reason_code"] == "unauthorized"
+             end) == 2
+
+      refute Jason.encode!(events) =~ "unknown-test-user"
+      refute Jason.encode!(events) =~ "wrong-test-password"
+    end
+
+    test "separates basic and proxy modes and never forwards client claims to Core",
+         %{basic_socket: basic, proxy_socket: proxy, http_verifier: verifier} do
+      reply_with(fn "get", _ -> {:ok, get_response(http_document(verifier, "proxy"), 1, 1)} end)
+      assert http_request(proxy, %{"mode" => "proxy"}) == "allow\n"
+
+      reply_with(fn _, _ -> flunk("a mismatched mode must not reach Core") end)
+      assert http_request(basic, %{"mode" => "proxy"}) == "deny\n"
+      assert http_request(proxy) == "deny\n"
+      assert http_request(basic, %{"entry_id" => Ecto.UUID.generate()}) == "deny\n"
+    end
+
+    test "reauthorizes every cached verifier and applies rotation and binding denial",
+         %{basic_socket: path, http_verifier: verifier, next_http_verifier: next_verifier} do
+      value = http_document(verifier)
+      reply_with(fn "get", _ -> {:ok, get_response(value, 1, 4)} end)
+      assert http_request(path) == "allow\n"
+
+      reply_with(fn "get", payload ->
+        assert payload["known"] == %{
+                 "entry_id" => @entry,
+                 "binding_revision" => 1,
+                 "source_revision" => 4
+               }
+
+        {:ok,
+         Map.merge(Map.drop(get_response("", 1, 4), ["value", "username"]), %{
+           "not_modified" => true
+         })}
+      end)
+
+      assert http_request(path) == "allow\n"
+      reply_with(fn "get", _ -> {:ok, get_response(http_document(next_verifier), 1, 5)} end)
+      assert http_request(path) == "deny\n"
+      assert http_request(path, %{"password" => "rotated-test-password"}) == "allow\n"
+
+      reply_with(fn "get", _ -> {:error, %{"reason" => "FORBIDDEN"}} end)
+      assert http_request(path, %{"password" => "rotated-test-password"}) == "unavailable\n"
+
+      reply_with(fn "get", payload ->
+        assert payload["known"] == nil
+        {:ok, %{"not_modified" => true, "entry_id" => @entry}}
+      end)
+
+      assert http_request(path, %{"password" => "rotated-test-password"}) == "unavailable\n"
+    end
+
+    test "fails closed for missing Core, runtime capability and audit admission",
+         %{basic_socket: path, http_verifier: verifier} do
+      reply_with(fn "get", _ -> {:ok, get_response(http_document(verifier), 1, 1)} end)
+      assert http_request(path) == "allow\n"
+
+      reply_with(fn "get", _ -> {:error, :timeout} end)
+      assert http_request(path) == "unavailable\n"
+
+      :ok = UDSServer.configure_runtime("agent-1", 2, [])
+      reply_with(fn _, _ -> flunk("missing capability must not reach Core") end)
+      assert http_request(path) == "unavailable\n"
+
+      :ok = UDSServer.configure_runtime("agent-1", 2, ["host_credentials_v1"])
+      stop_supervised!(Journal)
+      assert http_request(path) == "unavailable\n"
+    end
+
+    test "rejects duplicate keys, overlong frames and idle clients before Core",
+         %{basic_socket: path} do
+      reply_with(fn _, _ -> flunk("invalid frame must not reach Core") end)
+
+      duplicate = ~s({"version":1,"mode":"basic","username":"a","password":"x","password":"y"})
+      assert http_frame(path, duplicate <> "\n") == "deny\n"
+      assert http_frame(path, String.duplicate("x", 8193) <> "\n") == "deny\n"
+      assert http_frame(path, "") == "deny\n"
+
+      {:ok, events} = Journal.batch()
+      assert Enum.all?(events, &(&1["operation"] == "authenticate"))
+    end
+
+    test "validates protocol fields and verifier format strictly", %{http_verifier: verifier} do
+      valid = http_params()
+
+      for change <- [
+            %{"version" => 2},
+            %{"mode" => "proxy"},
+            %{"username" => ""},
+            %{"username" => "colon:user"},
+            %{"username" => "control\nuser"},
+            %{"username" => String.duplicate("u", 129)},
+            %{"password" => ""},
+            %{"password" => "control\rpassword"},
+            %{"password" => String.duplicate("x", 1025)},
+            %{"other" => "value"}
+          ] do
+        frame = Jason.encode!(Map.merge(valid, change)) <> "\n"
+        assert {:error, :invalid_request} = HTTPAuth.parse_request(frame, "basic")
+      end
+
+      assert {:error, :invalid_request} = HTTPAuth.parse_request(Jason.encode!(valid), "basic")
+      assert {:error, :invalid_password} = HTTPAuth.hash_password(<<255>>)
+      assert HTTPAuth.verify(http_document(verifier, "proxy"), valid) == :unavailable
+
+      for value <- [
+            "raw-password",
+            http_document("bcrypt-verifier"),
+            http_document(String.replace(verifier, "$600000$", "$1$")),
+            http_document(String.trim_trailing(verifier, "=")),
+            ~s({"version":1,"mode":"basic","users":{}}),
+            ~s({"version":1,"mode":"basic","users":{"u":"x","u":"y"}})
+          ] do
+        assert HTTPAuth.verify(value, valid) == :unavailable
+      end
+    end
+
+    test "configuration admits compare-only fields with no systemd unit selector" do
+      for field <- ["http_basic", "http_proxy"] do
+        config = %{
+          "socket_dir" => "/run/secrethub-credentials",
+          "providers" => %{"caddy" => %{"entry_id" => @entry, "field" => field}}
+        }
+
+        assert {:ok, %{endpoints: [%{field: ^field}]}} =
+                 Provider.parse_config(Jason.encode!(config))
+
+        bad = put_in(config, ["providers", "caddy", "units"], ["caddy.service"])
+        assert {:error, _} = Provider.parse_config(Jason.encode!(bad))
+        unknown = put_in(config, ["providers", "caddy", "value"], "ignored-value")
+        assert {:error, _} = Provider.parse_config(Jason.encode!(unknown))
+      end
+    end
+
+    test "limits password work globally across independently configured sockets", %{tmp_dir: dir} do
+      stop_supervised!(Provider)
+      owner = self()
+
+      resolver = fn socket, _entry, _field, _ctx ->
+        send(owner, {:auth_worker, self()})
+
+        receive do
+          :release -> :gen_tcp.send(socket, "deny\n")
+        after
+          3000 -> :gen_tcp.send(socket, "unavailable\n")
+        end
+      end
+
+      config = %{
+        socket_dir: short_dir(dir),
+        allowed_uids: [current_uid()],
+        endpoints:
+          Enum.map(
+            ~w(one two three),
+            &%{name: &1, entry_id: @entry, field: "http_basic", units: []}
+          )
+      }
+
+      start_supervised!({Provider, config: config, resolver: resolver})
+
+      clients =
+        for name <- ~w(one one two two),
+            do:
+              Task.async(fn -> http_frame(Path.join(config.socket_dir, name <> ".sock"), "") end)
+
+      workers =
+        for _ <- 1..4 do
+          assert_receive {:auth_worker, worker}, 1000
+          worker
+        end
+
+      assert http_frame(Path.join(config.socket_dir, "three.sock"), "") == "unavailable\n"
+      refute_receive {:auth_worker, _worker}, 100
+      Enum.each(workers, &send(&1, :release))
+      assert Enum.all?(Enum.map(clients, &Task.await(&1, 4000)), &(&1 == "deny\n"))
+    end
+
+    test "cleanup preserves a file replacing the authentication socket", %{basic_socket: path} do
+      File.rename!(path, path <> ".old")
+      File.write!(path, "replacement-file")
+      stop_supervised!(Provider)
+      assert File.read!(path) == "replacement-file"
+    end
+  end
+
   describe "static secret publication" do
     setup do
       :ok = UDSServer.configure_runtime("agent-1", 2, ["host_credentials_v1", "secret_write_v1"])
@@ -350,6 +640,33 @@ defmodule SecretHub.Agent.HostCredentialsTest do
   end
 
   ## Helpers
+
+  defp http_document(verifier, mode \\ "basic"),
+    do: Jason.encode!(%{"version" => 1, "mode" => mode, "users" => %{"caddy-user" => verifier}})
+
+  defp http_params,
+    do: %{
+      "version" => 1,
+      "mode" => "basic",
+      "username" => "caddy-user",
+      "password" => "caddy-test-password"
+    }
+
+  defp http_request(path, changes \\ %{}),
+    do: http_frame(path, Jason.encode!(Map.merge(http_params(), changes)) <> "\n")
+
+  defp http_frame(path, frame) do
+    {:ok, socket} =
+      :gen_tcp.connect(
+        {:local, to_charlist(path)},
+        0,
+        [:binary, packet: :raw, active: false],
+        1000
+      )
+
+    :ok = :gen_tcp.send(socket, frame)
+    read_until_closed(socket, "")
+  end
 
   defp generic,
     do: %{"namespace" => "generic", "service" => "svc", "account" => "u"}

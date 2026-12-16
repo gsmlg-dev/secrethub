@@ -24,17 +24,25 @@ defmodule SecretHub.Agent.HostCredentials.Provider do
        "allowed_uids": [0],
        "providers": {"db-password": {"entry_id": "<uuid>", "field": "value",
                                       "units": ["billing.service"]}}}
+
+  Fields `http_basic` and `http_proxy` create compare-only authentication
+  endpoints with the corresponding fixed mode. They accept a bounded JSON line
+  and return only `allow`, `deny` or `unavailable`, followed by LF and EOF. They
+  cannot carry a systemd unit selector or return the bound verifier. At most two
+  requests run per HTTP endpoint and four run across all HTTP endpoints.
   """
   use GenServer
   require Logger
 
-  alias SecretHub.Agent.HostCredentials.LocalAPI
-  alias SecretHub.Agent.SSH.Identity
+  alias SecretHub.Agent.HostCredentials.{HTTPAuth, LocalAPI}
+  alias SecretHub.Agent.SSH.{Identity, SocketPath}
   alias SecretHub.Agent.UDSServer
   alias SecretHub.Shared.HostCredentials, as: Contract
 
   @name ~r/\A[A-Za-z0-9_.-]{1,64}\z/
   @acceptors 4
+  @http_acceptors 2
+  @http_concurrency 4
 
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
@@ -64,9 +72,13 @@ defmodule SecretHub.Agent.HostCredentials.Provider do
     Enum.reduce_while(providers, {:ok, []}, fn {name, spec}, {:ok, acc} ->
       with true <- Regex.match?(@name, name),
            %{"entry_id" => id, "field" => field} <- spec,
-           true <- Contract.uuid?(id) and field in ["value", "username"],
+           true <-
+             Contract.uuid?(id) and field in ["value", "username", "http_basic", "http_proxy"],
            units when is_list(units) <- Map.get(spec, "units", []),
-           true <- Enum.all?(units, &(is_binary(&1) and byte_size(&1) in 1..256)) do
+           true <- Enum.all?(units, &(is_binary(&1) and byte_size(&1) in 1..256)),
+           true <-
+             not HTTPAuth.field?(field) or
+               (units == [] and Enum.all?(Map.keys(spec), &(&1 in ~w(entry_id field units)))) do
         {:cont, {:ok, [%{name: name, entry_id: id, field: field, units: units} | acc]}}
       else
         _ -> {:halt, {:error, "invalid credential provider #{inspect(name)}"}}
@@ -80,8 +92,9 @@ defmodule SecretHub.Agent.HostCredentials.Provider do
     config = Keyword.fetch!(opts, :config)
     tasks = Keyword.get(opts, :task_supervisor, SecretHub.Agent.HostCredentials.Tasks)
     resolver = Keyword.get(opts, :resolver, &resolve/4)
+    budget = :atomics.new(1, [])
 
-    listeners = Enum.map(config.endpoints, &start_endpoint(&1, config, tasks, resolver))
+    listeners = Enum.map(config.endpoints, &start_endpoint(&1, config, tasks, resolver, budget))
 
     {:ok, %{listeners: listeners}}
   rescue
@@ -92,9 +105,9 @@ defmodule SecretHub.Agent.HostCredentials.Provider do
 
   @impl true
   def terminate(_reason, state) do
-    Enum.each(state.listeners, fn {listener, path} ->
+    Enum.each(state.listeners, fn {listener, path, identity} ->
       :gen_tcp.close(listener)
-      File.rm(path)
+      if identity, do: SocketPath.cleanup(path, identity), else: File.rm(path)
     end)
   end
 
@@ -102,25 +115,28 @@ defmodule SecretHub.Agent.HostCredentials.Provider do
   def format_status(status),
     do: status |> Map.put(:state, :redacted) |> Map.put(:message, :redacted)
 
-  defp start_endpoint(endpoint, config, tasks, resolver) do
+  defp start_endpoint(endpoint, config, tasks, resolver, budget) do
     path = Path.join(config.socket_dir, endpoint.name <> ".sock")
-    {:ok, listener} = listen(path)
+    http? = HTTPAuth.field?(endpoint.field)
+    {:ok, listener} = listen(path, http?)
+    identity = if http?, do: path |> File.lstat!() |> SocketPath.identity()
+    acceptors = if http?, do: @http_acceptors, else: @acceptors
 
-    for _ <- 1..@acceptors do
+    for _ <- 1..acceptors do
       {:ok, _} =
         Task.Supervisor.start_child(tasks, fn ->
-          accept(listener, endpoint, config.allowed_uids, resolver)
+          accept(listener, endpoint, config.allowed_uids, resolver, budget)
         end)
     end
 
-    {listener, path}
+    {listener, path, identity}
   end
 
-  defp listen(path) do
+  defp listen(path, http?) do
     File.mkdir_p!(Path.dirname(path))
-    File.rm(path)
 
-    with {:ok, listener} <-
+    with :ok <- prepare_path(path, http?),
+         {:ok, listener} <-
            :gen_tcp.listen(0, [
              :binary,
              active: false,
@@ -135,21 +151,51 @@ defmodule SecretHub.Agent.HostCredentials.Provider do
     end
   end
 
-  defp accept(listener, endpoint, allowed_uids, resolver) do
+  defp prepare_path(path, true) do
+    case SocketPath.prepare(path) do
+      {:ok, _uid} -> :ok
+      error -> error
+    end
+  end
+
+  defp prepare_path(path, false) do
+    File.rm(path)
+    :ok
+  end
+
+  defp accept(listener, endpoint, allowed_uids, resolver, budget) do
     case :gen_tcp.accept(listener) do
       {:ok, socket} ->
         try do
-          serve(socket, endpoint, allowed_uids, resolver)
+          serve_bounded(socket, endpoint, allowed_uids, resolver, budget)
         catch
-          _, _ -> :ok
+          _, _ -> if HTTPAuth.field?(endpoint.field), do: :gen_tcp.send(socket, "unavailable\n")
         after
           :gen_tcp.close(socket)
         end
 
-        accept(listener, endpoint, allowed_uids, resolver)
+        accept(listener, endpoint, allowed_uids, resolver, budget)
 
       {:error, _} ->
         :ok
+    end
+  end
+
+  # Authentication workers remain separate from ordinary credential providers.
+  # A fixed global budget also bounds expensive password work across endpoints.
+  defp serve_bounded(socket, endpoint, allowed_uids, resolver, budget) do
+    if HTTPAuth.field?(endpoint.field) do
+      count = :atomics.add_get(budget, 1, 1)
+
+      try do
+        if count <= @http_concurrency,
+          do: serve(socket, endpoint, allowed_uids, resolver),
+          else: :gen_tcp.send(socket, "unavailable\n")
+      after
+        :atomics.sub(budget, 1, 1)
+      end
+    else
+      serve(socket, endpoint, allowed_uids, resolver)
     end
   end
 
@@ -162,8 +208,12 @@ defmodule SecretHub.Agent.HostCredentials.Provider do
     else
       error ->
         Logger.warning("Credential provider refused #{endpoint.name}: #{reason(error)}")
+        if HTTPAuth.field?(endpoint.field), do: :gen_tcp.send(socket, "unavailable\n")
     end
   end
+
+  defp resolve(socket, entry_id, field, context) when field in ["http_basic", "http_proxy"],
+    do: HTTPAuth.serve(socket, entry_id, field, context)
 
   defp resolve(socket, entry_id, field, context),
     do: LocalAPI.deliver_raw(socket, entry_id, field, context)

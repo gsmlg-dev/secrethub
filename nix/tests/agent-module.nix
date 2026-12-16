@@ -17,6 +17,19 @@ let
   };
   enabled = (evaluate settings).config;
   service = enabled.systemd.services.secrethub-agent;
+  httpBinding = {
+    entryId = "00000000-0000-4000-8000-000000000001";
+    field = "http_basic";
+  };
+  httpProviders = {
+    reports = httpBinding;
+    outbound = {
+      entryId = "00000000-0000-4000-8000-000000000002";
+      field = "http_proxy";
+    };
+  };
+  httpConfig = (evaluate (settings // { credentialProviders = httpProviders; })).config;
+  httpService = httpConfig.systemd.services.secrethub-agent;
   legacy = (evaluate (settings // { agentId = "old-local-id"; })).config;
   privateCA = (evaluate (settings // {
     hostKeyPath = "/run/keys/ssh-host-key";
@@ -61,6 +74,21 @@ let
   rejected = overrides:
     agentFailures (evaluate (settings // overrides)).config != [ ];
   checks = [
+    (lib.assertMsg (agentFailures httpConfig == [ ]
+      && httpService.environment ? SECRET_HUB_AGENT_CREDENTIAL_PROVIDERS
+      && builtins.elem "secrethub-credentials" httpService.serviceConfig.RuntimeDirectory
+      && httpService.serviceConfig.RuntimeDirectoryMode == "0700")
+      "Caddy decisions require private Agent credential provider sockets")
+    (lib.assertMsg (rejected {
+      credentialProviders.reports = httpBinding // { units = [ "caddy.service" ]; };
+    }) "Decision sockets do not accept systemd credential selectors")
+    (lib.assertMsg (rejected {
+      credentialProviders = httpProviders;
+      serviceCredentials.demo = {
+        credentials.password = "outbound";
+        command = [ "/bin/false" ];
+      };
+    }) "An HTTP authentication decision must never be passed as a service credential")
     (lib.assertMsg (lib.any (package: lib.hasInfix "getent" (toString package)) sshService.path)
       "The hardened Agent must retain its NSS lookup executable")
     (lib.assertMsg (rejected { ssh.lookup.enable = true; ssh.sourceUsers = [ "nobody" ]; })
