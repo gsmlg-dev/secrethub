@@ -6,9 +6,7 @@ Caddy can consume the Agent's signed client CA and CRL bundle for mTLS, or ask a
 
 The installed binary must include the modules required by its configuration. Check with `caddy list-modules` for `tls.client_auth.verifier.secrethub_client_auth`, `http.handlers.secrethub_client_auth` and, for HTTP credentials on Linux, `http.handlers.secrethub_http_auth`.
 
-[TODO(upstream): gsmlg-ci/caddy#1](https://github.com/gsmlg-ci/caddy/issues/1) tracks inclusion of these modules in the production Caddy build. A successful local plugin test does not establish that a deployed Caddy contains them. Keep existing authentication in place until the published package and target binary have been verified.
-
-[TODO(upstream): gsmlg-dev/caddy-plugins#2](https://github.com/gsmlg-dev/caddy-plugins/issues/2) tracks native SecretHub delegation in the production forward-proxy handler. That handler currently requires its own static users and `Proxy-Authorization`. The SecretHub HTTP handler consumes that header after successful verification, so placing it before the existing forward proxy cannot complete this integration. Wait for the upstream delegation feature before switching production forward-proxy authentication.
+The [GSMLG Caddy distribution v2.11.9-gsmlg.1](https://github.com/gsmlg-ci/caddy/releases/tag/v2.11.9-gsmlg.1) includes the client PKI modules and Linux HTTP authentication. Its [forward proxy v0.1.0-rc.2](https://github.com/gsmlg-dev/caddy-plugins/tree/v0.1.0-rc.2/forwardproxy) supports native SecretHub delegation. Use SecretHub Agent v1.0.0-rc.42 or a compatible release. Confirm the installed binary and verify the new credentials before switching a live site.
 
 ## Prepare the client CA and CRL bundle
 
@@ -38,7 +36,7 @@ admin.example.org {
 
 The verifier checks the signed bundle, pinned CA, CRL validity and revocation state. It persists generation and CRL-number watermarks to reject rollback. It loads CRL updates without a Caddy restart. Caddy's file trust pool is loaded when the TLS configuration is provisioned, so changing the CA requires a coordinated configuration reload and client migration. Preserve both the Agent and Caddy watermarks across restarts.
 
-In the infrastructure `nix-config` module, `GaoOS.apps.caddy.managedCertificates.clientAuthCAFingerprints."admin.example.org"` selects this mode for an existing virtual-host selector. It requires the plugin, a prepared valid bundle and root Caddy access to the Agent's private state. The same selector cannot also use `clientAuthTrustKeys`. Enabling the option is an authentication transition that must be verified with an authorized client, a missing certificate, an unrelated CA and a revoked certificate.
+In the infrastructure `nix-config` module, `GaoOS.apps.caddy.managedCertificates.clientAuthCAFingerprints."admin.example.org"` selects this mode for an existing virtual-host selector. All selected sites must pin the same CA. The module exposes the signed bundle to Caddy and the delivery commands through a read-only mount at `/run/secrethub-caddy-client-auth`. The mTLS-only service uses `CAP_DAC_READ_SEARCH` to access the bundle. Keep the original Agent state private. The same selector cannot also use `clientAuthTrustKeys`. Enabling the option is an authentication transition that must be verified with an authorized client, a missing certificate, an unrelated CA and a revoked certificate.
 
 ## Create HTTP verifier documents
 
@@ -92,6 +90,8 @@ services.secrethub-agent.credentialProviders = {
 
 HTTP providers return decisions and cannot be used as `serviceCredentials` or systemd `LoadCredential` values. Leave their `units` lists empty. The NixOS module permits only UID 0 to connect. Caddy therefore needs root access for this configuration. The Agent may retain its unprivileged dynamic UID. Each socket is mode 0600 in the Agent-owned mode-0700 `/run/secrethub-credentials` directory. Caddy verifies the socket path, ownership and server UID through `SO_PEERCRED`, and the Agent independently verifies Caddy's peer UID. Keep these checks and directory permissions intact.
 
+In GaoOS `nix-config`, explicitly enable `GaoOS.apps.caddy.agentHTTPAuth` for direct access to the HTTP provider sockets. The root Caddy unit otherwise lacks permission to connect. This option grants `CAP_DAC_OVERRIDE`, which also bypasses file permissions on other visible paths. Review all providers and the service sandbox before enabling it. Defining a provider alone leaves Caddy's permissions unchanged.
+
 ## Place the HTTP handler before the protected service
 
 Use an explicitly ordered `route` so authentication runs before the downstream handler. Preserve the site's existing TLS configuration and use HTTPS for client credentials.
@@ -110,7 +110,25 @@ reports.example.org {
 }
 ```
 
-Proxy mode uses the same directive with `mode proxy` and `socket /run/secrethub-credentials/forward-proxy.sock`. Integrate it with a forward-proxy handler only once that handler supports the upstream delegation contract linked above. The SecretHub handler supplies an authentication decision and does not implement CONNECT or traffic forwarding itself.
+## Delegate authentication inside the forward proxy
+
+Use the following handler in the existing TLS proxy route. Keep the site's hostname, protocols and destination restrictions. Choose either static `basic_auth` accounts or `secrethub_auth`. Mixing them is rejected. A separate preceding authentication handler would consume the proxy header before the forwarder receives it.
+
+```caddyfile
+forward_proxy proxy.example.org {
+	secrethub_auth {
+		socket /run/secrethub-credentials/forward-proxy.sock
+		realm Proxy
+		timeout 5s
+	}
+	protocols h3 h2
+	ports 80 443
+}
+```
+
+The proxy requests a decision before dialing for HTTP or CONNECT. An already established tunnel remains open when a binding is disabled. See the [complete example](https://github.com/gsmlg-ci/caddy/blob/v2.11.9-gsmlg.1/examples/Caddyfile.secrethub) for separate site and proxy routes.
+
+## Check authentication results
 
 | Result | Basic mode | Proxy mode |
 | --- | --- | --- |
