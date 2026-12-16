@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -389,11 +390,50 @@ func runtimeTLSRequest(address string, config *tls.Config) (tls.ConnectionState,
 	return connection.ConnectionState(), err
 }
 
+// LoadFromDisk renames the watermark before syncing its directory and
+// publishing the snapshot. Only an unlocked watermark proves the writer
+// has finished the update.
+func readRuntimeWatermark(path string) ([]byte, error) {
+	lock, err := os.Open(path + ".lock")
+	if err != nil {
+		return nil, err
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(path)
+}
+
+func TestRuntimeWatermarkWaitsForPublication(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "watermark.json")
+	lock, err := os.Create(path + ".lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readRuntimeWatermark(path); !errors.Is(err, syscall.EWOULDBLOCK) {
+		t.Fatalf("watermark visible during publication: %v", err)
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := readRuntimeWatermark(path); err != nil || string(data) != "{}" {
+		t.Fatalf("cannot read published watermark: %v", err)
+	}
+}
+
 func waitForRuntimeWatermark(t *testing.T, path string, generation int64) {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		data, err := os.ReadFile(path)
+		data, err := readRuntimeWatermark(path)
 		var watermark PersistentWatermark
 		if err == nil && json.Unmarshal(data, &watermark) == nil &&
 			watermark.HighestSeenGeneration == generation && watermark.HighestSeenCRLNumber == generation {
