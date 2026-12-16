@@ -353,23 +353,23 @@ defmodule SecretHub.Agent.Caddy.Delivery do
   end
 
   defp probe(site, expected, deadline) do
-    remaining = deadline - System.monotonic_time(:millisecond)
-
-    if remaining <= 0 do
+    if remaining_ms(deadline) == 0 do
       {:error, :probe_failed}
     else
-      case probe_once(site, expected, min(remaining, 1_000)) do
+      case probe_once(site, expected, deadline) do
         :ok ->
           :ok
 
         _ ->
-          Process.sleep(min(remaining, 50))
+          Process.sleep(min(remaining_ms(deadline), 50))
           probe(site, expected, deadline)
       end
     end
   end
 
-  defp probe_once(site, expected, timeout) do
+  defp remaining_ms(deadline), do: max(deadline - System.monotonic_time(:millisecond), 0)
+
+  defp probe_once(site, expected, deadline) do
     options = [
       verify: :verify_peer,
       active: false,
@@ -401,7 +401,7 @@ defmodule SecretHub.Agent.Caddy.Delivery do
            to_charlist(site.connect_host),
            site.port,
            options ++ trust ++ identity,
-           timeout
+           min(remaining_ms(deadline), 1_000)
          ) do
       {:ok, socket} ->
         try do
@@ -414,7 +414,9 @@ defmodule SecretHub.Agent.Caddy.Delivery do
                  ) do
             # TLS 1.3 can expose the verified server leaf before the server's
             # client-auth decision arrives. Check the response on this socket.
-            :ssl.recv(socket, 0, timeout)
+            # A cold upstream can take several seconds to answer HEAD. Reconnecting
+            # after one second can cancel that same upstream request on every retry.
+            :ssl.recv(socket, 0, remaining_ms(deadline))
             |> probe_response(site.expect_client_certificate_required)
           else
             _ -> {:error, :probe_failed}

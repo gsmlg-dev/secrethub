@@ -197,6 +197,70 @@ defmodule SecretHub.Agent.Caddy.DeliveryTest do
     refute File.exists?(Path.join(config.directory, "current"))
   end
 
+  test "sync waits for a slow HEAD response without reloading a healthy listener", ctx do
+    pem = material(ctx)
+    server = source(ctx.json["socket_path"], fn _ -> {:ok, pem} end)
+    on_exit(fn -> stop_source(server) end)
+    assert {:ok, config} = Config.parse(%{ctx.json | "timeout_ms" => 4_000})
+    assert {:ok, %{fingerprints: fingerprints}} = Delivery.prepare(config)
+    current = Path.join(config.directory, "current")
+    generation = File.read_link!(current)
+    assert {:ok, _} = Application.ensure_all_started(:ssl)
+
+    assert {:ok, listener} =
+             :ssl.listen(0,
+               mode: :binary,
+               packet: :line,
+               active: false,
+               ip: {127, 0, 0, 1},
+               certfile: to_charlist(Path.join(current, "site/fullchain.pem")),
+               keyfile: to_charlist(Path.join(current, "site/key.pem"))
+             )
+
+    assert {:ok, {_, port}} = :ssl.sockname(listener)
+    parent = self()
+
+    responder =
+      spawn(fn ->
+        with {:ok, transport} <- :ssl.transport_accept(listener, 5_000),
+             {:ok, socket} <- :ssl.handshake(transport, 5_000) do
+          try do
+            request = :ssl.recv(socket, 0, 5_000)
+            Process.sleep(1_400)
+
+            response =
+              :ssl.send(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+              )
+
+            send(parent, {:slow_head_response, request, response})
+          after
+            :ssl.close(socket)
+          end
+        end
+      end)
+
+    on_exit(fn ->
+      :ssl.close(listener)
+      if Process.alive?(responder), do: Process.exit(responder, :kill)
+    end)
+
+    [site] = config.certificates
+
+    config = %{
+      config
+      | certificates: [%{site | port: port}],
+        reload_command: [System.find_executable("false")]
+    }
+
+    started = System.monotonic_time(:millisecond)
+    assert {:ok, %{status: :adopted, fingerprints: ^fingerprints}} = Delivery.sync(config)
+    assert System.monotonic_time(:millisecond) - started >= 1_400
+    assert_receive {:slow_head_response, {:ok, "HEAD / HTTP/1.1\r\n"}, :ok}, 1_000
+    assert File.read_link!(current) == generation
+  end
+
   @tag skip:
          if(is_nil(@caddy),
            do: "set SECRETHUB_TEST_CADDY to run real Caddy adoption",
