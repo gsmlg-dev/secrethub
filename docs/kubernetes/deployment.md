@@ -12,7 +12,82 @@ This profile uses the Linux host SecretHub Agent and a dedicated Secrets Store C
 
 An API CNAME or IP needs to match the API server's TLS certificate. An unavailable reviewer credential, disabled binding, unavailable Core, or sealed Vault blocks Mount even if the provider Version RPC succeeds.
 
-## Install the pinned chart
+## Install through GitOps
+
+Use **one** owner for the driver. For a Flux-managed cluster, render the following two
+resource sets into the cluster repository. For a Helm-managed cluster, use the next
+section instead. Both paths use the same chart, values and admission policies.
+
+The renderer needs Helm 3, curl, tar, sha256sum, jq and Kislyuk yq. It checks the
+upstream archive digest and the rendered driver profile. It makes no cluster changes.
+Run `infrastructure/kubernetes/test-gitops.sh` with kubectl to check the k0s
+profile and exact admission policies after a local Kustomize build.
+Run the shared-driver preflight **before the first reconciliation**. Check that no
+unprepared Node already has the driver label.
+
+```sh
+set -eu
+assets=infrastructure/kubernetes
+NODE=t430
+KUBELET_ROOT="$("$assets/preflight.sh" kubelet-root "$(pgrep -x kubelet)")"
+server_version="$(kubectl version -o json | jq -er '.serverVersion.gitVersion')"
+kubectl config current-context
+kubectl get nodes -l secrethub.dev/csi-node=true
+"$assets/preflight.sh" before-install "$NODE"
+out="$(mktemp -d)"
+"$assets/render-gitops.sh" driver "$server_version" "$KUBELET_ROOT" > "$out/driver.yaml"
+"$assets/render-gitops.sh" demo "$NODE" > "$out/demo.yaml"
+"$assets/preflight.sh" rendered "$out/driver.yaml" "$KUBELET_ROOT"
+```
+
+Register `driver.yaml` in the infrastructure controllers Kustomization and the
+optional `demo.yaml` in the dependent infrastructure configs Kustomization. The
+first owns the system namespace, CRDs, driver and admission policies. The second
+creates the restricted example namespace and ServiceAccount once. For multiple
+nodes, render the complete intended list in one invocation, for example
+`"$assets/render-gitops.sh" demo t430 ms04 > "$out/demo.yaml"`. Each
+`secrethub-reviewer-<node>` gets a separate binding limited to its own Node
+and the example namespace. Retain existing node names when expanding a
+pruning GitOps installation. Neither file creates a consumer,
+an application Secret, a reviewer certificate or a Node label. Do not include the
+disposable audit policy in either Kustomization.
+
+After reconciliation, use `kubectl -n secrethub-demo get sa secrethub-example -o jsonpath='{.metadata.uid}'`
+for the [Core workload binding](core-operator.md). Once the admission policies
+have been type-checked, verify the installation before enabling the first Node.
+The DaemonSet stays at zero desired Pods until a prepared Node is labelled.
+
+```sh
+"$assets/preflight.sh" before-enable "$KUBELET_ROOT" "secrethub-reviewer-$NODE"
+"$assets/test-admission.sh"
+```
+
+On the prepared Node, verify the Agent socket and reviewer first, then enable
+scheduling and verify the live installation.
+
+```sh
+set -eu
+sudo test -S /run/secrethub-csi-providers/secrethub.sock
+kubectl label node "$NODE" secrethub.dev/csi-node=true
+kubectl -n secrethub-csi-system rollout status daemonset/secrethub-csi-driver --timeout=180s
+"$assets/preflight.sh" after-install "$KUBELET_ROOT" "secrethub-reviewer-$NODE"
+```
+
+For an existing installation, keep the shared driver in place. Repeat host
+preparation, Core node binding and the checks above for each added node.
+Verify the Node UID using its own reviewer and a reachable API server with a
+matching TLS certificate. Only label the node after the host socket is ready.
+Pin a test Pod to each prepared node in turn and check both an authorized
+mount and a denial. A Ready DaemonSet counts only the nodes matching its
+selector. Compare that set with the intended inventory and CSINode registrations.
+
+Follow [Mount and refresh](#mount-and-refresh) after the Core grants and source
+are ready. For rollback, drain consumers and audit evidence as described below,
+then revert the GitOps registrations in reverse order. Check for other consumers
+before pruning the CRDs or namespaces. A rendered installation has no Helm release
+to uninstall.
+
+## Install the pinned chart with Helm
 
 Use Helm 3, kubectl, jq, and the jq-based `yq` from the Kislyuk project. Run the following from the repository root. Set `NODE` and `KUBELET_ROOT` to the verified host values. Run the shared-driver check before creating profile resources. Label only nodes prepared with a host Agent and the stable provider directory.
 
