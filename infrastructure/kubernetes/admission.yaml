@@ -47,7 +47,7 @@ spec:
         operations: ["CREATE", "UPDATE"]
         resources: ["pods"]
   validations:
-    - expression: >-
+    - expression: |-
         !has(object.spec.volumes) || object.spec.volumes.all(v,
           !has(v.csi) || v.csi.driver != "secrets-store.csi.k8s.io" ||
           (has(v.csi.readOnly) && v.csi.readOnly &&

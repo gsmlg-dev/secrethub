@@ -105,11 +105,11 @@ check_no_native_secret_grants() {
 
 check_admission() {
   local name="$1" intended
-  intended="$(yq -c --arg name "$name" '
-    select(.kind == "ValidatingAdmissionPolicy" and .metadata.name == $name) | .spec
-  ' "$here/admission.yaml")"
+  intended="$(yq -c 'select(.kind == "ValidatingAdmissionPolicy")' "$here/admission.yaml" |
+    jq -ce --arg name "$name" 'select(.metadata.name == $name) | .spec')"
   kube get validatingadmissionpolicy "$name" -o json | jq -e --argjson intended "$intended" '
     .spec.failurePolicy == "Fail" and .status.typeChecking != null
+    and .status.observedGeneration == .metadata.generation
     and ((.status.typeChecking.expressionWarnings // []) | length == 0)
     and .spec.validations == $intended.validations
     and (.spec.matchConditions // []) == ($intended.matchConditions // [])
@@ -129,8 +129,8 @@ check_admission() {
     die 'Admission policy binding is absent or does not enforce denial.'
 }
 
-after_install() {
-  local root="$1" reviewer="${2:-secrethub-reviewer}" namespace node_names driver candidates
+check_installation() {
+  local root="$1" reviewer="$2" namespace namespaces driver candidates
   check_kubelet_root "$root"
   candidates="$(driver_daemonsets)"
   jq -e --arg namespace "$driver_namespace" --arg name "$driver_daemonset" \
@@ -139,10 +139,7 @@ after_install() {
 
   {
     kube get csidriver "$driver_name" -o json
-    kube -n "$driver_namespace" get daemonset "$driver_daemonset" -o json |
-      jq -e 'select(.status.desiredNumberScheduled > 0
-        and .status.numberReady == .status.desiredNumberScheduled
-        and .status.updatedNumberScheduled == .status.desiredNumberScheduled)'
+    kube -n "$driver_namespace" get daemonset "$driver_daemonset" -o json
     kube -n "$driver_namespace" get serviceaccount "$driver_account" -o json
     kube get clusterrole secretproviderclasses-role -o json
   } | jq -se --arg kubelet_root "$root" -f "$here/driver-profile.jq" >/dev/null ||
@@ -150,13 +147,6 @@ after_install() {
 
   check_admission secrethub-reference-only-class
   check_admission secrethub-read-only-volumes
-
-  node_names="$(kube get nodes -l "$node_selector" -o json | jq -er '.items[].metadata.name')"
-  while IFS= read -r node; do
-    kube get csinode "$node" -o json | jq -e --arg driver "$driver_name" \
-      'any(.spec.drivers[]?; .name == $driver)' >/dev/null ||
-      die "Kubelet has not registered the driver on $node."
-  done <<< "$node_names"
 
   driver="system:serviceaccount:$driver_namespace:$driver_account"
   kube --as="$reviewer" --as-group=system:authenticated auth can-i create \
@@ -168,11 +158,42 @@ after_install() {
       --as-group=system:serviceaccounts --as-group="system:serviceaccounts:$driver_namespace"
     check_no_native_secret_grants "$namespace" "$reviewer" --as-group=system:authenticated
   done <<< "$namespaces"
+}
+
+before_enable() {
+  check_installation "$1" "${2:-secrethub-reviewer}"
+  kube get nodes -l "$node_selector" -o json | jq -e '.items | length == 0' >/dev/null ||
+    die 'A Node already has the CSI label. Use after-install to check an active driver.'
+  kube -n "$driver_namespace" get daemonset "$driver_daemonset" -o json |
+    jq -e '.status.observedGeneration == .metadata.generation
+      and .status.desiredNumberScheduled == 0 and .status.currentNumberScheduled == 0
+      and .status.numberMisscheduled == 0' >/dev/null ||
+    die 'The driver has not reconciled to zero scheduled nodes.'
+  kube get csinodes -o json | jq -e --arg driver "$driver_name" \
+    'all(.items[].spec.drivers[]?; .name != $driver)' >/dev/null ||
+    die 'A kubelet already has a Secrets Store CSI registration.'
+  printf '%s\n' 'Driver configuration, admission and permissions verified. No nodes enabled.'
+}
+
+after_install() {
+  local node_names node
+  kube -n "$driver_namespace" get daemonset "$driver_daemonset" -o json |
+    jq -e '.status.desiredNumberScheduled > 0
+      and .status.numberReady == .status.desiredNumberScheduled
+      and .status.updatedNumberScheduled == .status.desiredNumberScheduled' >/dev/null ||
+    die 'The driver must be active and ready on at least one prepared node.'
+  check_installation "$1" "${2:-secrethub-reviewer}"
+  node_names="$(kube get nodes -l "$node_selector" -o json | jq -er '.items[].metadata.name')"
+  while IFS= read -r node; do
+    kube get csinode "$node" -o json | jq -e --arg driver "$driver_name" \
+      'any(.spec.drivers[]?; .name == $driver)' >/dev/null ||
+      die "Kubelet has not registered the driver on $node."
+  done <<< "$node_names"
   printf '%s\n' 'Dedicated driver, kubelet registration, admission and native Secret permissions verified.'
 }
 
 usage() {
-  die 'Usage: preflight.sh kubelet-root PID | reviewer-rbac NODE [NAMESPACE [REVIEWER]] | rendered YAML KUBELET_ROOT | before-install [NODE] | after-install KUBELET_ROOT [REVIEWER]'
+  die 'Usage: preflight.sh kubelet-root PID | reviewer-rbac NODE [NAMESPACE [REVIEWER]] | rendered YAML KUBELET_ROOT | before-install [NODE] | before-enable KUBELET_ROOT [REVIEWER] | after-install KUBELET_ROOT [REVIEWER]'
 }
 
 command_name="${1:-}"
@@ -183,6 +204,7 @@ case "$command_name" in
   reviewer-rbac) [[ "$#" -ge 1 && "$#" -le 3 ]] || usage; render_reviewer "$@" ;;
   rendered) [[ "$#" == 2 ]] || usage; check_rendered "$@" ;;
   before-install) [[ "$#" -le 1 ]] || usage; before_install "$@" ;;
+  before-enable) [[ "$#" -ge 1 && "$#" -le 2 ]] || usage; before_enable "$@" ;;
   after-install) [[ "$#" -ge 1 && "$#" -le 2 ]] || usage; after_install "$@" ;;
   *) usage ;;
 esac
