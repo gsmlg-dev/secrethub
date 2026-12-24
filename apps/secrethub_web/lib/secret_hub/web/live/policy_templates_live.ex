@@ -153,29 +153,11 @@ defmodule SecretHub.Web.PolicyTemplatesLive do
                 <button
                   type="button"
                   phx-click="preview_template"
+                  aria-label={"Preview #{template.display_name}"}
                   phx-value-template={template.name}
                   class="inline-flex items-center px-3 py-2 border border-outline-variant shadow-sm text-sm font-medium rounded-md text-on-surface bg-surface-container hover:bg-surface-container-low"
                 >
-                  <svg
-                    class="h-5 w-5"
-                    xmlns="http://www.w3.org/2000/svg"
-                    fill="none"
-                    viewBox="0 0 24 24"
-                    stroke="currentColor"
-                  >
-                    <path
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                      stroke-width="2"
-                      d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"
-                    />
-                    <path
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                      stroke-width="2"
-                      d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"
-                    />
-                  </svg>
+                  <.dm_icon name="ui:eye" class="h-5 w-5" />
                 </button>
               </div>
             </div>
@@ -198,16 +180,10 @@ defmodule SecretHub.Web.PolicyTemplatesLive do
               <button
                 type="button"
                 phx-click="close_preview"
+                aria-label="Close template preview"
                 class="text-on-surface-variant hover:text-on-surface-variant"
               >
-                <svg class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    stroke-width="2"
-                    d="M6 18L18 6M6 6l12 12"
-                  />
-                </svg>
+                <.dm_icon name="ui:close" class="h-6 w-6" />
               </button>
             </div>
 

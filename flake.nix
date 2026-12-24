@@ -48,7 +48,7 @@
           mixDeps = beamPackages.fetchMixDeps {
             pname = "secrethub-mix-deps";
             inherit version src;
-            sha256 = "sha256-sWVOyYalvGWQjdFJsnrdwYB5HYcKpAOgcOi3dAMVIdg=";
+            sha256 = "sha256-IczNYDt8kzmB99H+sIzKGah9cc2NhiFhBFNTa9hIZA8=";
             mixEnv = "prod";
           };
 
@@ -104,13 +104,11 @@
                 cp -r ${npmCache}/. "$NPM_EX_CACHE_DIR/"
                 chmod -R u+w "$NPM_EX_CACHE_DIR"
 
-                # fetchMixDeps strips Git metadata; bypass the metadata check
-                # while using the already locked and compiled dependencies.
-                mix do deps.loadpaths --no-deps-check, npm.ci
+                mix npm.ci
                 elixir -pa "_build/prod/lib/*/ebin" nix/prepare-tailwind-runtime.exs ${./nix/tailwind-runtime.json}
-                mix do deps.loadpaths --no-deps-check, compile --no-deps-check, duskmoon_bundler.build secrethub_web --tailwind
+                mix do compile, duskmoon_bundler.build secrethub_web --tailwind
                 cd apps/secrethub_web
-                mix do deps.loadpaths --no-deps-check, phx.digest --no-compile
+                mix phx.digest --no-compile
                 cd ../..
               '';
             };

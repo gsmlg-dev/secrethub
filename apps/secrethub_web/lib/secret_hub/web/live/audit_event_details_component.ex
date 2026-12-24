@@ -20,17 +20,11 @@ defmodule SecretHub.Web.AuditEventDetailsComponent do
           <h3 class="text-lg font-semibold text-on-surface">Audit Event Details</h3>
           <button
             phx-click="close"
+            aria-label="Close audit event details"
             phx-target={@myself}
             class="text-on-surface-variant hover:text-on-surface-variant"
           >
-            <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                stroke-width="2"
-                d="M6 18L18 6M6 6l12 12"
-              />
-            </svg>
+            <.dm_icon name="ui:close" class="w-6 h-6" />
           </button>
         </div>
 
@@ -211,7 +205,7 @@ defmodule SecretHub.Web.AuditEventDetailsComponent do
               </div>
               <div class="mt-4">
                 <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-success/10 text-success">
-                  ✓ Chain Integrity Verified
+                  <.dm_icon name="ui:check" class="inline size-4" /> Chain Integrity Verified
                 </span>
               </div>
             </div>

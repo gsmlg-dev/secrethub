@@ -111,7 +111,7 @@ defmodule SecretHub.Web.TrustStoresLive do
                 <label for="root-query" class="sr-only">Search roots</label>
                 <span class="input-wrapper input-affix-wrapper w-full">
                   <span class="input-prefix" aria-hidden="true">
-                    <.icon name="hero-magnifying-glass" class="size-4" />
+                    <.dm_icon name="ui:search" class="size-4" />
                   </span>
                   <input
                     id="root-query"

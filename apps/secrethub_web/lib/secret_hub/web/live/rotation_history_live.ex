@@ -245,7 +245,7 @@ defmodule SecretHub.Web.RotationHistoryLive do
                 <div class="data-grid-row-actions">
                   <.grid_action
                     label="Details"
-                    icon="hero-eye"
+                    icon="ui:eye"
                     phx-click="view_details"
                     phx-value-id={record.id}
                   />

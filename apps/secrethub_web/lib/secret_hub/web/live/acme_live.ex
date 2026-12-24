@@ -888,11 +888,11 @@ defmodule SecretHub.Web.AcmeLive do
           <div class="data-grid-toolbar-settings">
             <div class="data-grid-toolbar-actions" role="group" aria-label="DNS provider actions">
               <.dm_btn phx-click="refresh" variant="ghost" shape="square" size="sm" title="Refresh">
-                <.dm_mdi name="refresh" class="size-4" />
+                <.dm_icon name="ui:refresh" class="size-4" />
                 <span class="sr-only">Refresh</span>
               </.dm_btn>
               <.dm_btn phx-click="new_provider" variant="primary" size="sm" disabled={!@acme_enabled}>
-                <.dm_mdi name="plus" class="size-4" /> Add DNS provider
+                <.dm_icon name="ui:add" class="size-4" /> Add DNS provider
               </.dm_btn>
             </div>
           </div>
@@ -1112,11 +1112,11 @@ defmodule SecretHub.Web.AcmeLive do
               aria-label="Managed certificate actions"
             >
               <.dm_btn phx-click="refresh" variant="ghost" shape="square" size="sm" title="Refresh">
-                <.dm_mdi name="refresh" class="size-4" />
+                <.dm_icon name="ui:refresh" class="size-4" />
                 <span class="sr-only">Refresh</span>
               </.dm_btn>
               <.dm_btn phx-click="new_managed" variant="primary" size="sm" disabled={!@acme_enabled}>
-                <.dm_mdi name="plus" class="size-4" /> Add managed certificate
+                <.dm_icon name="ui:add" class="size-4" /> Add managed certificate
               </.dm_btn>
             </div>
           </div>

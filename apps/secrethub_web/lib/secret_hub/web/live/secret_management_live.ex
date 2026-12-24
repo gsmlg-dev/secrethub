@@ -256,7 +256,7 @@ defmodule SecretHub.Web.SecretManagementLive do
             >
               <span class="input-wrapper input-affix-wrapper w-full">
                 <span class="input-prefix" aria-hidden="true">
-                  <.icon name="hero-magnifying-glass" class="size-4" />
+                  <.dm_icon name="ui:search" class="size-4" />
                 </span>
                 <input
                   id="secret-search-input"
@@ -285,7 +285,7 @@ defmodule SecretHub.Web.SecretManagementLive do
         <div class="data-grid-toolbar-settings">
           <div class="data-grid-toolbar-actions">
             <.dm_btn id="new-secret-button" variant="primary" size="sm" phx-click="new_secret">
-              <:prefix><.dm_mdi name="plus" class="size-4" /></:prefix>
+              <:prefix><.dm_icon name="ui:add" class="size-4" /></:prefix>
               New Secret
             </.dm_btn>
           </div>
@@ -348,7 +348,7 @@ defmodule SecretHub.Web.SecretManagementLive do
                   phx-click="edit_secret"
                   phx-value-id={secret.id}
                 >
-                  <.dm_mdi name="pencil-outline" class="size-4" />
+                  <.dm_icon name="ui:edit" class="size-4" />
                 </.dm_btn>
                 <.dm_btn
                   variant="ghost"
@@ -360,7 +360,7 @@ defmodule SecretHub.Web.SecretManagementLive do
                   phx-value-id={secret.id}
                   data-confirm={"Delete #{secret.name}?"}
                 >
-                  <.dm_mdi name="delete-outline" class="size-4" />
+                  <.dm_icon name="ui:trash" class="size-4" />
                 </.dm_btn>
               </div>
             </td>
@@ -368,7 +368,7 @@ defmodule SecretHub.Web.SecretManagementLive do
         </tbody>
       </table>
       <:empty :if={@total == 0}>
-        <.dm_mdi name="key-outline" aria-hidden="true" />
+        <.dm_icon name="ui:key" />
         <p>{if @secrets == [], do: "No secrets yet.", else: "No secrets match your filters."}</p>
       </:empty>
       <:footer>

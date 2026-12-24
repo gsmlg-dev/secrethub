@@ -172,7 +172,7 @@ defmodule SecretHub.Web.DynamicPostgreSQLConfigLive do
             <div class="data-grid-toolbar-settings">
               <div class="data-grid-toolbar-actions">
                 <button type="button" phx-click="new_role" class="btn btn-primary btn-sm">
-                  <.icon name="hero-plus" class="size-4" /> New Role
+                  <.dm_icon name="ui:add" class="size-4" /> New Role
                 </button>
               </div>
             </div>
@@ -228,13 +228,13 @@ defmodule SecretHub.Web.DynamicPostgreSQLConfigLive do
                     <div class="data-grid-row-actions">
                       <.grid_action
                         label="Edit"
-                        icon="hero-pencil-square"
+                        icon="ui:edit"
                         phx-click="edit_role"
                         phx-value-role={role.name}
                       />
                       <.grid_action
                         label="Delete"
-                        icon="hero-trash"
+                        icon="ui:trash"
                         class="text-error"
                         phx-click="delete_role"
                         phx-value-role={role.name}

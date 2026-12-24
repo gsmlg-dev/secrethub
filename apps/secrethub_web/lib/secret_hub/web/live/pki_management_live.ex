@@ -260,40 +260,40 @@ defmodule SecretHub.Web.PKIManagementLive do
 
       <nav class="flex flex-wrap gap-2" aria-label="PKI sections">
         <.dm_link navigate={~p"/admin/pki"} class={tab_class(@active_section, "overview")}>
-          <.dm_mdi name="chart-box-outline" class="h-4 w-4" /> Overview
+          <.dm_icon name="ui:chart-pie" class="h-4 w-4" /> Overview
         </.dm_link>
         <.dm_link navigate={~p"/admin/pki/ca"} class={tab_class(@active_section, "cas")}>
-          <.dm_mdi name="shield-key-outline" class="h-4 w-4" /> CA List
+          <.dm_icon name="ui:shield-key" class="h-4 w-4" /> CA List
         </.dm_link>
         <.dm_link
           navigate={~p"/admin/pki/certificates"}
           class={tab_class(@active_section, "certificates")}
         >
-          <.dm_mdi name="certificate-outline" class="h-4 w-4" /> Certificate List
+          <.dm_icon name="ui:certificate" class="h-4 w-4" /> Certificate List
         </.dm_link>
         <.dm_link
           navigate={~p"/admin/pki/certificates/issue"}
           class={tab_class(@active_section, "issue_certificate")}
         >
-          <.dm_mdi name="file-sign" class="h-4 w-4" /> Issue Certificate
+          <.dm_icon name="ui:file-signature" class="h-4 w-4" /> Issue Certificate
         </.dm_link>
         <.dm_link navigate={~p"/admin/pki/csr"} class={tab_class(@active_section, "csr")}>
-          <.dm_mdi name="file-document-edit-outline" class="h-4 w-4" /> CSR Management
+          <.dm_icon name="ui:file-edit" class="h-4 w-4" /> CSR Management
         </.dm_link>
         <.dm_link
           navigate={~p"/admin/pki/csr/upload"}
           class={tab_class(@active_section, "upload_csr")}
         >
-          <.dm_mdi name="upload" class="h-4 w-4" /> Upload CSR
+          <.dm_icon name="ui:upload" class="h-4 w-4" /> Upload CSR
         </.dm_link>
         <.dm_link navigate={~p"/admin/pki/search"} class={tab_class(@active_section, "search")}>
-          <.dm_mdi name="magnify" class="h-4 w-4" /> Search
+          <.dm_icon name="ui:search" class="h-4 w-4" /> Search
         </.dm_link>
         <.dm_link
           navigate={~p"/admin/pki/analytics"}
           class={tab_class(@active_section, "analytics")}
         >
-          <.dm_mdi name="chart-line" class="h-4 w-4" /> Analytics
+          <.dm_icon name="ui:chart-line" class="h-4 w-4" /> Analytics
         </.dm_link>
       </nav>
 
@@ -375,22 +375,22 @@ defmodule SecretHub.Web.PKIManagementLive do
       <div class="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
         <.dm_card shadow="sm">
           <.dm_stat title="Total Certificates" value={Integer.to_string(@stats.total)}>
-            <:icon><.dm_mdi name="certificate-outline" class="h-6 w-6" /></:icon>
+            <:icon><.dm_icon name="ui:certificate" class="h-6 w-6" /></:icon>
           </.dm_stat>
         </.dm_card>
         <.dm_card shadow="sm">
           <.dm_stat title="Active" value={Integer.to_string(@stats.active)} color="success">
-            <:icon><.dm_mdi name="check-circle-outline" class="h-6 w-6" /></:icon>
+            <:icon><.dm_icon name="ui:check-circle" class="h-6 w-6" /></:icon>
           </.dm_stat>
         </.dm_card>
         <.dm_card shadow="sm">
           <.dm_stat title="Revoked" value={Integer.to_string(@stats.revoked)} color="error">
-            <:icon><.dm_mdi name="cancel" class="h-6 w-6" /></:icon>
+            <:icon><.dm_icon name="ui:block" class="h-6 w-6" /></:icon>
           </.dm_stat>
         </.dm_card>
         <.dm_card shadow="sm">
           <.dm_stat title="PKI Events" value={Integer.to_string(@event_stats.total_events)}>
-            <:icon><.dm_mdi name="timeline-text-outline" class="h-6 w-6" /></:icon>
+            <:icon><.dm_icon name="ui:timeline" class="h-6 w-6" /></:icon>
           </.dm_stat>
         </.dm_card>
       </div>
@@ -431,7 +431,7 @@ defmodule SecretHub.Web.PKIManagementLive do
             aria-label="Certificate authority actions"
           >
             <.dm_btn navigate={~p"/admin/pki/ca/new"} variant="primary" size="sm">
-              <.dm_mdi name="shield-plus-outline" class="size-4" /> New CA
+              <.dm_icon name="ui:shield-add" class="size-4" /> New CA
             </.dm_btn>
           </div>
         </div>
@@ -462,7 +462,7 @@ defmodule SecretHub.Web.PKIManagementLive do
               size="sm"
               title="View certificate authority"
             >
-              <.dm_mdi name="eye-outline" class="size-4" />
+              <.dm_icon name="ui:eye" class="size-4" />
               <span class="sr-only">View certificate authority</span>
             </.dm_btn>
             <.dm_btn
@@ -472,7 +472,7 @@ defmodule SecretHub.Web.PKIManagementLive do
               size="sm"
               title="View certificate revocation list"
             >
-              <.dm_mdi name="file-document-outline" class="size-4" />
+              <.dm_icon name="ui:file-text" class="size-4" />
               <span class="sr-only">View certificate revocation list</span>
             </.dm_btn>
           </div>
@@ -567,7 +567,7 @@ defmodule SecretHub.Web.PKIManagementLive do
             />
           </form>
           <.dm_btn navigate={~p"/admin/pki/certificates/issue"} variant="primary" size="sm">
-            <.dm_mdi name="file-sign" class="size-4" /> Issue Certificate
+            <.dm_icon name="ui:file-signature" class="size-4" /> Issue Certificate
           </.dm_btn>
         </div>
       </:toolbar>
@@ -637,7 +637,7 @@ defmodule SecretHub.Web.PKIManagementLive do
                 phx-click="view_certificate"
                 phx-value-cert_id={cert.id}
               >
-                <.dm_mdi name="eye-outline" class="size-4" /> View Details
+                <.dm_icon name="ui:eye" class="size-4" /> View Details
               </.dm_btn>
               <%= if is_client_auth_cert?(cert) do %>
                 <.dm_btn
@@ -645,7 +645,7 @@ defmodule SecretHub.Web.PKIManagementLive do
                   variant="ghost"
                   size="xs"
                 >
-                  <.dm_mdi name="shield-key-outline" class="size-4" /> Client Auth PKI
+                  <.dm_icon name="ui:shield-key" class="size-4" /> Client Auth PKI
                 </.dm_btn>
               <% else %>
                 <%= if !cert.revoked and cert.cert_type not in [:root_ca, :intermediate_ca] do %>
@@ -658,7 +658,7 @@ defmodule SecretHub.Web.PKIManagementLive do
                     phx-value-cert_id={cert.id}
                     data-confirm="Are you sure you want to revoke this certificate?"
                   >
-                    <.dm_mdi name="cancel" class="size-4" /> Revoke
+                    <.dm_icon name="ui:block" class="size-4" /> Revoke
                   </.dm_btn>
                 <% end %>
                 <.dm_btn
@@ -669,7 +669,7 @@ defmodule SecretHub.Web.PKIManagementLive do
                   phx-click="request_remove_certificate"
                   phx-value-cert_id={cert.id}
                 >
-                  <.dm_mdi name="trash-can-outline" class="size-4" /> Remove
+                  <.dm_icon name="ui:trash" class="size-4" /> Remove
                 </.dm_btn>
               <% end %>
             <% end %>
@@ -712,7 +712,7 @@ defmodule SecretHub.Web.PKIManagementLive do
             navigate={~p"/admin/pki/csr/upload"}
             class="mt-4 inline-flex items-center gap-2 rounded-md border border-outline-variant px-3 py-2 text-sm text-on-surface"
           >
-            <.dm_mdi name="upload" class="h-4 w-4" /> Upload CSR
+            <.dm_icon name="ui:upload" class="h-4 w-4" /> Upload CSR
           </.dm_link>
         </div>
       </div>
@@ -774,7 +774,7 @@ defmodule SecretHub.Web.PKIManagementLive do
               type="submit"
               class="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-content"
             >
-              <.dm_mdi name="file-sign" class="h-4 w-4" /> Issue Certificate
+              <.dm_icon name="ui:file-signature" class="h-4 w-4" /> Issue Certificate
             </button>
           </div>
         </form>
@@ -811,7 +811,7 @@ defmodule SecretHub.Web.PKIManagementLive do
         navigate={~p"/admin/pki/certificates"}
         class="inline-flex items-center gap-1 text-sm text-primary"
       >
-        <.dm_mdi name="arrow-left" class="h-4 w-4" /> Certificate List
+        <.dm_icon name="ui:arrow-left" class="h-4 w-4" /> Certificate List
       </.dm_link>
       <.dm_card shadow="sm">
         <:title>Certificate Details</:title>
@@ -822,7 +822,7 @@ defmodule SecretHub.Web.PKIManagementLive do
               navigate={~p"/admin/pki/client-auth"}
               class="inline-flex items-center gap-1 rounded border border-primary px-2 py-1 text-xs text-primary"
             >
-              <.dm_mdi name="shield-key-outline" class="h-4 w-4" /> Open Client Auth PKI
+              <.dm_icon name="ui:shield-key" class="h-4 w-4" /> Open Client Auth PKI
             </.link>
           </div>
         <% end %>
@@ -909,7 +909,7 @@ defmodule SecretHub.Web.PKIManagementLive do
         <form id={@id} phx-change="search_certificates" class="data-grid-search" role="search">
           <span class="input-wrapper input-affix-wrapper w-full">
             <span class="input-prefix" aria-hidden="true">
-              <.icon name="hero-magnifying-glass" class="size-4" />
+              <.dm_icon name="ui:search" class="size-4" />
             </span>
             <input
               type="search"
@@ -933,7 +933,7 @@ defmodule SecretHub.Web.PKIManagementLive do
         navigate={~p"/admin/pki/ca"}
         class="inline-flex items-center gap-1 text-sm text-primary"
       >
-        <.dm_mdi name="arrow-left" class="h-4 w-4" /> CA List
+        <.dm_icon name="ui:arrow-left" class="h-4 w-4" /> CA List
       </.dm_link>
 
       <.dm_card shadow="sm">
@@ -947,14 +947,14 @@ defmodule SecretHub.Web.PKIManagementLive do
             phx-click="new_root_ca"
             class={ca_type_button_class(@ca_form_type, :root)}
           >
-            <.dm_mdi name="plus" class="h-4 w-4" /> Generate Root CA
+            <.dm_icon name="ui:add" class="h-4 w-4" /> Generate Root CA
           </button>
           <button
             type="button"
             phx-click="new_intermediate_ca"
             class={ca_type_button_class(@ca_form_type, :intermediate)}
           >
-            <.dm_mdi name="source-branch-plus" class="h-4 w-4" /> Generate Intermediate CA
+            <.dm_icon name="ui:branch-add" class="h-4 w-4" /> Generate Intermediate CA
           </button>
         </div>
 
@@ -1050,8 +1050,13 @@ defmodule SecretHub.Web.PKIManagementLive do
       <div class="max-h-[90vh] w-full max-w-4xl overflow-y-auto rounded-lg border border-outline-variant bg-surface-container shadow-xl">
         <div class="flex items-center justify-between border-b border-outline-variant px-6 py-4">
           <h3 class="text-lg font-medium text-on-surface">Certificate Details</h3>
-          <button type="button" phx-click="close_certificate_details" class="text-on-surface-variant">
-            <.dm_mdi name="close" class="h-6 w-6" />
+          <button
+            type="button"
+            phx-click="close_certificate_details"
+            aria-label="Close certificate details"
+            class="text-on-surface-variant"
+          >
+            <.dm_icon name="ui:close" class="h-6 w-6" />
           </button>
         </div>
 
@@ -1063,7 +1068,7 @@ defmodule SecretHub.Web.PKIManagementLive do
                 navigate={~p"/admin/pki/client-auth"}
                 class="inline-flex items-center gap-1 rounded border border-primary px-2 py-1 text-xs text-primary"
               >
-                <.dm_mdi name="shield-key-outline" class="h-4 w-4" /> Open Client Auth PKI
+                <.dm_icon name="ui:shield-key" class="h-4 w-4" /> Open Client Auth PKI
               </.link>
             </div>
           <% end %>

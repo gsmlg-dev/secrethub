@@ -99,7 +99,7 @@ defmodule SecretHub.Web.AdminDashboardLive do
           <:title>
             <div class="flex items-center gap-3">
               <div class="p-2 rounded-lg bg-primary/10 text-primary">
-                <.dm_mdi name="shield-lock" class="w-6 h-6" color="currentcolor" />
+                <.dm_icon name="ui:shield-lock" class="w-6 h-6" />
               </div>
               <span>Total Secrets</span>
             </div>
@@ -111,7 +111,7 @@ defmodule SecretHub.Web.AdminDashboardLive do
           <:title>
             <div class="flex items-center gap-3">
               <div class="p-2 rounded-lg bg-success/10 text-success">
-                <.dm_mdi name="server" class="w-6 h-6" color="currentcolor" />
+                <.dm_icon name="ui:server" class="w-6 h-6" />
               </div>
               <span>Active Agents</span>
             </div>
@@ -123,7 +123,7 @@ defmodule SecretHub.Web.AdminDashboardLive do
           <:title>
             <div class="flex items-center gap-3">
               <div class="p-2 rounded-lg bg-tertiary/10 text-tertiary">
-                <.dm_mdi name="clock-outline" class="w-6 h-6" color="currentcolor" />
+                <.dm_icon name="ui:clock" class="w-6 h-6" />
               </div>
               <span>System Uptime</span>
             </div>
@@ -137,7 +137,7 @@ defmodule SecretHub.Web.AdminDashboardLive do
           <:title>
             <div class="flex items-center gap-3">
               <div class="p-2 rounded-lg bg-warning/10 text-warning">
-                <.dm_mdi name="database" class="w-6 h-6" color="currentcolor" />
+                <.dm_icon name="ui:database" class="w-6 h-6" />
               </div>
               <span>Storage Used</span>
             </div>
@@ -191,7 +191,7 @@ defmodule SecretHub.Web.AdminDashboardLive do
                     <div class="data-grid-row-actions">
                       <.grid_action
                         label="Disconnect"
-                        icon="hero-bolt-slash"
+                        icon="ui:connection-off"
                         class="text-error"
                         phx-click="disconnect_agent"
                         phx-value-agent-id={agent.id}
@@ -211,7 +211,7 @@ defmodule SecretHub.Web.AdminDashboardLive do
         <.dm_card>
           <:title>
             <div class="flex items-center gap-2">
-              <.dm_mdi name="cog" class="w-5 h-5" />
+              <.dm_icon name="ui:settings" class="w-5 h-5" />
               <span>Maintenance</span>
             </div>
           </:title>
@@ -238,7 +238,7 @@ defmodule SecretHub.Web.AdminDashboardLive do
         <.dm_card>
           <:title>
             <div class="flex items-center gap-2">
-              <.dm_mdi name="file-document-outline" class="w-5 h-5" />
+              <.dm_icon name="ui:file-text" class="w-5 h-5" />
               <span>Data Management</span>
             </div>
           </:title>
@@ -255,7 +255,7 @@ defmodule SecretHub.Web.AdminDashboardLive do
         <.dm_card>
           <:title>
             <div class="flex items-center gap-2">
-              <.dm_mdi name="chart-bar" class="w-5 h-5" />
+              <.dm_icon name="ui:chart-bar" class="w-5 h-5" />
               <span>Quick Stats</span>
             </div>
           </:title>

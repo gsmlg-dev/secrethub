@@ -244,21 +244,7 @@ defmodule SecretHub.Web.EngineConfigurationLive do
 
         <div class="flex gap-2">
           <.link navigate={~p"/admin/dashboard"} class="btn btn-outline">
-            <svg
-              xmlns="http://www.w3.org/2000/svg"
-              class="h-5 w-5"
-              fill="none"
-              viewBox="0 0 24 24"
-              stroke="currentColor"
-            >
-              <path
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                stroke-width="2"
-                d="M10 19l-7-7m0 0l7-7m-7 7h18"
-              />
-            </svg>
-            Back to Dashboard
+            <.dm_icon name="ui:arrow-left" class="h-5 w-5" /> Back to Dashboard
           </.link>
 
           <button
@@ -276,19 +262,7 @@ defmodule SecretHub.Web.EngineConfigurationLive do
 
       <%= if @error do %>
         <div class="alert alert-error mb-6">
-          <svg
-            xmlns="http://www.w3.org/2000/svg"
-            class="stroke-current shrink-0 h-6 w-6"
-            fill="none"
-            viewBox="0 0 24 24"
-          >
-            <path
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              stroke-width="2"
-              d="M10 14l2-2m0 0l2-2m-2 2l-2-2m2 2l2 2m7-2a9 9 0 11-18 0 9 9 0 0118 0z"
-            />
-          </svg>
+          <.dm_icon name="ui:close-circle" class="shrink-0 h-6 w-6" />
           <span>{@error}</span>
         </div>
       <% end %>
@@ -335,39 +309,13 @@ defmodule SecretHub.Web.EngineConfigurationLive do
             class="flex items-center justify-between p-4 border border-outline-variant rounded-lg hover:bg-surface-container-low transition"
           >
             <div class="flex items-center">
-              <svg
-                class="h-8 w-8 text-error mr-3"
-                fill="none"
-                stroke="currentColor"
-                viewBox="0 0 24 24"
-                xmlns="http://www.w3.org/2000/svg"
-              >
-                <path
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  stroke-width="2"
-                  d="M12 4v16m8-8H4"
-                />
-              </svg>
+              <.dm_icon name="ui:add" class="h-8 w-8 text-error mr-3" />
               <div>
                 <div class="text-sm font-medium text-on-surface">Add Redis Engine</div>
                 <div class="text-xs text-on-surface-variant">Dynamic ACL users</div>
               </div>
             </div>
-            <svg
-              class="h-5 w-5 text-on-surface-variant"
-              fill="none"
-              stroke="currentColor"
-              viewBox="0 0 24 24"
-              xmlns="http://www.w3.org/2000/svg"
-            >
-              <path
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                stroke-width="2"
-                d="M9 5l7 7-7 7"
-              />
-            </svg>
+            <.dm_icon name="ui:chevron-right" class="h-5 w-5 text-on-surface-variant" />
           </.link>
 
           <.link
@@ -375,39 +323,13 @@ defmodule SecretHub.Web.EngineConfigurationLive do
             class="flex items-center justify-between p-4 border border-outline-variant rounded-lg hover:bg-surface-container-low transition"
           >
             <div class="flex items-center">
-              <svg
-                class="h-8 w-8 text-warning mr-3"
-                fill="none"
-                stroke="currentColor"
-                viewBox="0 0 24 24"
-                xmlns="http://www.w3.org/2000/svg"
-              >
-                <path
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  stroke-width="2"
-                  d="M12 4v16m8-8H4"
-                />
-              </svg>
+              <.dm_icon name="ui:add" class="h-8 w-8 text-warning mr-3" />
               <div>
                 <div class="text-sm font-medium text-on-surface">Add AWS Engine</div>
                 <div class="text-xs text-on-surface-variant">STS temporary credentials</div>
               </div>
             </div>
-            <svg
-              class="h-5 w-5 text-on-surface-variant"
-              fill="none"
-              stroke="currentColor"
-              viewBox="0 0 24 24"
-              xmlns="http://www.w3.org/2000/svg"
-            >
-              <path
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                stroke-width="2"
-                d="M9 5l7 7-7 7"
-              />
-            </svg>
+            <.dm_icon name="ui:chevron-right" class="h-5 w-5 text-on-surface-variant" />
           </.link>
 
           <button
@@ -415,20 +337,7 @@ defmodule SecretHub.Web.EngineConfigurationLive do
             class="flex items-center justify-between p-4 border border-outline-variant rounded-lg hover:bg-surface-container-low transition"
           >
             <div class="flex items-center">
-              <svg
-                class="h-8 w-8 text-success mr-3"
-                fill="none"
-                stroke="currentColor"
-                viewBox="0 0 24 24"
-                xmlns="http://www.w3.org/2000/svg"
-              >
-                <path
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  stroke-width="2"
-                  d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"
-                />
-              </svg>
+              <.dm_icon name="ui:check-circle" class="h-8 w-8 text-success mr-3" />
               <div>
                 <div class="text-sm font-medium text-on-surface">Run Health Checks</div>
                 <div class="text-xs text-on-surface-variant">Test all engines</div>
@@ -486,7 +395,7 @@ defmodule SecretHub.Web.EngineConfigurationLive do
                             aria-label={"View health for #{config.name}"}
                             title="View health"
                           >
-                            <.dm_mdi name="heart-pulse" class="size-4" />
+                            <.dm_icon name="ui:activity" class="size-4" />
                           </.dm_btn>
                           <.dm_btn
                             phx-click="toggle_engine"
@@ -496,12 +405,8 @@ defmodule SecretHub.Web.EngineConfigurationLive do
                             aria-label={"#{if config.enabled, do: "Disable", else: "Enable"} #{config.name}"}
                             title={if config.enabled, do: "Disable", else: "Enable"}
                           >
-                            <.dm_mdi
-                              name={
-                                if config.enabled,
-                                  do: "toggle-switch-off-outline",
-                                  else: "toggle-switch-outline"
-                              }
+                            <.dm_icon
+                              name={if config.enabled, do: "ui:disable", else: "ui:enable"}
                               class="size-4"
                             />
                           </.dm_btn>
@@ -514,7 +419,7 @@ defmodule SecretHub.Web.EngineConfigurationLive do
                             aria-label={"Delete #{config.name}"}
                             title="Delete"
                           >
-                            <.dm_mdi name="delete-outline" class="size-4" />
+                            <.dm_icon name="ui:trash" class="size-4" />
                           </.dm_btn>
                         </div>
                       </td>
@@ -525,19 +430,7 @@ defmodule SecretHub.Web.EngineConfigurationLive do
             </.data_grid_frame>
           <% else %>
             <div class="alert alert-info">
-              <svg
-                xmlns="http://www.w3.org/2000/svg"
-                fill="none"
-                viewBox="0 0 24 24"
-                class="stroke-current shrink-0 w-6 h-6"
-              >
-                <path
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  stroke-width="2"
-                  d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
-                />
-              </svg>
+              <.dm_icon name="ui:info-circle" class="shrink-0 w-6 h-6" />
               <span>
                 No engine configurations yet. Add your first engine using the quick actions above.
               </span>

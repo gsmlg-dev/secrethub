@@ -306,39 +306,13 @@ defmodule SecretHub.Web.PolicyManagementLive do
             navigate="/admin/policies/new"
             class="inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-md shadow-sm text-primary-content bg-primary hover:bg-primary focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary"
           >
-            <svg
-              class="-ml-1 mr-2 h-5 w-5"
-              xmlns="http://www.w3.org/2000/svg"
-              viewBox="0 0 20 20"
-              fill="currentColor"
-            >
-              <path
-                fill-rule="evenodd"
-                d="M10 3a1 1 0 011 1v5h5a1 1 0 110 2h-5v5a1 1 0 11-2 0v-5H4a1 1 0 110-2h5V4a1 1 0 011-1z"
-                clip-rule="evenodd"
-              />
-            </svg>
-            Create New Policy
+            <.dm_icon name="ui:add" class="-ml-1 mr-2 h-5 w-5" /> Create New Policy
           </.link>
           <.link
             navigate="/admin/policies/templates"
             class="inline-flex items-center px-4 py-2 border border-primary shadow-sm text-sm font-medium rounded-md text-primary bg-surface-container hover:bg-primary/5"
           >
-            <svg
-              class="-ml-1 mr-2 h-5 w-5"
-              xmlns="http://www.w3.org/2000/svg"
-              fill="none"
-              viewBox="0 0 24 24"
-              stroke="currentColor"
-            >
-              <path
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                stroke-width="2"
-                d="M4 5a1 1 0 011-1h14a1 1 0 011 1v2a1 1 0 01-1 1H5a1 1 0 01-1-1V5zM4 13a1 1 0 011-1h6a1 1 0 011 1v6a1 1 0 01-1 1H5a1 1 0 01-1-1v-6zM16 13a1 1 0 011-1h2a1 1 0 011 1v6a1 1 0 01-1 1h-2a1 1 0 01-1-1v-6z"
-              />
-            </svg>
-            From Template
+            <.dm_icon name="ui:dashboard" class="-ml-1 mr-2 h-5 w-5" /> From Template
           </.link>
         </div>
       </div>
@@ -359,18 +333,7 @@ defmodule SecretHub.Web.PolicyManagementLive do
                 <div class="bg-error/5 border-l-4 border-error p-4">
                   <div class="flex">
                     <div class="flex-shrink-0">
-                      <svg
-                        class="h-5 w-5 text-error"
-                        xmlns="http://www.w3.org/2000/svg"
-                        viewBox="0 0 20 20"
-                        fill="currentColor"
-                      >
-                        <path
-                          fill-rule="evenodd"
-                          d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z"
-                          clip-rule="evenodd"
-                        />
-                      </svg>
+                      <.dm_icon name="ui:close-circle" class="h-5 w-5 text-error" />
                     </div>
                     <div class="ml-3">
                       <h3 class="text-sm font-medium text-error">Validation errors:</h3>
@@ -566,18 +529,7 @@ defmodule SecretHub.Web.PolicyManagementLive do
         <div class="bg-warning/5 border-l-4 border-warning p-4 mb-6">
           <div class="flex">
             <div class="flex-shrink-0">
-              <svg
-                class="h-5 w-5 text-warning"
-                xmlns="http://www.w3.org/2000/svg"
-                viewBox="0 0 20 20"
-                fill="currentColor"
-              >
-                <path
-                  fill-rule="evenodd"
-                  d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a1 1 0 000 2v3a1 1 0 001 1h1a1 1 0 100-2v-3a1 1 0 00-1-1H9z"
-                  clip-rule="evenodd"
-                />
-              </svg>
+              <.dm_icon name="ui:info-circle" class="h-5 w-5 text-warning" />
             </div>
             <div class="ml-3 flex-1">
               <h3 class="text-sm font-medium text-warning">
@@ -656,35 +608,9 @@ defmodule SecretHub.Web.PolicyManagementLive do
                       <div class="flex-shrink-0">
                         <div class={"h-10 w-10 rounded-full flex items-center justify-center #{if policy.deny_policy, do: "bg-error/10", else: "bg-success/10"}"}>
                           <%= if policy.deny_policy do %>
-                            <svg
-                              class="h-6 w-6 text-error"
-                              xmlns="http://www.w3.org/2000/svg"
-                              fill="none"
-                              viewBox="0 0 24 24"
-                              stroke="currentColor"
-                            >
-                              <path
-                                stroke-linecap="round"
-                                stroke-linejoin="round"
-                                stroke-width="2"
-                                d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636"
-                              />
-                            </svg>
+                            <.dm_icon name="ui:block" class="h-6 w-6 text-error" />
                           <% else %>
-                            <svg
-                              class="h-6 w-6 text-success"
-                              xmlns="http://www.w3.org/2000/svg"
-                              fill="none"
-                              viewBox="0 0 24 24"
-                              stroke="currentColor"
-                            >
-                              <path
-                                stroke-linecap="round"
-                                stroke-linejoin="round"
-                                stroke-width="2"
-                                d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"
-                              />
-                            </svg>
+                            <.dm_icon name="ui:shield-check" class="h-6 w-6 text-success" />
                           <% end %>
                         </div>
                       </div>
@@ -712,27 +638,7 @@ defmodule SecretHub.Web.PolicyManagementLive do
                       navigate={"/admin/policies/#{policy.id}/simulate"}
                       class="inline-flex items-center px-3 py-1.5 border border-primary shadow-sm text-xs font-medium rounded text-primary bg-surface-container hover:bg-primary/5"
                     >
-                      <svg
-                        class="-ml-0.5 mr-1 h-4 w-4"
-                        xmlns="http://www.w3.org/2000/svg"
-                        fill="none"
-                        viewBox="0 0 24 24"
-                        stroke="currentColor"
-                      >
-                        <path
-                          stroke-linecap="round"
-                          stroke-linejoin="round"
-                          stroke-width="2"
-                          d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z"
-                        />
-                        <path
-                          stroke-linecap="round"
-                          stroke-linejoin="round"
-                          stroke-width="2"
-                          d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
-                        />
-                      </svg>
-                      Simulate
+                      <.dm_icon name="ui:play" class="-ml-0.5 mr-1 h-4 w-4" /> Simulate
                     </.link>
                     <.link
                       navigate={"/admin/policies/#{policy.id}/edit"}

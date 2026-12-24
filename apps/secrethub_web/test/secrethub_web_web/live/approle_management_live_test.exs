@@ -135,6 +135,7 @@ defmodule SecretHub.Web.AppRoleManagementLiveTest do
       })
 
     assert html =~ "SecretID Generated"
+    assert html =~ ~s(data-icon="ui:key-add")
     assert html =~ role_name
     assert html =~ role_id
     assert html =~ secret_id

@@ -392,13 +392,13 @@ defmodule SecretHub.Web.LeaseViewerLive do
                     <% else %>
                       <.grid_action
                         label="Renew"
-                        icon="hero-arrow-path"
+                        icon="ui:refresh"
                         phx-click="renew_lease"
                         phx-value-lease_id={lease.id}
                       />
                       <.grid_action
                         label="Revoke"
-                        icon="hero-no-symbol"
+                        icon="ui:block"
                         class="text-error"
                         phx-click="revoke_lease"
                         phx-value-lease_id={lease.id}

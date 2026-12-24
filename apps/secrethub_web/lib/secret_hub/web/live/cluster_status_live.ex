@@ -156,21 +156,7 @@ defmodule SecretHub.Web.ClusterStatusLive do
               phx-click="refresh_now"
               class="inline-flex items-center px-4 py-2 border border-outline-variant rounded-md shadow-sm text-sm font-medium text-on-surface bg-surface-container hover:bg-surface-container-low focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary"
             >
-              <svg
-                class="h-4 w-4 mr-2"
-                fill="none"
-                stroke="currentColor"
-                viewBox="0 0 24 24"
-                xmlns="http://www.w3.org/2000/svg"
-              >
-                <path
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  stroke-width="2"
-                  d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"
-                />
-              </svg>
-              Refresh Now
+              <.dm_icon name="ui:refresh" class="h-4 w-4 mr-2" /> Refresh Now
             </button>
             <button
               phx-click="toggle_refresh"
@@ -184,21 +170,7 @@ defmodule SecretHub.Web.ClusterStatusLive do
               ]}
             >
               <%= if @auto_refresh do %>
-                <svg
-                  class="h-4 w-4 mr-2 animate-spin"
-                  fill="none"
-                  stroke="currentColor"
-                  viewBox="0 0 24 24"
-                  xmlns="http://www.w3.org/2000/svg"
-                >
-                  <path
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    stroke-width="2"
-                    d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"
-                  />
-                </svg>
-                Auto-refresh ON
+                <.dm_icon name="ui:refresh" class="h-4 w-4 mr-2 animate-spin" /> Auto-refresh ON
               <% else %>
                 Auto-refresh OFF
               <% end %>
@@ -217,18 +189,7 @@ defmodule SecretHub.Web.ClusterStatusLive do
         <div class="rounded-md bg-error/5 p-4">
           <div class="flex">
             <div class="flex-shrink-0">
-              <svg
-                class="h-5 w-5 text-error"
-                fill="currentColor"
-                viewBox="0 0 20 20"
-                xmlns="http://www.w3.org/2000/svg"
-              >
-                <path
-                  fill-rule="evenodd"
-                  d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z"
-                  clip-rule="evenodd"
-                />
-              </svg>
+              <.dm_icon name="ui:close-circle" class="h-5 w-5 text-error" />
             </div>
             <div class="ml-3">
               <h3 class="text-sm font-medium text-error">Error loading cluster data</h3>
@@ -240,20 +201,7 @@ defmodule SecretHub.Web.ClusterStatusLive do
         <%= if @loading do %>
           <!-- Loading state -->
           <div class="text-center py-12">
-            <svg
-              class="animate-spin h-12 w-12 mx-auto text-primary"
-              fill="none"
-              viewBox="0 0 24 24"
-              xmlns="http://www.w3.org/2000/svg"
-            >
-              <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4">
-              </circle>
-              <path
-                class="opacity-75"
-                fill="currentColor"
-                d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
-              />
-            </svg>
+            <.dm_icon name="ui:loading" class="animate-spin h-12 w-12 mx-auto text-primary" />
             <p class="mt-4 text-on-surface-variant">Loading cluster data...</p>
           </div>
         <% else %>
@@ -302,39 +250,13 @@ defmodule SecretHub.Web.ClusterStatusLive do
                   class="flex items-center justify-between p-4 border border-outline-variant rounded-lg hover:bg-surface-container-low transition"
                 >
                   <div class="flex items-center">
-                    <svg
-                      class="h-8 w-8 text-primary mr-3"
-                      fill="none"
-                      stroke="currentColor"
-                      viewBox="0 0 24 24"
-                      xmlns="http://www.w3.org/2000/svg"
-                    >
-                      <path
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                        stroke-width="2"
-                        d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9"
-                      />
-                    </svg>
+                    <.dm_icon name="ui:bell" class="h-8 w-8 text-primary mr-3" />
                     <div>
                       <div class="text-sm font-medium text-on-surface">Health Alerts</div>
                       <div class="text-xs text-on-surface-variant">Configure monitoring alerts</div>
                     </div>
                   </div>
-                  <svg
-                    class="h-5 w-5 text-on-surface-variant"
-                    fill="none"
-                    stroke="currentColor"
-                    viewBox="0 0 24 24"
-                    xmlns="http://www.w3.org/2000/svg"
-                  >
-                    <path
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                      stroke-width="2"
-                      d="M9 5l7 7-7 7"
-                    />
-                  </svg>
+                  <.dm_icon name="ui:chevron-right" class="h-5 w-5 text-on-surface-variant" />
                 </.link>
 
                 <.link
@@ -342,39 +264,13 @@ defmodule SecretHub.Web.ClusterStatusLive do
                   class="flex items-center justify-between p-4 border border-outline-variant rounded-lg hover:bg-surface-container-low transition"
                 >
                   <div class="flex items-center">
-                    <svg
-                      class="h-8 w-8 text-success mr-3"
-                      fill="none"
-                      stroke="currentColor"
-                      viewBox="0 0 24 24"
-                      xmlns="http://www.w3.org/2000/svg"
-                    >
-                      <path
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                        stroke-width="2"
-                        d="M8 11V7a4 4 0 118 0m-4 8v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2z"
-                      />
-                    </svg>
+                    <.dm_icon name="ui:unlock" class="h-8 w-8 text-success mr-3" />
                     <div>
                       <div class="text-sm font-medium text-on-surface">Auto-Unseal</div>
                       <div class="text-xs text-on-surface-variant">Manage automatic unsealing</div>
                     </div>
                   </div>
-                  <svg
-                    class="h-5 w-5 text-on-surface-variant"
-                    fill="none"
-                    stroke="currentColor"
-                    viewBox="0 0 24 24"
-                    xmlns="http://www.w3.org/2000/svg"
-                  >
-                    <path
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                      stroke-width="2"
-                      d="M9 5l7 7-7 7"
-                    />
-                  </svg>
+                  <.dm_icon name="ui:chevron-right" class="h-5 w-5 text-on-surface-variant" />
                 </.link>
 
                 <.link
@@ -382,39 +278,13 @@ defmodule SecretHub.Web.ClusterStatusLive do
                   class="flex items-center justify-between p-4 border border-outline-variant rounded-lg hover:bg-surface-container-low transition"
                 >
                   <div class="flex items-center">
-                    <svg
-                      class="h-8 w-8 text-tertiary mr-3"
-                      fill="none"
-                      stroke="currentColor"
-                      viewBox="0 0 24 24"
-                      xmlns="http://www.w3.org/2000/svg"
-                    >
-                      <path
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                        stroke-width="2"
-                        d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10"
-                      />
-                    </svg>
+                    <.dm_icon name="ui:layers" class="h-8 w-8 text-tertiary mr-3" />
                     <div>
                       <div class="text-sm font-medium text-on-surface">Deployment</div>
                       <div class="text-xs text-on-surface-variant">View Kubernetes status</div>
                     </div>
                   </div>
-                  <svg
-                    class="h-5 w-5 text-on-surface-variant"
-                    fill="none"
-                    stroke="currentColor"
-                    viewBox="0 0 24 24"
-                    xmlns="http://www.w3.org/2000/svg"
-                  >
-                    <path
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                      stroke-width="2"
-                      d="M9 5l7 7-7 7"
-                    />
-                  </svg>
+                  <.dm_icon name="ui:chevron-right" class="h-5 w-5 text-on-surface-variant" />
                 </.link>
               </div>
             </div>
@@ -483,20 +353,7 @@ defmodule SecretHub.Web.ClusterStatusLive do
                             <div class="flex items-center">
                               <div class="flex-shrink-0 h-10 w-10">
                                 <div class="h-10 w-10 rounded-full bg-primary/10 flex items-center justify-center">
-                                  <svg
-                                    class="h-6 w-6 text-primary"
-                                    fill="none"
-                                    stroke="currentColor"
-                                    viewBox="0 0 24 24"
-                                    xmlns="http://www.w3.org/2000/svg"
-                                  >
-                                    <path
-                                      stroke-linecap="round"
-                                      stroke-linejoin="round"
-                                      stroke-width="2"
-                                      d="M5 12h14M5 12a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v4a2 2 0 01-2 2M5 12a2 2 0 00-2 2v4a2 2 0 002 2h14a2 2 0 002-2v-4a2 2 0 00-2-2m-2-4h.01M17 16h.01"
-                                    />
-                                  </svg>
+                                  <.dm_icon name="ui:server" class="h-6 w-6 text-primary" />
                                 </div>
                               </div>
                               <div class="ml-4">
@@ -561,7 +418,7 @@ defmodule SecretHub.Web.ClusterStatusLive do
                                 class="btn btn-ghost btn-sm"
                                 title="View Details"
                               >
-                                <.icon name="hero-eye" class="size-4" /><span class="sr-only">View Details</span>
+                                <.dm_icon name="ui:eye" class="size-4" /><span class="sr-only">View Details</span>
                               </.link>
                             </div>
                           </td>
@@ -575,20 +432,7 @@ defmodule SecretHub.Web.ClusterStatusLive do
           <% else %>
             <!-- No data state -->
             <div class="text-center py-12 bg-surface-container rounded-lg shadow">
-              <svg
-                class="h-12 w-12 mx-auto text-on-surface-variant"
-                fill="none"
-                stroke="currentColor"
-                viewBox="0 0 24 24"
-                xmlns="http://www.w3.org/2000/svg"
-              >
-                <path
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  stroke-width="2"
-                  d="M9.172 16.172a4 4 0 015.656 0M9 10h.01M15 10h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
-                />
-              </svg>
+              <.dm_icon name="ui:inbox" class="h-12 w-12 mx-auto text-on-surface-variant" />
               <p class="mt-4 text-on-surface-variant">No cluster data available</p>
             </div>
           <% end %>

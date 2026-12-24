@@ -323,13 +323,13 @@ defmodule SecretHub.Web.RotationScheduleLive do
                 <div class="data-grid-row-actions">
                   <.grid_action
                     label="View"
-                    icon="hero-eye"
+                    icon="ui:eye"
                     phx-click="view_schedule"
                     phx-value-id={schedule.id}
                   />
                   <.grid_action
                     label={if schedule.enabled, do: "Disable", else: "Enable"}
-                    icon={if schedule.enabled, do: "hero-pause", else: "hero-play"}
+                    icon={if schedule.enabled, do: "ui:disable", else: "ui:enable"}
                     phx-click="toggle_enabled"
                     phx-value-id={schedule.id}
                     phx-value-enabled={!schedule.enabled}

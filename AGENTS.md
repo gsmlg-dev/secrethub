@@ -127,7 +127,7 @@ Other top-level directories: `caddy-secrethub-pki/` (Go Caddy module that verifi
 - `duskmoon_bundler_runtime` resolves production manifests inside the installed web OTP app; the development/build toolchain is excluded from releases
 - **`@duskmoon-dev/core`** — TailwindCSS plugin (CSS/design tokens only)
 - **`duskmoon_phoenix`** — Phoenix HEEx components (`DuskmoonPhoenix.Component`, `dm_*` prefix), with matching CSS and LiveView hooks on npm
-- **Heroicons** for icons
+- Use original Duskmoon icons through `<.dm_icon name="ui:…" />`. Request missing artwork in `duskmoon-dev/design` with the `internal request` label. Do not add third-party icon sets or copy SVG paths into templates.
 - Phoenix LiveView for interactive admin dashboard components
 
 #### UI Constraints

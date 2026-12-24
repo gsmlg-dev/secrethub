@@ -118,6 +118,7 @@ defmodule SecretHub.Web.SSHAccessLiveTest do
     view |> element("#ssh-confirm") |> render_click()
     assert [%{status: "active"}] = SSH.snapshot().identities
 
+    assert has_element?(view, "#rotate-#{identity.id} svg[data-icon='ui:key-rotate']")
     html = view |> element("#rotate-#{identity.id}") |> render_click()
     assert html =~ "Rotate identity gao@source now"
   end
@@ -130,6 +131,7 @@ defmodule SecretHub.Web.SSHAccessLiveTest do
     view |> element("#ssh-tab-identities") |> render_click()
     [identity] = SSH.snapshot().identities
 
+    assert has_element?(view, "#revoke-#{identity.id} svg[data-icon='ui:key-revoke']")
     view |> element("#revoke-#{identity.id}") |> render_click()
     view |> element("#ssh-confirm") |> render_click()
     assert [%{status: "retired"}] = SSH.snapshot().identities

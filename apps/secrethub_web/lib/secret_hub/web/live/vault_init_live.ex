@@ -78,7 +78,10 @@ defmodule SecretHub.Web.VaultInitLive do
 
               <div class="px-6 py-6">
                 <div class="bg-warning/5 border border-warning text-warning px-4 py-3 rounded-lg mb-6">
-                  <p class="font-medium">⚠️ Important: Save These Shares Securely</p>
+                  <p class="font-medium">
+                    <.dm_icon name="ui:warning-triangle" class="inline size-4" />
+                    Important: Save These Shares Securely
+                  </p>
                   <p class="text-sm mt-1">
                     These shares will only be shown once. Store them in separate secure locations.
                     You need {@threshold} shares to unseal the vault.

@@ -16,7 +16,7 @@
     <div class="grid md:grid-cols-3 gap-6 mb-12">
       <.dm_card shadow="md">
         <div class="mb-4 text-primary">
-          <.dm_mdi name="shield-lock" class="w-10 h-10" />
+          <.dm_icon name="ui:shield-lock" class="w-10 h-10" />
         </div>
         <:title>Secure by Design</:title>
         <p class="text-on-surface-variant">
@@ -26,7 +26,7 @@
 
       <.dm_card shadow="md">
         <div class="mb-4 text-secondary">
-          <.dm_mdi name="rocket-launch" class="w-10 h-10" />
+          <.dm_icon name="ui:agent" class="w-10 h-10" />
         </div>
         <:title>Agent-Based Delivery</:title>
         <p class="text-on-surface-variant">
@@ -36,7 +36,7 @@
 
       <.dm_card shadow="md">
         <div class="mb-4 text-tertiary">
-          <.dm_mdi name="clipboard-text-clock" class="w-10 h-10" />
+          <.dm_icon name="ui:logs" class="w-10 h-10" />
         </div>
         <:title>Complete Audit Trail</:title>
         <p class="text-on-surface-variant">
@@ -51,15 +51,15 @@
 
       <div class="space-y-4">
         <.button navigate="/vault/init" variant="primary" class="w-full justify-center">
-          <.dm_mdi name="cog-outline" class="w-5 h-5" /> Initialize Vault
+          <.dm_icon name="ui:settings" class="w-5 h-5" /> Initialize Vault
         </.button>
 
         <.button navigate="/vault/unseal" variant="secondary" class="w-full justify-center">
-          <.dm_mdi name="lock-open-variant" class="w-5 h-5" /> Unseal Vault
+          <.dm_icon name="ui:unlock" class="w-5 h-5" /> Unseal Vault
         </.button>
 
         <.button navigate="/admin/dashboard" variant="outline" class="w-full justify-center">
-          <.dm_mdi name="view-dashboard" class="w-5 h-5" /> Admin Dashboard
+          <.dm_icon name="ui:dashboard" class="w-5 h-5" /> Admin Dashboard
         </.button>
       </div>
 

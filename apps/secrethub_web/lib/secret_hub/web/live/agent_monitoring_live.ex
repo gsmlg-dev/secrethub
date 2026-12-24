@@ -284,7 +284,7 @@ defmodule SecretHub.Web.AgentMonitoringLive do
           </tbody>
         </table>
         <:empty :if={@filtered_agents == []}>
-          <.dm_mdi name="server-network" />
+          <.dm_icon name="ui:server-network" />
           <p role="status">
             {if @agents == [], do: "No agents registered.", else: "No agents match your filters."}
           </p>

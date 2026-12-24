@@ -97,20 +97,7 @@ defmodule SecretHub.Web.PerformanceDashboardLive do
             phx-click="toggle_refresh"
           >
             <%= if @auto_refresh do %>
-              <svg
-                class="w-5 h-5 inline mr-2 animate-spin"
-                fill="none"
-                stroke="currentColor"
-                viewBox="0 0 24 24"
-              >
-                <path
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  stroke-width="2"
-                  d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"
-                />
-              </svg>
-              Auto-Refresh ON
+              <.dm_icon name="ui:refresh" class="w-5 h-5 inline mr-2 animate-spin" /> Auto-Refresh ON
             <% else %>
               Auto-Refresh OFF
             <% end %>
@@ -124,25 +111,13 @@ defmodule SecretHub.Web.PerformanceDashboardLive do
         <div class="bg-surface-container rounded-lg shadow p-6">
           <div class="flex items-center">
             <div class="flex-shrink-0 bg-primary text-primary-content rounded-md p-3">
-              <svg
-                class="w-6 h-6 text-primary-content"
-                fill="none"
-                stroke="currentColor"
-                viewBox="0 0 24 24"
-              >
-                <path
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  stroke-width="2"
-                  d="M13 10V3L4 14h7v7l9-11h-7z"
-                />
-              </svg>
+              <.dm_icon name="ui:agent" class="w-6 h-6 text-primary-content" />
             </div>
             <div class="ml-4">
               <p class="text-sm font-medium text-on-surface-variant">Connected Agents</p>
               <p class="text-2xl font-bold text-on-surface">{@metrics.connected_agents}</p>
               <p class="text-xs text-on-surface-variant mt-1">
-                Target: 1,000+ ✓
+                Target: 1,000+ <.target_icon met={@metrics.connected_agents >= 1_000} />
               </p>
             </div>
           </div>
@@ -152,19 +127,7 @@ defmodule SecretHub.Web.PerformanceDashboardLive do
         <div class="bg-surface-container rounded-lg shadow p-6">
           <div class="flex items-center">
             <div class="flex-shrink-0 bg-success rounded-md p-3">
-              <svg
-                class="w-6 h-6 text-primary-content"
-                fill="none"
-                stroke="currentColor"
-                viewBox="0 0 24 24"
-              >
-                <path
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  stroke-width="2"
-                  d="M13 7h8m0 0v8m0-8l-8 8-4-4-6 6"
-                />
-              </svg>
+              <.dm_icon name="ui:chart-line" class="w-6 h-6 text-primary-content" />
             </div>
             <div class="ml-4">
               <p class="text-sm font-medium text-on-surface-variant">Request Rate</p>
@@ -180,25 +143,13 @@ defmodule SecretHub.Web.PerformanceDashboardLive do
         <div class="bg-surface-container rounded-lg shadow p-6">
           <div class="flex items-center">
             <div class={"flex-shrink-0 rounded-md p-3 #{latency_color(@metrics.p95_latency)}"}>
-              <svg
-                class="w-6 h-6 text-primary-content"
-                fill="none"
-                stroke="currentColor"
-                viewBox="0 0 24 24"
-              >
-                <path
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  stroke-width="2"
-                  d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"
-                />
-              </svg>
+              <.dm_icon name="ui:clock" class="w-6 h-6 text-primary-content" />
             </div>
             <div class="ml-4">
               <p class="text-sm font-medium text-on-surface-variant">P95 Latency</p>
               <p class="text-2xl font-bold text-on-surface">{@metrics.p95_latency}ms</p>
               <p class="text-xs text-on-surface-variant mt-1">
-                Target: &lt; 100ms {latency_indicator(@metrics.p95_latency)}
+                Target: &lt; 100ms <.target_icon met={@metrics.p95_latency < 100} />
               </p>
             </div>
           </div>
@@ -208,19 +159,7 @@ defmodule SecretHub.Web.PerformanceDashboardLive do
         <div class="bg-surface-container rounded-lg shadow p-6">
           <div class="flex items-center">
             <div class="flex-shrink-0 bg-tertiary text-tertiary-content rounded-md p-3">
-              <svg
-                class="w-6 h-6 text-primary-content"
-                fill="none"
-                stroke="currentColor"
-                viewBox="0 0 24 24"
-              >
-                <path
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  stroke-width="2"
-                  d="M9 3v2m6-2v2M9 19v2m6-2v2M5 9H3m2 6H3m18-6h-2m2 6h-2M7 19h10a2 2 0 002-2V7a2 2 0 00-2-2H7a2 2 0 00-2 2v10a2 2 0 002 2zM9 9h6v6H9V9z"
-                />
-              </svg>
+              <.dm_icon name="ui:memory" class="w-6 h-6 text-primary-content" />
             </div>
             <div class="ml-4">
               <p class="text-sm font-medium text-on-surface-variant">Memory Usage</p>
@@ -457,8 +396,15 @@ defmodule SecretHub.Web.PerformanceDashboardLive do
   defp latency_color(latency) when latency < 200, do: "bg-warning"
   defp latency_color(_), do: "bg-error text-error-content"
 
-  defp latency_indicator(latency) when latency < 100, do: "✓"
-  defp latency_indicator(_), do: "✗"
+  defp target_icon(assigns) do
+    ~H"""
+    <.dm_icon
+      name={if @met, do: "ui:check", else: "ui:close"}
+      label={if @met, do: "Target met", else: "Target missed"}
+      class="inline size-4"
+    />
+    """
+  end
 
   defp pool_color(utilization) when utilization < 70, do: "bg-success"
   defp pool_color(utilization) when utilization < 85, do: "bg-warning"
@@ -470,37 +416,19 @@ defmodule SecretHub.Web.PerformanceDashboardLive do
 
   defp status_icon(assigns, :healthy) do
     ~H"""
-    <svg class="w-5 h-5 text-success" fill="currentColor" viewBox="0 0 20 20">
-      <path
-        fill-rule="evenodd"
-        d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z"
-        clip-rule="evenodd"
-      />
-    </svg>
+    <.dm_icon name="ui:check-circle" class="w-5 h-5 text-success" />
     """
   end
 
   defp status_icon(assigns, :warning) do
     ~H"""
-    <svg class="w-5 h-5 text-warning" fill="currentColor" viewBox="0 0 20 20">
-      <path
-        fill-rule="evenodd"
-        d="M8.257 3.099c.765-1.36 2.722-1.36 3.486 0l5.58 9.92c.75 1.334-.213 2.98-1.742 2.98H4.42c-1.53 0-2.493-1.646-1.743-2.98l5.58-9.92zM11 13a1 1 0 11-2 0 1 1 0 012 0zm-1-8a1 1 0 00-1 1v3a1 1 0 002 0V6a1 1 0 00-1-1z"
-        clip-rule="evenodd"
-      />
-    </svg>
+    <.dm_icon name="ui:warning-triangle" class="w-5 h-5 text-warning" />
     """
   end
 
   defp status_icon(assigns, :critical) do
     ~H"""
-    <svg class="w-5 h-5 text-error" fill="currentColor" viewBox="0 0 20 20">
-      <path
-        fill-rule="evenodd"
-        d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z"
-        clip-rule="evenodd"
-      />
-    </svg>
+    <.dm_icon name="ui:close-circle" class="w-5 h-5 text-error" />
     """
   end
 

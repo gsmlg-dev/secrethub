@@ -172,19 +172,19 @@ defmodule SecretHub.Web.AgentPendingLive do
                   <div class="data-grid-row-actions">
                     <.grid_action
                       label="Approve"
-                      icon="hero-check"
+                      icon="ui:check"
                       phx-click="approve"
                       phx-value-id={enrollment.id}
                     />
                     <.grid_action
                       label="Details"
-                      icon="hero-eye"
+                      icon="ui:eye"
                       phx-click="select"
                       phx-value-id={enrollment.id}
                     />
                     <.grid_action
                       label="Reject"
-                      icon="hero-x-mark"
+                      icon="ui:close"
                       class="text-error"
                       phx-click="reject"
                       phx-value-id={enrollment.id}

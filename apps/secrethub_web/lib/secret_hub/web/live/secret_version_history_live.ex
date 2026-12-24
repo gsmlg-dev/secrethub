@@ -145,7 +145,7 @@ defmodule SecretHub.Web.SecretVersionHistoryLive do
         </:subtitle>
         <:actions>
           <.button navigate="/admin/secrets">
-            <.icon name="arrow-left" class="h-5 w-5 mr-2" /> Back to Secrets
+            <.dm_icon name="ui:arrow-left" class="h-5 w-5 mr-2" /> Back to Secrets
           </.button>
         </:actions>
       </.header>
@@ -252,17 +252,17 @@ defmodule SecretHub.Web.SecretVersionHistoryLive do
                   <div class="mt-2 flex items-center gap-4 text-xs text-on-surface-variant">
                     <%= if version.created_by do %>
                       <span>
-                        <.icon name="user" class="h-4 w-4 inline" /> {version.created_by}
+                        <.dm_icon name="ui:user" class="h-4 w-4 inline" /> {version.created_by}
                       </span>
                     <% end %>
                     <span>
-                      <.icon name="document" class="h-4 w-4 inline" /> {format_bytes(
+                      <.dm_icon name="ui:file" class="h-4 w-4 inline" /> {format_bytes(
                         SecretVersion.data_size(version)
                       )}
                     </span>
                     <%= if version.description do %>
                       <span title={version.description}>
-                        <.icon name="information-circle" class="h-4 w-4 inline" />
+                        <.dm_icon name="ui:info-circle" class="h-4 w-4 inline" />
                       </span>
                     <% end %>
                   </div>
@@ -282,7 +282,7 @@ defmodule SecretHub.Web.SecretVersionHistoryLive do
 
           <%= if @versions == [] do %>
             <div class="px-6 py-12 text-center">
-              <.icon name="clock" class="mx-auto h-12 w-12 text-on-surface-variant" />
+              <.dm_icon name="ui:clock" class="mx-auto h-12 w-12 text-on-surface-variant" />
               <h3 class="mt-2 text-sm font-medium text-on-surface">No version history</h3>
               <p class="mt-1 text-sm text-on-surface-variant">
                 This secret has not been updated yet.

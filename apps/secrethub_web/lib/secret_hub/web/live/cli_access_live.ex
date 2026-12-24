@@ -133,14 +133,14 @@ defmodule SecretHub.Web.CliAccessLive do
                     <div class="data-grid-row-actions">
                       <.grid_action
                         label="Approve"
-                        icon="hero-check"
+                        icon="ui:check"
                         type="submit"
                         form={"approve-cli-access-#{request.id}"}
                         disabled={Enum.empty?(@roles)}
                       />
                       <.grid_action
                         label="Reject"
-                        icon="hero-x-mark"
+                        icon="ui:close"
                         class="text-error"
                         type="button"
                         phx-click="reject_cli_access"
@@ -152,7 +152,7 @@ defmodule SecretHub.Web.CliAccessLive do
                       <div class="data-grid-row-actions">
                         <.grid_action
                           label="Revoke"
-                          icon="hero-no-symbol"
+                          icon="ui:block"
                           class="text-error"
                           type="button"
                           phx-click="revoke_cli_access"

@@ -550,7 +550,7 @@ to Core-2           established
 - **UI Framework:** Phoenix LiveView
 - **CSS:** Tailwind CSS v4 via DuskmoonBundler
 - **JavaScript:** DuskmoonBundler (native builds and development HMR)
-- **Icons:** Heroicons
+- **Icons:** Duskmoon originals rendered by `dm_icon` from `duskmoon_icons`
 
 ### Security
 - **Encryption:** AES-256-GCM

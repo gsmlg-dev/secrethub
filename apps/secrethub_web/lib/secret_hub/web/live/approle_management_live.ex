@@ -241,19 +241,7 @@ defmodule SecretHub.Web.AppRoleManagementLive do
           phx-click="open_create_form"
           class="inline-flex cursor-pointer items-center px-4 py-2 border border-transparent text-sm font-medium rounded-md shadow-sm text-primary-content bg-primary hover:bg-primary focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary"
         >
-          <svg
-            class="-ml-1 mr-2 h-5 w-5"
-            xmlns="http://www.w3.org/2000/svg"
-            viewBox="0 0 20 20"
-            fill="currentColor"
-          >
-            <path
-              fill-rule="evenodd"
-              d="M10 3a1 1 0 011 1v5h5a1 1 0 110 2h-5v5a1 1 0 11-2 0v-5H4a1 1 0 110-2h5V4a1 1 0 011-1z"
-              clip-rule="evenodd"
-            />
-          </svg>
-          Create New AppRole
+          <.dm_icon name="ui:add" class="-ml-1 mr-2 h-5 w-5" /> Create New AppRole
         </button>
       </div>
 
@@ -291,7 +279,7 @@ defmodule SecretHub.Web.AppRoleManagementLive do
                   class="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-md text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface focus:outline-none focus:ring-2 focus:ring-primary"
                   aria-label="Close create AppRole modal"
                 >
-                  <.dm_mdi name="close" class="size-5" />
+                  <.dm_icon name="ui:close" class="size-5" />
                 </button>
               </div>
 
@@ -382,20 +370,7 @@ defmodule SecretHub.Web.AppRoleManagementLive do
             >
               <div>
                 <div class="mx-auto flex items-center justify-center h-12 w-12 rounded-full bg-success/10">
-                  <svg
-                    class="h-6 w-6 text-success"
-                    xmlns="http://www.w3.org/2000/svg"
-                    fill="none"
-                    viewBox="0 0 24 24"
-                    stroke="currentColor"
-                  >
-                    <path
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                      stroke-width="2"
-                      d="M5 13l4 4L19 7"
-                    />
-                  </svg>
+                  <.dm_icon name="ui:check" class="h-6 w-6 text-success" />
                 </div>
                 <div class="mt-3 text-center sm:mt-5">
                   <h3 class="text-lg leading-6 font-medium text-on-surface" id="modal-title">
@@ -404,7 +379,8 @@ defmodule SecretHub.Web.AppRoleManagementLive do
                   <div class="mt-4">
                     <div class="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                       <p class="text-sm text-error font-semibold">
-                        ⚠️ Save these credentials now! They will only be shown once.
+                        <.dm_icon name="ui:warning-triangle" class="inline size-4" />
+                        Save these credentials now! They will only be shown once.
                       </p>
                       <button
                         type="button"
@@ -415,7 +391,7 @@ defmodule SecretHub.Web.AppRoleManagementLive do
                         title="Copy all credentials"
                         aria-label="Copy all credentials"
                       >
-                        <.dm_mdi name="content-copy" class="size-4" /> Copy all
+                        <.dm_icon name="ui:copy" class="size-4" /> Copy all
                       </button>
                     </div>
 
@@ -446,7 +422,7 @@ defmodule SecretHub.Web.AppRoleManagementLive do
                               title={"Copy #{label}"}
                               aria-label={"Copy #{label}"}
                             >
-                              <.dm_mdi name="content-copy" class="size-4" />
+                              <.dm_icon name="ui:copy" class="size-4" />
                             </button>
                           </div>
                         </div>
@@ -493,7 +469,7 @@ defmodule SecretHub.Web.AppRoleManagementLive do
             >
               <div>
                 <div class="mx-auto flex items-center justify-center h-12 w-12 rounded-full bg-success/10">
-                  <.dm_mdi name="key-plus" class="size-6 text-success" />
+                  <.dm_icon name="ui:key-add" class="size-6 text-success" />
                 </div>
                 <div class="mt-3 text-center sm:mt-5">
                   <h3
@@ -516,7 +492,7 @@ defmodule SecretHub.Web.AppRoleManagementLive do
                         title="Copy generated SecretID details"
                         aria-label="Copy generated SecretID details"
                       >
-                        <.dm_mdi name="content-copy" class="size-4" /> Copy all
+                        <.dm_icon name="ui:copy" class="size-4" /> Copy all
                       </button>
                     </div>
 
@@ -547,7 +523,7 @@ defmodule SecretHub.Web.AppRoleManagementLive do
                               title={"Copy #{label}"}
                               aria-label={"Copy #{label}"}
                             >
-                              <.dm_mdi name="content-copy" class="size-4" />
+                              <.dm_icon name="ui:copy" class="size-4" />
                             </button>
                           </div>
                         </div>
@@ -604,7 +580,7 @@ defmodule SecretHub.Web.AppRoleManagementLive do
                   class="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-md text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface focus:outline-none focus:ring-2 focus:ring-primary"
                   aria-label="Close role details"
                 >
-                  <.dm_mdi name="close" class="size-5" />
+                  <.dm_icon name="ui:close" class="size-5" />
                 </button>
               </div>
 
@@ -630,7 +606,7 @@ defmodule SecretHub.Web.AppRoleManagementLive do
                       title="Copy Role ID"
                       aria-label="Copy Role ID"
                     >
-                      <.dm_mdi name="content-copy" class="size-4" />
+                      <.dm_icon name="ui:copy" class="size-4" />
                     </button>
                   </div>
                 </div>
@@ -756,7 +732,7 @@ defmodule SecretHub.Web.AppRoleManagementLive do
                   class="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-md text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface focus:outline-none focus:ring-2 focus:ring-primary"
                   aria-label="Close edit policies modal"
                 >
-                  <.dm_mdi name="close" class="size-5" />
+                  <.dm_icon name="ui:close" class="size-5" />
                 </button>
               </div>
 
@@ -831,20 +807,7 @@ defmodule SecretHub.Web.AppRoleManagementLive do
                     <div class="flex items-center">
                       <div class="flex-shrink-0">
                         <div class="h-10 w-10 rounded-full bg-primary/10 flex items-center justify-center">
-                          <svg
-                            class="h-6 w-6 text-primary"
-                            xmlns="http://www.w3.org/2000/svg"
-                            fill="none"
-                            viewBox="0 0 24 24"
-                            stroke="currentColor"
-                          >
-                            <path
-                              stroke-linecap="round"
-                              stroke-linejoin="round"
-                              stroke-width="2"
-                              d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z"
-                            />
-                          </svg>
+                          <.dm_icon name="ui:key" class="h-6 w-6 text-primary" />
                         </div>
                       </div>
                       <div class="ml-4">
@@ -929,7 +892,7 @@ defmodule SecretHub.Web.AppRoleManagementLive do
             >
               <div class="flex items-start gap-4">
                 <div class="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-error/10">
-                  <.dm_mdi name="alert-circle" class="size-6 text-error" />
+                  <.dm_icon name="ui:error-circle" class="size-6 text-error" />
                 </div>
                 <div>
                   <h3 class="text-lg leading-6 font-medium text-on-surface" id="delete-approle-title">

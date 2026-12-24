@@ -9,7 +9,7 @@
       navigate={~p"/admin/dashboard"}
       class="flex items-center gap-2 text-secondary-content"
     >
-      <.dm_mdi name="shield-lock" class="h-8 w-8 shrink-0" color="currentcolor" />
+      <.dm_icon name="ui:shield-lock" class="h-8 w-8 shrink-0" />
       <span class="admin-sidebar-label text-xl font-bold uppercase">SecretHub</span>
     </.dm_link>
     <div class="admin-sidebar-version ml-10 mt-1">
@@ -31,7 +31,7 @@
             %{
               id: "dashboard",
               to: ~p"/admin/dashboard",
-              icon: "view-dashboard",
+              icon: "ui:dashboard",
               label: "Dashboard"
             }
           ]}
@@ -41,16 +41,21 @@
           title="Secrets"
           active={to_string(@active_nav)}
           items={[
-            %{id: "secrets", to: ~p"/admin/secrets", icon: "key-variant", label: "Secrets"},
+            %{id: "secrets", to: ~p"/admin/secrets", icon: "ui:key", label: "Secrets"},
             %{
               id: "rotators",
               to: ~p"/admin/rotators",
-              icon: "rotate-3d-variant",
+              icon: "ui:key-rotate",
               label: "Rotators"
             },
-            %{id: "engines", to: ~p"/admin/engines", icon: "cog", label: "Engines"},
-            %{id: "rotations", to: ~p"/admin/rotations", icon: "history", label: "Rotation Logs"},
-            %{id: "leases", to: ~p"/admin/leases", icon: "clock-outline", label: "Leases"}
+            %{id: "engines", to: ~p"/admin/engines", icon: "ui:settings", label: "Engines"},
+            %{
+              id: "rotations",
+              to: ~p"/admin/rotations",
+              icon: "ui:history",
+              label: "Rotation Logs"
+            },
+            %{id: "leases", to: ~p"/admin/leases", icon: "ui:clock", label: "Leases"}
           ]}
         />
 
@@ -58,23 +63,33 @@
           title="Access Control"
           active={to_string(@active_nav)}
           items={[
-            %{id: "policies", to: ~p"/admin/policies", icon: "shield-check", label: "Policies"},
+            %{
+              id: "policies",
+              to: ~p"/admin/policies",
+              icon: "ui:shield-check",
+              label: "Policies"
+            },
             %{
               id: "ssh_access",
               to: ~p"/admin/ssh-access",
-              icon: "key-chain",
+              icon: "ui:keyring",
               label: "SSH Access"
             },
-            %{id: "openvpn", to: ~p"/admin/openvpn", icon: "vpn", label: "OpenVPN"},
-            %{id: "approles", to: ~p"/admin/approles", icon: "account-group", label: "AppRoles"},
-            %{id: "agents", to: ~p"/admin/agents", icon: "server", label: "Agents"},
+            %{id: "openvpn", to: ~p"/admin/openvpn", icon: "ui:vpn", label: "OpenVPN"},
+            %{id: "approles", to: ~p"/admin/approles", icon: "ui:users", label: "AppRoles"},
+            %{id: "agents", to: ~p"/admin/agents", icon: "ui:server", label: "Agents"},
             %{
               id: "pending_agents",
               to: ~p"/admin/pending-agents",
-              icon: "server-plus",
+              icon: "ui:server-add",
               label: "Pending Agents"
             },
-            %{id: "cli_access", to: ~p"/admin/cli-access", icon: "console", label: "CLI Access"}
+            %{
+              id: "cli_access",
+              to: ~p"/admin/cli-access",
+              icon: "ui:terminal",
+              label: "CLI Access"
+            }
           ]}
         />
 
@@ -82,7 +97,7 @@
           title="Security"
           active={to_string(@active_nav)}
           items={[
-            %{id: "audit", to: ~p"/admin/audit", icon: "eye", label: "Audit Log"}
+            %{id: "audit", to: ~p"/admin/audit", icon: "ui:eye", label: "Audit Log"}
           ]}
         />
 
@@ -93,56 +108,56 @@
             %{
               id: "pki_overview",
               to: ~p"/admin/pki",
-              icon: "chart-box-outline",
+              icon: "ui:chart-pie",
               label: "Overview"
             },
             %{
               id: "pki_public_trust",
               to: ~p"/admin/pki/trust-stores",
-              icon: "shield-check-outline",
+              icon: "ui:shield-check",
               label: "Public Trust"
             },
             %{
               id: "pki_acme",
               to: ~p"/admin/pki/acme",
-              icon: "certificate-outline",
+              icon: "ui:certificate",
               label: "Public Certificates"
             },
             %{
               id: "pki_ca_list",
               to: ~p"/admin/pki/ca",
-              icon: "shield-key-outline",
+              icon: "ui:shield-key",
               label: "CA List"
             },
             %{
               id: "pki_certificates",
               to: ~p"/admin/pki/certificates",
-              icon: "certificate-outline",
+              icon: "ui:certificate",
               label: "Certificate List"
             },
             %{
               id: "pki_certificates_issue",
               to: ~p"/admin/pki/certificates/issue",
-              icon: "file-sign",
+              icon: "ui:file-signature",
               label: "Issue Certificate"
             },
             %{
               id: "pki_csr",
               to: ~p"/admin/pki/csr",
-              icon: "file-document-edit-outline",
+              icon: "ui:file-edit",
               label: "CSR Management"
             },
             %{
               id: "pki_csr_upload",
               to: ~p"/admin/pki/csr/upload",
-              icon: "upload",
+              icon: "ui:upload",
               label: "Upload CSR"
             },
-            %{id: "pki_search", to: ~p"/admin/pki/search", icon: "magnify", label: "Search"},
+            %{id: "pki_search", to: ~p"/admin/pki/search", icon: "ui:search", label: "Search"},
             %{
               id: "pki_analytics",
               to: ~p"/admin/pki/analytics",
-              icon: "chart-line",
+              icon: "ui:chart-line",
               label: "Analytics"
             }
           ]}
@@ -152,18 +167,18 @@
           title="Infrastructure"
           active={to_string(@active_nav)}
           items={[
-            %{id: "cluster", to: ~p"/admin/cluster", icon: "server-network", label: "Cluster"},
+            %{id: "cluster", to: ~p"/admin/cluster", icon: "ui:server-network", label: "Cluster"},
             %{
               id: "templates",
               to: ~p"/admin/templates",
-              icon: "file-document-outline",
+              icon: "ui:file-text",
               label: "Templates"
             },
-            %{id: "alerts", to: ~p"/admin/alerts", icon: "bell", label: "Alerts"},
+            %{id: "alerts", to: ~p"/admin/alerts", icon: "ui:bell", label: "Alerts"},
             %{
               id: "performance",
               to: ~p"/admin/performance",
-              icon: "chart-bar",
+              icon: "ui:chart-bar",
               label: "Performance"
             }
           ]}
@@ -190,8 +205,8 @@
         aria-label="Collapse sidebar"
         {trigger_attrs}
       >
-        <.dm_mdi name="chevron-left" class="admin-sidebar-collapse-icon h-5 w-5 shrink-0" />
-        <.dm_mdi name="chevron-right" class="admin-sidebar-expand-icon h-5 w-5 shrink-0" />
+        <.dm_icon name="ui:chevron-left" class="admin-sidebar-collapse-icon h-5 w-5 shrink-0" />
+        <.dm_icon name="ui:chevron-right" class="admin-sidebar-expand-icon h-5 w-5 shrink-0" />
       </.dm_btn>
     </.dm_tooltip>
   </div>

@@ -209,27 +209,7 @@ defmodule SecretHub.Web.PolicySimulatorLive do
                 type="submit"
                 class="flex-1 inline-flex justify-center items-center px-4 py-2 border border-transparent text-sm font-medium rounded-md shadow-sm text-primary-content bg-primary hover:bg-primary focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary"
               >
-                <svg
-                  class="-ml-1 mr-2 h-5 w-5"
-                  xmlns="http://www.w3.org/2000/svg"
-                  fill="none"
-                  viewBox="0 0 24 24"
-                  stroke="currentColor"
-                >
-                  <path
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    stroke-width="2"
-                    d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z"
-                  />
-                  <path
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    stroke-width="2"
-                    d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
-                  />
-                </svg>
-                Run Simulation
+                <.dm_icon name="ui:play" class="-ml-1 mr-2 h-5 w-5" /> Run Simulation
               </button>
               <%= if @simulation_result do %>
                 <button
@@ -253,35 +233,9 @@ defmodule SecretHub.Web.PolicySimulatorLive do
               <div class="flex items-start">
                 <div class="flex-shrink-0">
                   <%= if @simulation_result.result == :allow do %>
-                    <svg
-                      class="h-8 w-8 text-success"
-                      xmlns="http://www.w3.org/2000/svg"
-                      fill="none"
-                      viewBox="0 0 24 24"
-                      stroke="currentColor"
-                    >
-                      <path
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                        stroke-width="2"
-                        d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"
-                      />
-                    </svg>
+                    <.dm_icon name="ui:check-circle" class="h-8 w-8 text-success" />
                   <% else %>
-                    <svg
-                      class="h-8 w-8 text-error"
-                      xmlns="http://www.w3.org/2000/svg"
-                      fill="none"
-                      viewBox="0 0 24 24"
-                      stroke="currentColor"
-                    >
-                      <path
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                        stroke-width="2"
-                        d="M10 14l2-2m0 0l2-2m-2 2l-2-2m2 2l2 2m7-2a9 9 0 11-18 0 9 9 0 0118 0z"
-                      />
-                    </svg>
+                    <.dm_icon name="ui:close-circle" class="h-8 w-8 text-error" />
                   <% end %>
                 </div>
                 <div class="ml-3">
@@ -307,31 +261,9 @@ defmodule SecretHub.Web.PolicySimulatorLive do
                   <div class={"flex items-start p-3 rounded-md #{if step.result == :pass, do: "bg-success/5", else: "bg-error/5"}"}>
                     <div class="flex-shrink-0 mt-0.5">
                       <%= if step.result == :pass do %>
-                        <svg
-                          class="h-5 w-5 text-success"
-                          xmlns="http://www.w3.org/2000/svg"
-                          viewBox="0 0 20 20"
-                          fill="currentColor"
-                        >
-                          <path
-                            fill-rule="evenodd"
-                            d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z"
-                            clip-rule="evenodd"
-                          />
-                        </svg>
+                        <.dm_icon name="ui:check-circle" class="h-5 w-5 text-success" />
                       <% else %>
-                        <svg
-                          class="h-5 w-5 text-error"
-                          xmlns="http://www.w3.org/2000/svg"
-                          viewBox="0 0 20 20"
-                          fill="currentColor"
-                        >
-                          <path
-                            fill-rule="evenodd"
-                            d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z"
-                            clip-rule="evenodd"
-                          />
-                        </svg>
+                        <.dm_icon name="ui:close-circle" class="h-5 w-5 text-error" />
                       <% end %>
                     </div>
                     <div class="ml-3 flex-1">
@@ -355,20 +287,7 @@ defmodule SecretHub.Web.PolicySimulatorLive do
             </div>
           <% else %>
             <div class="text-center py-12">
-              <svg
-                class="mx-auto h-12 w-12 text-on-surface-variant"
-                xmlns="http://www.w3.org/2000/svg"
-                fill="none"
-                viewBox="0 0 24 24"
-                stroke="currentColor"
-              >
-                <path
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  stroke-width="2"
-                  d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4"
-                />
-              </svg>
+              <.dm_icon name="ui:list-check" class="mx-auto h-12 w-12 text-on-surface-variant" />
               <p class="mt-4 text-sm text-on-surface-variant">
                 Fill in the simulation context and click "Run Simulation" to test the policy
               </p>

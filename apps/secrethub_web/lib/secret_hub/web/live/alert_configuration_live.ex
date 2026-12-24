@@ -132,7 +132,7 @@ defmodule SecretHub.Web.AlertConfigurationLive do
         <:subtitle>Configure alert routing and delivery channels</:subtitle>
         <:actions>
           <.button phx-click="new_config">
-            <.icon name="plus" class="h-5 w-5 mr-2" /> New Alert Route
+            <.dm_icon name="ui:add" class="h-5 w-5 mr-2" /> New Alert Route
           </.button>
         </:actions>
       </.header>
@@ -236,13 +236,13 @@ defmodule SecretHub.Web.AlertConfigurationLive do
       <!-- Configuration List -->
       <.data_grid_frame id="alert-routes-grid" label="Alert routing configurations" pinned_actions>
         <:empty :if={@configs == []}>
-          <.icon name="bell-slash" class="h-10 w-10 text-on-surface-variant" />
+          <.dm_icon name="ui:bell-off" class="h-10 w-10 text-on-surface-variant" />
           <h3 class="text-sm font-medium text-on-surface">No alert routes configured</h3>
           <p class="text-sm text-on-surface-variant">
             Get started by creating a new alert routing configuration.
           </p>
           <.button phx-click="new_config">
-            <.icon name="plus" class="h-5 w-5 mr-2" /> New Alert Route
+            <.dm_icon name="ui:add" class="h-5 w-5 mr-2" /> New Alert Route
           </.button>
         </:empty>
 
@@ -299,19 +299,19 @@ defmodule SecretHub.Web.AlertConfigurationLive do
                   <div class="data-grid-row-actions">
                     <.grid_action
                       label={if config.enabled, do: "Disable", else: "Enable"}
-                      icon={if config.enabled, do: "hero-pause", else: "hero-play"}
+                      icon={if config.enabled, do: "ui:disable", else: "ui:enable"}
                       phx-click="toggle_enabled"
                       phx-value-id={config.id}
                     />
                     <.grid_action
                       label="Edit"
-                      icon="hero-pencil-square"
+                      icon="ui:edit"
                       phx-click="edit_config"
                       phx-value-id={config.id}
                     />
                     <.grid_action
                       label="Delete"
-                      icon="hero-trash"
+                      icon="ui:trash"
                       class="text-error"
                       phx-click="delete_config"
                       phx-value-id={config.id}

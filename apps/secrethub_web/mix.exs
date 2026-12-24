@@ -59,13 +59,6 @@ defmodule SecretHub.Web.MixProject do
       {:duskmoon_icons, "~> 2.8"},
       # MDEx 0.16 requires a parser for Duskmoon's server-rendered Markdown.
       {:mdex_native, "~> 0.5"},
-      {:heroicons,
-       github: "tailwindlabs/heroicons",
-       tag: "v2.2.0",
-       sparse: "optimized",
-       app: false,
-       compile: false,
-       depth: 1},
       {:swoosh, "~> 1.32"},
       {:http_fetch, "~> 1.0"},
       {:telemetry_metrics, "~> 1.2"},

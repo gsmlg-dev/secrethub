@@ -124,25 +124,25 @@ defmodule SecretHub.Web.AnomalyDetectionLive do
         <.stat_card
           title="Total Alerts"
           value={@stats.total_alerts}
-          icon="bell"
+          icon="ui:bell"
           color="blue"
         />
         <.stat_card
           title="Open Alerts"
           value={@stats.open_alerts}
-          icon="exclamation-circle"
+          icon="ui:error-circle"
           color="yellow"
         />
         <.stat_card
           title="Critical Alerts"
           value={@stats.critical_alerts}
-          icon="exclamation-triangle"
+          icon="ui:warning-triangle"
           color="red"
         />
         <.stat_card
           title="Active Rules"
           value={@stats.active_rules}
-          icon="shield-check"
+          icon="ui:shield-check"
           color="green"
         />
       </div>
@@ -264,7 +264,7 @@ defmodule SecretHub.Web.AnomalyDetectionLive do
 
           <%= if @alerts == [] do %>
             <div class="px-6 py-12 text-center">
-              <.icon name="check-circle" class="mx-auto h-12 w-12 text-success" />
+              <.dm_icon name="ui:check-circle" class="mx-auto h-12 w-12 text-success" />
               <h3 class="mt-2 text-sm font-medium text-on-surface">No alerts</h3>
               <p class="mt-1 text-sm text-on-surface-variant">
                 <%= if @selected_severity == :all do %>
@@ -290,7 +290,7 @@ defmodule SecretHub.Web.AnomalyDetectionLive do
           <p class={"text-3xl font-bold mt-2 text-#{@color}-600"}>{@value}</p>
         </div>
         <div class={"rounded-full p-3 bg-#{@color}-100"}>
-          <.icon name={@icon} class={"h-6 w-6 text-#{@color}-600"} />
+          <.dm_icon name={@icon} class={"h-6 w-6 text-#{@color}-600"} />
         </div>
       </div>
     </div>

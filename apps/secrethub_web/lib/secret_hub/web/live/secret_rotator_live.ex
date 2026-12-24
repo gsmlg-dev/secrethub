@@ -214,13 +214,13 @@ defmodule SecretHub.Web.SecretRotatorLive do
               <div class="data-grid-row-actions">
                 <.grid_action
                   label="Configure"
-                  icon="hero-cog-6-tooth"
+                  icon="ui:settings"
                   phx-click="view_rotator"
                   phx-value-id={rotator.id}
                 />
                 <.grid_action
                   label={if rotator.enabled, do: "Disable", else: "Enable"}
-                  icon={if rotator.enabled, do: "hero-pause", else: "hero-play"}
+                  icon={if rotator.enabled, do: "ui:disable", else: "ui:enable"}
                   phx-click="toggle_rotator"
                   phx-value-id={rotator.id}
                 />

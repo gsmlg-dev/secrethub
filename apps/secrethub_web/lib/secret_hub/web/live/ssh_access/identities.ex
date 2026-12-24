@@ -79,7 +79,7 @@ defmodule SecretHub.Web.SSHAccess.Identities do
                       phx-value-op="identity_approve"
                       phx-value-id={identity.id}
                     >
-                      <.dm_mdi name="check" class="size-4" />
+                      <.dm_icon name="ui:check" class="size-4" />
                     </.dm_btn>
                     <.dm_btn
                       :if={identity.status == "active" and identity.origin == "agent"}
@@ -92,7 +92,7 @@ defmodule SecretHub.Web.SSHAccess.Identities do
                       phx-value-op="identity_rotate"
                       phx-value-id={identity.id}
                     >
-                      <.dm_mdi name="rotate-right" class="size-4" />
+                      <.dm_icon name="ui:key-rotate" class="size-4" />
                     </.dm_btn>
                     <.dm_btn
                       :if={identity.status != "retired"}
@@ -106,7 +106,7 @@ defmodule SecretHub.Web.SSHAccess.Identities do
                       phx-value-op="identity_revoke"
                       phx-value-id={identity.id}
                     >
-                      <.dm_mdi name="key-remove" class="size-4" />
+                      <.dm_icon name="ui:key-revoke" class="size-4" />
                     </.dm_btn>
                     <.dm_btn
                       :if={identity.status in ["pending", "retired"]}
@@ -120,7 +120,7 @@ defmodule SecretHub.Web.SSHAccess.Identities do
                       phx-value-op="identity_delete"
                       phx-value-id={identity.id}
                     >
-                      <.dm_mdi name="delete-outline" class="size-4" />
+                      <.dm_icon name="ui:trash" class="size-4" />
                     </.dm_btn>
                   </span>
                 </td>

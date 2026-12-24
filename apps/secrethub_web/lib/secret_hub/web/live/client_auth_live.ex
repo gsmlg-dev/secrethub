@@ -522,13 +522,13 @@ defmodule SecretHub.Web.ClientAuthLive do
                         <%= if id.status == "active" do %>
                           <.grid_action
                             label="Issue Cert"
-                            icon="hero-document-check"
+                            icon="ui:file-signature"
                             phx-click="open_issue_modal"
                             phx-value-identity_id={id.id}
                           />
                           <.grid_action
                             label="Disable"
-                            icon="hero-no-symbol"
+                            icon="ui:disable"
                             class="text-error"
                             phx-click="disable_identity"
                             phx-value-id={id.id}
@@ -595,7 +595,7 @@ defmodule SecretHub.Web.ClientAuthLive do
                         <%= if !cert.revoked do %>
                           <.grid_action
                             label="Revoke"
-                            icon="hero-no-symbol"
+                            icon="ui:block"
                             class="text-error"
                             phx-click="open_revoke_modal"
                             phx-value-id={cert.id}

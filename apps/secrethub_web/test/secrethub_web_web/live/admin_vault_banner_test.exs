@@ -33,8 +33,9 @@ defmodule SecretHub.Web.AdminVaultBannerTest do
   end
 
   test "admin layout shows a vault sealed banner with unseal link", %{conn: conn} do
-    {:ok, _view, html} = live(conn, "/admin/pki")
+    {:ok, view, html} = live(conn, "/admin/pki")
 
+    assert has_element?(view, "#vault-sealed-banner svg[data-icon='ui:lock-alert']")
     assert html =~ ~s(id="vault-sealed-banner")
     assert html =~ "Vault sealed"
     assert html =~ "Secret and PKI operations are unavailable until the vault is unsealed."

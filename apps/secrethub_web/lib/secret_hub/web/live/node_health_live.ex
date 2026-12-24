@@ -173,21 +173,7 @@ defmodule SecretHub.Web.NodeHealthLive do
 
         <div class="flex gap-2">
           <.link navigate={~p"/admin/cluster"} class="btn btn-outline">
-            <svg
-              xmlns="http://www.w3.org/2000/svg"
-              class="h-5 w-5"
-              fill="none"
-              viewBox="0 0 24 24"
-              stroke="currentColor"
-            >
-              <path
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                stroke-width="2"
-                d="M10 19l-7-7m0 0l7-7m-7 7h18"
-              />
-            </svg>
-            Back to Cluster
+            <.dm_icon name="ui:arrow-left" class="h-5 w-5" /> Back to Cluster
           </.link>
 
           <button
@@ -205,19 +191,7 @@ defmodule SecretHub.Web.NodeHealthLive do
 
       <%= if @error do %>
         <div class="alert alert-error mb-6">
-          <svg
-            xmlns="http://www.w3.org/2000/svg"
-            class="stroke-current shrink-0 h-6 w-6"
-            fill="none"
-            viewBox="0 0 24 24"
-          >
-            <path
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              stroke-width="2"
-              d="M10 14l2-2m0 0l2-2m-2 2l-2-2m2 2l2 2m7-2a9 9 0 11-18 0 9 9 0 0118 0z"
-            />
-          </svg>
+          <.dm_icon name="ui:close-circle" class="shrink-0 h-6 w-6" />
           <span>{@error}</span>
         </div>
       <% end %>
@@ -270,7 +244,11 @@ defmodule SecretHub.Web.NodeHealthLive do
               <div class="stat bg-base-200 rounded-lg">
                 <div class="stat-title">Vault Status</div>
                 <div class="stat-value text-sm">
-                  {if @current_health.vault_sealed, do: "🔒 Sealed", else: "🔓 Unsealed"}
+                  <.dm_icon
+                    name={if @current_health.vault_sealed, do: "ui:lock", else: "ui:unlock"}
+                    class="inline size-4"
+                  />
+                  {if @current_health.vault_sealed, do: "Sealed", else: "Unsealed"}
                   {if @current_health.vault_initialized, do: " (Init)", else: " (Not Init)"}
                 </div>
                 <div class="stat-desc">Vault state</div>
@@ -278,19 +256,7 @@ defmodule SecretHub.Web.NodeHealthLive do
             </div>
           <% else %>
             <div class="alert alert-info">
-              <svg
-                xmlns="http://www.w3.org/2000/svg"
-                fill="none"
-                viewBox="0 0 24 24"
-                class="stroke-current shrink-0 w-6 h-6"
-              >
-                <path
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  stroke-width="2"
-                  d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
-                />
-              </svg>
+              <.dm_icon name="ui:info-circle" class="shrink-0 w-6 h-6" />
               <span>No health data available for this node.</span>
             </div>
           <% end %>
@@ -376,38 +342,14 @@ defmodule SecretHub.Web.NodeHealthLive do
             <div class="space-y-2 mt-4">
               <%= for alert <- @recent_alerts do %>
                 <div class="alert alert-warning">
-                  <svg
-                    xmlns="http://www.w3.org/2000/svg"
-                    class="stroke-current shrink-0 h-6 w-6"
-                    fill="none"
-                    viewBox="0 0 24 24"
-                  >
-                    <path
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                      stroke-width="2"
-                      d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"
-                    />
-                  </svg>
+                  <.dm_icon name="ui:warning-triangle" class="shrink-0 h-6 w-6" />
                   <span>{alert.name}</span>
                 </div>
               <% end %>
             </div>
           <% else %>
             <div class="alert alert-success mt-4">
-              <svg
-                xmlns="http://www.w3.org/2000/svg"
-                class="stroke-current shrink-0 h-6 w-6"
-                fill="none"
-                viewBox="0 0 24 24"
-              >
-                <path
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  stroke-width="2"
-                  d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"
-                />
-              </svg>
+              <.dm_icon name="ui:check-circle" class="shrink-0 h-6 w-6" />
               <span>No recent alerts for this node.</span>
             </div>
           <% end %>

@@ -34,8 +34,9 @@ defmodule SecretHub.Web.PKIAdminLiveTest do
   end
 
   test "overview links the migrated PKI screens", %{conn: conn} do
-    {:ok, _view, html} = live(conn, "/admin/pki")
+    {:ok, view, html} = live(conn, "/admin/pki")
 
+    assert has_element?(view, "nav a[href='/admin/pki/csr'] svg[data-icon='ui:file-edit']")
     assert html =~ "PKI Overview"
     assert html =~ "CA List"
     assert html =~ "Certificate List"
@@ -68,8 +69,9 @@ defmodule SecretHub.Web.PKIAdminLiveTest do
         timestamp: ~U[2026-06-12 01:00:00Z]
       )
 
-    {:ok, _view, html} = live(conn, "/admin/pki/ca")
+    {:ok, view, html} = live(conn, "/admin/pki/ca")
 
+    assert has_element?(view, "a[href='/admin/pki/ca/new'] svg[data-icon='ui:shield-add']")
     assert html =~ "CA List"
     assert html =~ "SecretHub Root CA"
     assert html =~ "New CA"
@@ -89,7 +91,12 @@ defmodule SecretHub.Web.PKIAdminLiveTest do
   end
 
   test "new CA route renders the generation page without adding a global menu item", %{conn: conn} do
-    {:ok, _view, html} = live(conn, "/admin/pki/ca/new")
+    {:ok, view, html} = live(conn, "/admin/pki/ca/new")
+
+    assert has_element?(
+             view,
+             "button[phx-click='new_intermediate_ca'] svg[data-icon='ui:branch-add']"
+           )
 
     assert html =~ "New CA"
     assert html =~ "Generate Root CA"

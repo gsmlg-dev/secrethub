@@ -37,7 +37,7 @@ defmodule SecretHub.Web.Layouts do
           })
         }
       >
-        <.dm_mdi name={item.icon} class="w-5 h-5" />
+        <.dm_icon name={item.icon} class="w-5 h-5" />
         <span class="admin-sidebar-label">{item.label}</span>
       </:menu>
     </.dm_left_menu_group>
@@ -145,7 +145,7 @@ defmodule SecretHub.Web.Layouts do
         hidden
       >
         {gettext("Attempting to reconnect")}
-        <.icon name="hero-arrow-path" class="ml-1 size-3 motion-safe:animate-spin" />
+        <.dm_icon name="ui:refresh" class="ml-1 size-3 motion-safe:animate-spin" />
       </.flash>
 
       <.flash
@@ -157,7 +157,7 @@ defmodule SecretHub.Web.Layouts do
         hidden
       >
         {gettext("Attempting to reconnect")}
-        <.icon name="hero-arrow-path" class="ml-1 size-3 motion-safe:animate-spin" />
+        <.dm_icon name="ui:refresh" class="ml-1 size-3 motion-safe:animate-spin" />
       </.flash>
     </div>
     """
@@ -186,7 +186,7 @@ defmodule SecretHub.Web.Layouts do
     >
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div class="flex items-center gap-3">
-          <.dm_mdi name="lock-alert" class="h-5 w-5 flex-none" color="currentcolor" />
+          <.dm_icon name="ui:lock-alert" class="h-5 w-5 flex-none" />
           <div>
             <p class="font-semibold leading-5">
               {if @recovery_required, do: "Vault recovery required", else: "Vault sealed"}
@@ -205,7 +205,7 @@ defmodule SecretHub.Web.Layouts do
           class="inline-flex items-center gap-1 rounded-md border border-error/40 px-3 py-1.5 text-sm font-medium text-error hover:bg-error/10"
         >
           {if @recovery_required, do: "Recover vault", else: "Unseal vault"}
-          <.dm_mdi name="arrow-right" class="h-4 w-4" color="currentcolor" />
+          <.dm_icon name="ui:arrow-right" class="h-4 w-4" />
         </.dm_link>
       </div>
     </div>

@@ -167,19 +167,7 @@ defmodule SecretHub.Web.AdminCertificateLive do
                 </label>
                 <div class="mt-1 flex justify-center px-6 pt-5 pb-6 border-2 border-outline-variant border-dashed rounded-md">
                   <div class="space-y-1 text-center">
-                    <svg
-                      class="mx-auto h-12 w-12 text-on-surface-variant"
-                      stroke="currentColor"
-                      fill="none"
-                      viewBox="0 0 48 48"
-                    >
-                      <path
-                        d="M28 8H12a4 4 0 00-4 4v20m32-12v8m0 0v8a4 4 0 01-4 4H12a4 4 0 01-4-4v-4m32-4l-3.172-3.172a4 4 0 00-5.656 0L28 28M8 32l9.172-9.172a4 4 0 015.656 0L28 28m0 0l4 4m4-24h8m-4-4v8m-12 4h.02"
-                        stroke-width="2"
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                      />
-                    </svg>
+                    <.dm_icon name="ui:file-upload" class="mx-auto h-12 w-12 text-on-surface-variant" />
                     <div class="flex text-sm text-on-surface-variant">
                       <label
                         for="file-upload"
@@ -275,14 +263,14 @@ defmodule SecretHub.Web.AdminCertificateLive do
                   <div class="data-grid-row-actions">
                     <.grid_action
                       label="View"
-                      icon="hero-eye"
+                      icon="ui:eye"
                       phx-click="view_details"
                       phx-value-id={cert.id}
                     />
                     <%= unless cert.revoked do %>
                       <.grid_action
                         label="Revoke"
-                        icon="hero-no-symbol"
+                        icon="ui:block"
                         class="text-error"
                         phx-click="revoke_certificate"
                         phx-value-id={cert.id}

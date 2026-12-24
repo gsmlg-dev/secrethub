@@ -5,6 +5,28 @@ defmodule SecretHub.Web.AdminSidebarLiveTest do
 
   alias SecretHub.Web.AdminSidebarLive
 
+  test "menu links and both sidebar controls render original icons", %{conn: conn} do
+    {:ok, view, html} = live_isolated(conn, AdminSidebarLive)
+
+    for {label, icon} <- [
+          {"Secrets", "ui:key"},
+          {"Rotators", "ui:key-rotate"},
+          {"OpenVPN", "ui:vpn"},
+          {"Pending Agents", "ui:server-add"},
+          {"CSR Management", "ui:file-edit"}
+        ] do
+      assert has_element?(
+               view,
+               "a[aria-label='#{label}'] svg[data-icon='#{icon}'][aria-hidden=true]"
+             )
+    end
+
+    assert has_element?(view, "#admin-sidebar-toggle svg[data-icon='ui:chevron-left']")
+    assert has_element?(view, "#admin-sidebar-toggle svg[data-icon='ui:chevron-right']")
+    refute html =~ "data-icon-missing"
+    refute html =~ "data-icon-provider"
+  end
+
   test "attaches independent tooltips to the native navigation links", %{conn: conn} do
     {:ok, view, _html} = live_isolated(conn, AdminSidebarLive)
 

@@ -4,10 +4,12 @@ defmodule SecretHub.Web.CoreComponents do
 
   Built on top of DuskMoon Design System (`@duskmoon-dev/core`) and
   `duskmoon_phoenix` components. Uses Tailwind CSS for layout utilities
-  and Heroicons for icon support.
+  and original Duskmoon icons.
   """
   use Phoenix.Component
   use Gettext, backend: SecretHub.Web.Gettext
+
+  import Duskmoon.Icons, only: [dm_icon: 1]
 
   alias Phoenix.HTML.Form
   alias Phoenix.LiveView.JS
@@ -45,14 +47,14 @@ defmodule SecretHub.Web.CoreComponents do
         @kind == :info && "alert-info",
         @kind == :error && "alert-error"
       ]}>
-        <.icon
+        <.dm_icon
           :if={@kind == :info}
-          name="hero-information-circle"
+          name="ui:info-circle"
           class="size-5 shrink-0"
         />
-        <.icon
+        <.dm_icon
           :if={@kind == :error}
-          name="hero-exclamation-circle"
+          name="ui:error-circle"
           class="size-5 shrink-0"
         />
         <div class="flex-1">
@@ -60,7 +62,7 @@ defmodule SecretHub.Web.CoreComponents do
           <p class="text-sm">{msg}</p>
         </div>
         <button type="button" class="group cursor-pointer" aria-label={gettext("close")}>
-          <.icon name="hero-x-mark" class="size-5 opacity-40 group-hover:opacity-70" />
+          <.dm_icon name="ui:close" class="size-5 opacity-40 group-hover:opacity-70" />
         </button>
       </div>
     </div>
@@ -261,7 +263,7 @@ defmodule SecretHub.Web.CoreComponents do
   defp error(assigns) do
     ~H"""
     <p class="helper-text mt-1 flex gap-1 items-center text-sm text-error">
-      <.icon name="hero-exclamation-circle" class="size-4" />
+      <.dm_icon name="ui:error-circle" class="size-4" />
       {render_slot(@inner_block)}
     </p>
     """
@@ -341,7 +343,7 @@ defmodule SecretHub.Web.CoreComponents do
   def grid_action(assigns) do
     ~H"""
     <button type={@type} class={["btn btn-ghost btn-sm", @class]} title={@label} {@rest}>
-      <.icon name={@icon} class="size-4" />
+      <.dm_icon name={@icon} class="size-4" />
       <span class="sr-only">{@label}</span>
     </button>
     """
@@ -441,58 +443,6 @@ defmodule SecretHub.Web.CoreComponents do
         </div>
       </li>
     </ul>
-    """
-  end
-
-  @doc """
-  Renders a [Heroicon](https://heroicons.com).
-
-  Heroicons come in three styles – outline, solid, and mini.
-  By default, the outline style is used, but solid and mini may
-  be applied by using the `-solid` and `-mini` suffix.
-
-  You can customize the size and colors of the icons by setting
-  width, height, and background color classes.
-
-  Icons are extracted from the `deps/heroicons` directory and bundled within
-  your compiled app.css by the plugin in `assets/vendor/heroicons.js`.
-
-  ## Examples
-
-      <.icon name="hero-x-mark" />
-      <.icon name="hero-arrow-path" class="ml-1 size-3 motion-safe:animate-spin" />
-  """
-  attr :name, :string, required: true
-  attr :class, :string, default: "size-4"
-
-  def icon(%{name: "hero-" <> _} = assigns) do
-    ~H"""
-    <span class={[@name, @class]} />
-    """
-  end
-
-  # Fallback: map common short names to hero icons
-  @hero_aliases %{
-    "plus" => "hero-plus",
-    "trash" => "hero-trash",
-    "pencil" => "hero-pencil-square",
-    "check" => "hero-check",
-    "check-circle" => "hero-check-circle",
-    "x-mark" => "hero-x-mark",
-    "search" => "hero-magnifying-glass",
-    "arrow-left" => "hero-arrow-left",
-    "user" => "hero-user",
-    "document" => "hero-document",
-    "information-circle" => "hero-information-circle",
-    "clock" => "hero-clock",
-    "bell-slash" => "hero-bell-slash"
-  }
-
-  def icon(%{name: name} = assigns) when is_map_key(@hero_aliases, name) do
-    assigns = assign(assigns, :name, @hero_aliases[name])
-
-    ~H"""
-    <span class={[@name, @class]} />
     """
   end
 
