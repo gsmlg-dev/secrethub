@@ -39,7 +39,7 @@ defmodule X509.MixProject do
 
   defp deps do
     [
-      {:ex_doc, ">= 0.0.0", only: :dev}
+      {:ex_doc, "~> 0.40", only: :dev}
     ]
   end
 

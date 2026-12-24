@@ -28,19 +28,19 @@ defmodule SecretHub.CLI.MixProject do
   defp deps do
     [
       # HTTP client for API calls
-      {:http_fetch, "~> 1.0.0-rc.8"},
+      {:http_fetch, "~> 1.0"},
 
       # JSON encoding/decoding
       {:jason, "~> 1.4"},
 
       # Terminal UI
-      {:owl, "~> 0.12"},
+      {:owl, "~> 0.13"},
 
       # Configuration management
       {:toml, "~> 0.7"},
 
       # Testing
-      {:mox, "~> 1.0", only: :test}
+      {:mox, "~> 1.3", only: :test}
     ]
   end
 

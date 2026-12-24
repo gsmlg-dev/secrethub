@@ -28,12 +28,12 @@ defmodule SecretHub.Human.MixProject do
 
   defp deps do
     [
-      {:phoenix, "~> 1.8.1"},
-      {:phoenix_ecto, "~> 4.6"},
-      {:ecto_sql, "~> 3.13"},
-      {:postgrex, "~> 0.19"},
-      {:bandit, "~> 1.5"},
-      {:websock_adapter, "~> 0.5"},
+      {:phoenix, "~> 1.8"},
+      {:phoenix_ecto, "~> 4.7"},
+      {:ecto_sql, "~> 3.15"},
+      {:postgrex, "~> 0.23"},
+      {:bandit, "~> 1.16"},
+      {:websock_adapter, "~> 0.7"},
       {:jason, "~> 1.4"},
       {:styx, "~> 0.2"},
       {:secrethub_core, in_umbrella: true},

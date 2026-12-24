@@ -33,17 +33,17 @@ defmodule SecretHub.Core.MixProject do
   # Run "mix help deps" to learn about dependencies.
   defp deps do
     [
-      {:ecto_sql, "~> 3.12"},
-      {:postgrex, "~> 0.19"},
+      {:ecto_sql, "~> 3.15"},
+      {:postgrex, "~> 0.23"},
       {:jason, "~> 1.4"},
       {:castore, "~> 1.0"},
-      {:http_fetch, "~> 1.0.0-rc.8"},
+      {:http_fetch, "~> 1.0"},
       {:jose, "~> 1.11"},
       {:aws_signature, "~> 0.4"},
       {:idna, "~> 8.0"},
       {:styx, "~> 0.2"},
-      {:crontab, "~> 1.1"},
-      {:redix, "~> 1.5"},
+      {:crontab, "~> 1.2"},
+      {:redix, "~> 1.10"},
       {:phoenix, "~> 1.8"},
       {:x509, in_umbrella: true},
       {:secrethub_shared, in_umbrella: true},

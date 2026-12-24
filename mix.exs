@@ -41,17 +41,17 @@ defmodule SecretHub.MixProject do
       # Development & Testing
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
       {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false},
-      {:ex_doc, "~> 0.31", runtime: false},
+      {:ex_doc, "~> 0.40", runtime: false},
       {:excoveralls, "~> 0.18", only: :test},
-      {:mix_test_watch, "~> 1.1", only: [:dev, :test], runtime: false},
+      {:mix_test_watch, "~> 1.4", only: [:dev, :test], runtime: false},
       # Used by LiveView tests and the asset bundler.
-      {:lazy_html, ">= 0.1.0"},
+      {:lazy_html, "~> 0.1"},
 
       # Shared utilities
       {:jason, "~> 1.4"},
-      {:telemetry, "~> 1.2"},
+      {:telemetry, "~> 1.4"},
       {:styx, "~> 0.2"},
-      {:crontab, "~> 1.1"},
+      {:crontab, "~> 1.2"},
       {:sweet_xml, "~> 0.7"}
     ]
   end

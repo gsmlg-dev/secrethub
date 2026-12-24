@@ -28,15 +28,15 @@ defmodule SecretHub.Agent.MixProject do
   # Run "mix help deps" to learn about dependencies.
   defp deps do
     [
-      {:phoenix_socket_client, "~> 0.9.0"},
-      {:http_web_socket, "~> 1.0.0-rc.8"},
+      {:phoenix_socket_client, "~> 0.10"},
+      {:http_web_socket, "~> 1.0"},
       {:jason, "~> 1.4"},
-      {:grpc_server, "== 1.1.0"},
-      {:protobuf, "== 0.17.1"},
+      {:grpc_server, "~> 1.1"},
+      {:protobuf, "~> 0.17"},
       {:toml, "~> 0.7"},
-      {:http_fetch, "~> 1.0.1"},
+      {:http_fetch, "~> 1.0"},
       {:plug_crypto, "~> 2.2"},
-      {:plug, "~> 1.14", only: :test},
+      {:plug, "~> 1.21", only: :test},
       {:x509, in_umbrella: true},
       {:secrethub_shared, in_umbrella: true},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},

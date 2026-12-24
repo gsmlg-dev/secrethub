@@ -4,7 +4,7 @@ The Core package builds frontend assets with `mix npm.ci` and
 `mix duskmoon_bundler.build secrethub_web --tailwind`. Asset compilation does not
 start SecretHub or load production runtime configuration.
 
-The published Vize 10.1.16 GNU compiler requires glibc 2.43 or newer.
+The published Vize 10.1.18 GNU compiler requires glibc 2.43 or newer.
 Linux development and release builds use Nixpkgs 26.11 with glibc 2.44.
 The development shell provides Elixir 1.18, OTP 28 and PostgreSQL 16 from
 that stable input. Run `devenv update` after changing the inputs, then
@@ -28,9 +28,9 @@ change.
 
 `native-artifacts.json` records archive URLs and SHA-256 checksums from the
 published native dependency checksum files for every supported flake system.
-Update these records when DuskmoonBundler or MDEx native versions change. Both
-RustlerPrecompiled, ZiglerPrecompiled and ElixirMake receive the resulting
-offline cache, including LazyHTML's precompiled parser.
+Update these records when DuskmoonBundler, MDEx Native or LazyHTML versions
+change. RustlerPrecompiled, ZiglerPrecompiled and ElixirMake receive the
+resulting offline cache.
 
 After changing Mix dependencies, regenerate the `fetchMixDeps` hash and build the
 Core package to verify the asset cache and native artifacts together. A syntax

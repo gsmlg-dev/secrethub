@@ -1,170 +1,170 @@
 {
   "x86_64-linux": [
     {
-      "name": "liboxc_ex_nif-v10.1.16-nif-2.15-x86_64-unknown-linux-gnu.so.tar.gz",
-      "url": "https://github.com/duskmoon-dev/duskmoon-bundler/releases/download/v10.1.16/liboxc_ex_nif-v10.1.16-nif-2.15-x86_64-unknown-linux-gnu.so.tar.gz",
-      "sha256": "3aef439dbc6933ec610d49442081484c52526ddd080b6b30320038cddda278c2"
+      "name": "liboxc_ex_nif-v10.1.18-nif-2.15-x86_64-unknown-linux-gnu.so.tar.gz",
+      "url": "https://github.com/duskmoon-dev/duskmoon-bundler/releases/download/v10.1.18/liboxc_ex_nif-v10.1.18-nif-2.15-x86_64-unknown-linux-gnu.so.tar.gz",
+      "sha256": "0cae25a7f6ac28026b761202d25810bf46563d81df7fcbc627ca8c900440adae"
     },
     {
-      "name": "liboxc_fmt_nif-v10.1.16-nif-2.15-x86_64-unknown-linux-gnu.so.tar.gz",
-      "url": "https://github.com/duskmoon-dev/duskmoon-bundler/releases/download/v10.1.16/liboxc_fmt_nif-v10.1.16-nif-2.15-x86_64-unknown-linux-gnu.so.tar.gz",
-      "sha256": "9643a9e6b875443d5cee78902f339f42eb7b9731edc9c4df32d1394e27e0cf6e"
+      "name": "liboxc_fmt_nif-v10.1.18-nif-2.15-x86_64-unknown-linux-gnu.so.tar.gz",
+      "url": "https://github.com/duskmoon-dev/duskmoon-bundler/releases/download/v10.1.18/liboxc_fmt_nif-v10.1.18-nif-2.15-x86_64-unknown-linux-gnu.so.tar.gz",
+      "sha256": "77e108928cd235ab1fea7a9010b39f18c1ded6d72775e077b6a40399e49d4c7f"
     },
     {
-      "name": "liboxc_lint_nif-v10.1.16-nif-2.15-x86_64-unknown-linux-gnu.so.tar.gz",
-      "url": "https://github.com/duskmoon-dev/duskmoon-bundler/releases/download/v10.1.16/liboxc_lint_nif-v10.1.16-nif-2.15-x86_64-unknown-linux-gnu.so.tar.gz",
-      "sha256": "5bdb00b8b2a6acb772111d520ca8a4423bf2ad90806f5de9ef74fe668b1d8839"
+      "name": "liboxc_lint_nif-v10.1.18-nif-2.15-x86_64-unknown-linux-gnu.so.tar.gz",
+      "url": "https://github.com/duskmoon-dev/duskmoon-bundler/releases/download/v10.1.18/liboxc_lint_nif-v10.1.18-nif-2.15-x86_64-unknown-linux-gnu.so.tar.gz",
+      "sha256": "83df88d2ef24ff1d926bd8baf1ea9854d61837b81b0dd6826a1824115a9a98c8"
     },
     {
-      "name": "liboxide_ex_nif-v10.1.16-nif-2.15-x86_64-unknown-linux-gnu.so.tar.gz",
-      "url": "https://github.com/duskmoon-dev/duskmoon-bundler/releases/download/v10.1.16/liboxide_ex_nif-v10.1.16-nif-2.15-x86_64-unknown-linux-gnu.so.tar.gz",
-      "sha256": "089be5b227fed8594ad09d78cd68840a5dfb5fd5cec8e36d39b4297e63246bdb"
+      "name": "liboxide_ex_nif-v10.1.18-nif-2.15-x86_64-unknown-linux-gnu.so.tar.gz",
+      "url": "https://github.com/duskmoon-dev/duskmoon-bundler/releases/download/v10.1.18/liboxide_ex_nif-v10.1.18-nif-2.15-x86_64-unknown-linux-gnu.so.tar.gz",
+      "sha256": "d34149649e1e3f07b7e4fcbeb98fa6fecaef065ff178b736be393baafa518880"
     },
     {
-      "name": "libvize_ex_nif-v10.1.16-nif-2.15-x86_64-unknown-linux-gnu.so.tar.gz",
-      "url": "https://github.com/duskmoon-dev/duskmoon-bundler/releases/download/v10.1.16/libvize_ex_nif-v10.1.16-nif-2.15-x86_64-unknown-linux-gnu.so.tar.gz",
-      "sha256": "e55a93b5974ce3b011a9bb1900cb0a9d86d5fa5b2a136f41b77fb06aced892f2"
+      "name": "libvize_ex_nif-v10.1.18-nif-2.15-x86_64-unknown-linux-gnu.so.tar.gz",
+      "url": "https://github.com/duskmoon-dev/duskmoon-bundler/releases/download/v10.1.18/libvize_ex_nif-v10.1.18-nif-2.15-x86_64-unknown-linux-gnu.so.tar.gz",
+      "sha256": "9aceaac21a5fbb55bc8eea960c49428116156d45892de658a8a71b12785c02ed"
     },
     {
-      "name": "Elixir.QuickBEAM.Native-v10.1.16-x86_64-linux-gnu.so.tar.gz",
-      "url": "https://github.com/duskmoon-dev/duskmoon-bundler/releases/download/v10.1.16/Elixir.QuickBEAM.Native-v10.1.16-x86_64-linux-gnu.so.tar.gz",
-      "sha256": "9806bae35f74bfb7aaf383d0d4230cc2954059ba67b563b4eca8b93706358f35"
+      "name": "Elixir.QuickBEAM.Native-v10.1.18-x86_64-linux-gnu.so.tar.gz",
+      "url": "https://github.com/duskmoon-dev/duskmoon-bundler/releases/download/v10.1.18/Elixir.QuickBEAM.Native-v10.1.18-x86_64-linux-gnu.so.tar.gz",
+      "sha256": "6a39dc202a28916e79971bcccfd7e2a3263d05f5cc2da3952534c5ffae06a16b"
     },
     {
-      "name": "libmdex_native_nif-v0.3.6-nif-2.15-x86_64-unknown-linux-gnu.so.tar.gz",
-      "url": "https://github.com/leandrocp/mdex_native/releases/download/v0.3.6/libmdex_native_nif-v0.3.6-nif-2.15-x86_64-unknown-linux-gnu.so.tar.gz",
-      "sha256": "60292ab57790a0976b084411ca5a60137471906a974ec8d96e71ede9a979d937"
+      "name": "libmdex_native_nif-v0.5.0-nif-2.15-x86_64-unknown-linux-gnu.so.tar.gz",
+      "url": "https://github.com/leandrocp/mdex_native/releases/download/v0.5.0/libmdex_native_nif-v0.5.0-nif-2.15-x86_64-unknown-linux-gnu.so.tar.gz",
+      "sha256": "8293c936c1251a691eafd7a6fdaf8b17d9e35f696d08de04b52d29e2f6df0aec"
     },
     {
-      "name": "lazy_html-nif-2.16-x86_64-linux-gnu-0.1.16.tar.gz",
-      "url": "https://github.com/dashbitco/lazy_html/releases/download/v0.1.16/lazy_html-nif-2.16-x86_64-linux-gnu-0.1.16.tar.gz",
-      "sha256": "0c3441d181d8898ba5156c6701e7abb2a7dbb824cdc814ea335818aa1a92a0be"
+      "name": "lazy_html-nif-2.16-x86_64-linux-gnu-0.1.17.tar.gz",
+      "url": "https://github.com/dashbitco/lazy_html/releases/download/v0.1.17/lazy_html-nif-2.16-x86_64-linux-gnu-0.1.17.tar.gz",
+      "sha256": "1c410262821bfcc96e5f92c3c68c1af2230396fd3acec670270a1a0b5047ab09"
     }
   ],
   "aarch64-linux": [
     {
-      "name": "liboxc_ex_nif-v10.1.16-nif-2.15-aarch64-unknown-linux-gnu.so.tar.gz",
-      "url": "https://github.com/duskmoon-dev/duskmoon-bundler/releases/download/v10.1.16/liboxc_ex_nif-v10.1.16-nif-2.15-aarch64-unknown-linux-gnu.so.tar.gz",
-      "sha256": "df10227e1cd85993c10331d1b4aa4746712cfe83e9e14648709c1c2d61e737b4"
+      "name": "liboxc_ex_nif-v10.1.18-nif-2.15-aarch64-unknown-linux-gnu.so.tar.gz",
+      "url": "https://github.com/duskmoon-dev/duskmoon-bundler/releases/download/v10.1.18/liboxc_ex_nif-v10.1.18-nif-2.15-aarch64-unknown-linux-gnu.so.tar.gz",
+      "sha256": "38fd49adcb0cf0e5e06bbb415a76c438c2b94e2a0529a9a78a6e0e25e7979182"
     },
     {
-      "name": "liboxc_fmt_nif-v10.1.16-nif-2.15-aarch64-unknown-linux-gnu.so.tar.gz",
-      "url": "https://github.com/duskmoon-dev/duskmoon-bundler/releases/download/v10.1.16/liboxc_fmt_nif-v10.1.16-nif-2.15-aarch64-unknown-linux-gnu.so.tar.gz",
-      "sha256": "c51a08670301862ffffc15fe793935b6bee7b2eb6750bc15e839fd8a0164c00d"
+      "name": "liboxc_fmt_nif-v10.1.18-nif-2.15-aarch64-unknown-linux-gnu.so.tar.gz",
+      "url": "https://github.com/duskmoon-dev/duskmoon-bundler/releases/download/v10.1.18/liboxc_fmt_nif-v10.1.18-nif-2.15-aarch64-unknown-linux-gnu.so.tar.gz",
+      "sha256": "da81754e13168fdb4b03299788f491c6270dfc150cd35e4f866d353279750f77"
     },
     {
-      "name": "liboxc_lint_nif-v10.1.16-nif-2.15-aarch64-unknown-linux-gnu.so.tar.gz",
-      "url": "https://github.com/duskmoon-dev/duskmoon-bundler/releases/download/v10.1.16/liboxc_lint_nif-v10.1.16-nif-2.15-aarch64-unknown-linux-gnu.so.tar.gz",
-      "sha256": "fc5f7955f21582c2557cf64ad4bbbf74f8c1ffc3d9dbad2099254ce7d948f463"
+      "name": "liboxc_lint_nif-v10.1.18-nif-2.15-aarch64-unknown-linux-gnu.so.tar.gz",
+      "url": "https://github.com/duskmoon-dev/duskmoon-bundler/releases/download/v10.1.18/liboxc_lint_nif-v10.1.18-nif-2.15-aarch64-unknown-linux-gnu.so.tar.gz",
+      "sha256": "2014cdc49b0242434086aad7db2c166603e8feed970cb11af1a5274e787f7cec"
     },
     {
-      "name": "liboxide_ex_nif-v10.1.16-nif-2.15-aarch64-unknown-linux-gnu.so.tar.gz",
-      "url": "https://github.com/duskmoon-dev/duskmoon-bundler/releases/download/v10.1.16/liboxide_ex_nif-v10.1.16-nif-2.15-aarch64-unknown-linux-gnu.so.tar.gz",
-      "sha256": "52ad2e2b9a4463a39d01d623a657aacf9e8145ecad69f0100c835295a63757f5"
+      "name": "liboxide_ex_nif-v10.1.18-nif-2.15-aarch64-unknown-linux-gnu.so.tar.gz",
+      "url": "https://github.com/duskmoon-dev/duskmoon-bundler/releases/download/v10.1.18/liboxide_ex_nif-v10.1.18-nif-2.15-aarch64-unknown-linux-gnu.so.tar.gz",
+      "sha256": "34bac72fb3cd32cd58ab908dd9e72ff52b91a40630f5739d42c90ec544f61bc1"
     },
     {
-      "name": "libvize_ex_nif-v10.1.16-nif-2.15-aarch64-unknown-linux-gnu.so.tar.gz",
-      "url": "https://github.com/duskmoon-dev/duskmoon-bundler/releases/download/v10.1.16/libvize_ex_nif-v10.1.16-nif-2.15-aarch64-unknown-linux-gnu.so.tar.gz",
-      "sha256": "45e0f53f98229bea1c9cafbb4c2a12b22bde84a1146d609cf6b32110411f8614"
+      "name": "libvize_ex_nif-v10.1.18-nif-2.15-aarch64-unknown-linux-gnu.so.tar.gz",
+      "url": "https://github.com/duskmoon-dev/duskmoon-bundler/releases/download/v10.1.18/libvize_ex_nif-v10.1.18-nif-2.15-aarch64-unknown-linux-gnu.so.tar.gz",
+      "sha256": "33823a48673c5480b9abbfc6a98392e4a698f728f80f8f604ab9fb7ba9f18197"
     },
     {
-      "name": "Elixir.QuickBEAM.Native-v10.1.16-aarch64-linux-gnu.so.tar.gz",
-      "url": "https://github.com/duskmoon-dev/duskmoon-bundler/releases/download/v10.1.16/Elixir.QuickBEAM.Native-v10.1.16-aarch64-linux-gnu.so.tar.gz",
-      "sha256": "e71474084201390ca51820baf0613643b8b6579ff71b8f0b300ee22e804132dd"
+      "name": "Elixir.QuickBEAM.Native-v10.1.18-aarch64-linux-gnu.so.tar.gz",
+      "url": "https://github.com/duskmoon-dev/duskmoon-bundler/releases/download/v10.1.18/Elixir.QuickBEAM.Native-v10.1.18-aarch64-linux-gnu.so.tar.gz",
+      "sha256": "a06a3d4d48721700445707e5570ee807ca49d5764f01f28e3a4602b6f6f18f47"
     },
     {
-      "name": "libmdex_native_nif-v0.3.6-nif-2.15-aarch64-unknown-linux-gnu.so.tar.gz",
-      "url": "https://github.com/leandrocp/mdex_native/releases/download/v0.3.6/libmdex_native_nif-v0.3.6-nif-2.15-aarch64-unknown-linux-gnu.so.tar.gz",
-      "sha256": "8563fc2cf2a1ab5b3c6b7f118f77ff6cb90416c2db602a363e21e36a38e4d528"
+      "name": "libmdex_native_nif-v0.5.0-nif-2.15-aarch64-unknown-linux-gnu.so.tar.gz",
+      "url": "https://github.com/leandrocp/mdex_native/releases/download/v0.5.0/libmdex_native_nif-v0.5.0-nif-2.15-aarch64-unknown-linux-gnu.so.tar.gz",
+      "sha256": "613525f035b24b92f2ca2e52f65e541fa9871d1c11f68e0bbcf5a53a15a65f96"
     },
     {
-      "name": "lazy_html-nif-2.16-aarch64-linux-gnu-0.1.16.tar.gz",
-      "url": "https://github.com/dashbitco/lazy_html/releases/download/v0.1.16/lazy_html-nif-2.16-aarch64-linux-gnu-0.1.16.tar.gz",
-      "sha256": "7110e6f0cf19bb5c8180c58e5970eaf06a23634825a860a7d77b0795e698cf0d"
+      "name": "lazy_html-nif-2.16-aarch64-linux-gnu-0.1.17.tar.gz",
+      "url": "https://github.com/dashbitco/lazy_html/releases/download/v0.1.17/lazy_html-nif-2.16-aarch64-linux-gnu-0.1.17.tar.gz",
+      "sha256": "2191de7b1763bf5db35339834e07cc515865733918b601448e11123fea7d72cb"
     }
   ],
   "x86_64-darwin": [
     {
-      "name": "liboxc_ex_nif-v10.1.16-nif-2.15-x86_64-apple-darwin.so.tar.gz",
-      "url": "https://github.com/duskmoon-dev/duskmoon-bundler/releases/download/v10.1.16/liboxc_ex_nif-v10.1.16-nif-2.15-x86_64-apple-darwin.so.tar.gz",
-      "sha256": "b66f206c58ad37ba92ef971399ceacba19e6ec473260a81b6e5caadc29170544"
+      "name": "liboxc_ex_nif-v10.1.18-nif-2.15-x86_64-apple-darwin.so.tar.gz",
+      "url": "https://github.com/duskmoon-dev/duskmoon-bundler/releases/download/v10.1.18/liboxc_ex_nif-v10.1.18-nif-2.15-x86_64-apple-darwin.so.tar.gz",
+      "sha256": "c0b5c8ecf89aeddddf73a4a95cb04b8bd909891e439c1996d419e3892c2382da"
     },
     {
-      "name": "liboxc_fmt_nif-v10.1.16-nif-2.15-x86_64-apple-darwin.so.tar.gz",
-      "url": "https://github.com/duskmoon-dev/duskmoon-bundler/releases/download/v10.1.16/liboxc_fmt_nif-v10.1.16-nif-2.15-x86_64-apple-darwin.so.tar.gz",
-      "sha256": "42f3e914eceb115a39bbfe73c5a5188f6ad1a3e9d4a8cc8ca65e4d3a7ff507ad"
+      "name": "liboxc_fmt_nif-v10.1.18-nif-2.15-x86_64-apple-darwin.so.tar.gz",
+      "url": "https://github.com/duskmoon-dev/duskmoon-bundler/releases/download/v10.1.18/liboxc_fmt_nif-v10.1.18-nif-2.15-x86_64-apple-darwin.so.tar.gz",
+      "sha256": "f829053829e10f9e67c666e8596f66784307361204c26f4cacb3057b665f5b3a"
     },
     {
-      "name": "liboxc_lint_nif-v10.1.16-nif-2.15-x86_64-apple-darwin.so.tar.gz",
-      "url": "https://github.com/duskmoon-dev/duskmoon-bundler/releases/download/v10.1.16/liboxc_lint_nif-v10.1.16-nif-2.15-x86_64-apple-darwin.so.tar.gz",
-      "sha256": "230ec8027fbea646ebd899c8a1d4714ee3d4d0864f2ff9a67a9d43bc509d28eb"
+      "name": "liboxc_lint_nif-v10.1.18-nif-2.15-x86_64-apple-darwin.so.tar.gz",
+      "url": "https://github.com/duskmoon-dev/duskmoon-bundler/releases/download/v10.1.18/liboxc_lint_nif-v10.1.18-nif-2.15-x86_64-apple-darwin.so.tar.gz",
+      "sha256": "5d8a4932f70493221b173415dd3df340585f43ba912f212daba4fbb85dc3d576"
     },
     {
-      "name": "liboxide_ex_nif-v10.1.16-nif-2.15-x86_64-apple-darwin.so.tar.gz",
-      "url": "https://github.com/duskmoon-dev/duskmoon-bundler/releases/download/v10.1.16/liboxide_ex_nif-v10.1.16-nif-2.15-x86_64-apple-darwin.so.tar.gz",
-      "sha256": "6574904d9d0d9586228ceead9ec56e3b1e969ceac741a4f3b7081eb116ac5888"
+      "name": "liboxide_ex_nif-v10.1.18-nif-2.15-x86_64-apple-darwin.so.tar.gz",
+      "url": "https://github.com/duskmoon-dev/duskmoon-bundler/releases/download/v10.1.18/liboxide_ex_nif-v10.1.18-nif-2.15-x86_64-apple-darwin.so.tar.gz",
+      "sha256": "952c513fbc6438d999dce676d245ec6d5f03eff28f4d88a7cc45559a1c150b13"
     },
     {
-      "name": "libvize_ex_nif-v10.1.16-nif-2.15-x86_64-apple-darwin.so.tar.gz",
-      "url": "https://github.com/duskmoon-dev/duskmoon-bundler/releases/download/v10.1.16/libvize_ex_nif-v10.1.16-nif-2.15-x86_64-apple-darwin.so.tar.gz",
-      "sha256": "b20216ee245b7b3df91dc7ae387003a5ae055a32935c885c7389674841c4e94a"
+      "name": "libvize_ex_nif-v10.1.18-nif-2.15-x86_64-apple-darwin.so.tar.gz",
+      "url": "https://github.com/duskmoon-dev/duskmoon-bundler/releases/download/v10.1.18/libvize_ex_nif-v10.1.18-nif-2.15-x86_64-apple-darwin.so.tar.gz",
+      "sha256": "4806d71b975821d25a8e77760d3593cfee79249d43419a53b39db91911fd3815"
     },
     {
-      "name": "Elixir.QuickBEAM.Native-v10.1.16-x86_64-macos-none.so.tar.gz",
-      "url": "https://github.com/duskmoon-dev/duskmoon-bundler/releases/download/v10.1.16/Elixir.QuickBEAM.Native-v10.1.16-x86_64-macos-none.so.tar.gz",
-      "sha256": "6db1ba35bb8a6d439ff44a420110c1355e7b27c5a1f584c7d7fbd21a569a18fc"
+      "name": "Elixir.QuickBEAM.Native-v10.1.18-x86_64-macos-none.so.tar.gz",
+      "url": "https://github.com/duskmoon-dev/duskmoon-bundler/releases/download/v10.1.18/Elixir.QuickBEAM.Native-v10.1.18-x86_64-macos-none.so.tar.gz",
+      "sha256": "48bbd3eda9ee0139e6d7332e34a754298350254a27f0a852e6f8a6c4ab5c90d9"
     },
     {
-      "name": "libmdex_native_nif-v0.3.6-nif-2.15-x86_64-apple-darwin.so.tar.gz",
-      "url": "https://github.com/leandrocp/mdex_native/releases/download/v0.3.6/libmdex_native_nif-v0.3.6-nif-2.15-x86_64-apple-darwin.so.tar.gz",
-      "sha256": "1a9097803d34da5195d43fa4166b468c70f67fb3732e6207a79d7099da05029f"
+      "name": "libmdex_native_nif-v0.5.0-nif-2.15-x86_64-apple-darwin.so.tar.gz",
+      "url": "https://github.com/leandrocp/mdex_native/releases/download/v0.5.0/libmdex_native_nif-v0.5.0-nif-2.15-x86_64-apple-darwin.so.tar.gz",
+      "sha256": "de50ab26d202b462082d456c7db4e46a018066225b635911a3ab9c8be1809769"
     },
     {
-      "name": "lazy_html-nif-2.16-x86_64-apple-darwin-0.1.16.tar.gz",
-      "url": "https://github.com/dashbitco/lazy_html/releases/download/v0.1.16/lazy_html-nif-2.16-x86_64-apple-darwin-0.1.16.tar.gz",
-      "sha256": "832b61df3d3f6c79d032e260ba7a1467ad63902565203d39574a527c457e6d65"
+      "name": "lazy_html-nif-2.16-x86_64-apple-darwin-0.1.17.tar.gz",
+      "url": "https://github.com/dashbitco/lazy_html/releases/download/v0.1.17/lazy_html-nif-2.16-x86_64-apple-darwin-0.1.17.tar.gz",
+      "sha256": "6b776ed46afe97813ff08da63d14cc1031ae133fd5c9df6861e73f8caac83def"
     }
   ],
   "aarch64-darwin": [
     {
-      "name": "liboxc_ex_nif-v10.1.16-nif-2.15-aarch64-apple-darwin.so.tar.gz",
-      "url": "https://github.com/duskmoon-dev/duskmoon-bundler/releases/download/v10.1.16/liboxc_ex_nif-v10.1.16-nif-2.15-aarch64-apple-darwin.so.tar.gz",
-      "sha256": "ec9e82d7cda8c5f9096527fdfd2579c12e4243d8b8991860a60b60d207ef1753"
+      "name": "liboxc_ex_nif-v10.1.18-nif-2.15-aarch64-apple-darwin.so.tar.gz",
+      "url": "https://github.com/duskmoon-dev/duskmoon-bundler/releases/download/v10.1.18/liboxc_ex_nif-v10.1.18-nif-2.15-aarch64-apple-darwin.so.tar.gz",
+      "sha256": "442232c0e32bb9d9995bd44090144178d794eb25f2c3b49ff365f340c01347e2"
     },
     {
-      "name": "liboxc_fmt_nif-v10.1.16-nif-2.15-aarch64-apple-darwin.so.tar.gz",
-      "url": "https://github.com/duskmoon-dev/duskmoon-bundler/releases/download/v10.1.16/liboxc_fmt_nif-v10.1.16-nif-2.15-aarch64-apple-darwin.so.tar.gz",
-      "sha256": "4c95e790b33415aecc26cd98e9f0131f0c28a00478097d8b9a20285bc030e990"
+      "name": "liboxc_fmt_nif-v10.1.18-nif-2.15-aarch64-apple-darwin.so.tar.gz",
+      "url": "https://github.com/duskmoon-dev/duskmoon-bundler/releases/download/v10.1.18/liboxc_fmt_nif-v10.1.18-nif-2.15-aarch64-apple-darwin.so.tar.gz",
+      "sha256": "41c83a1d9dee09f78fa4a5e57962a14d8c4f6954bffdb6a79587a8cda5bdc1c6"
     },
     {
-      "name": "liboxc_lint_nif-v10.1.16-nif-2.15-aarch64-apple-darwin.so.tar.gz",
-      "url": "https://github.com/duskmoon-dev/duskmoon-bundler/releases/download/v10.1.16/liboxc_lint_nif-v10.1.16-nif-2.15-aarch64-apple-darwin.so.tar.gz",
-      "sha256": "9fc9c83b62411cd141c5953bf4c1b622cd0dcf0d0cf1ab922082eae7c5987efa"
+      "name": "liboxc_lint_nif-v10.1.18-nif-2.15-aarch64-apple-darwin.so.tar.gz",
+      "url": "https://github.com/duskmoon-dev/duskmoon-bundler/releases/download/v10.1.18/liboxc_lint_nif-v10.1.18-nif-2.15-aarch64-apple-darwin.so.tar.gz",
+      "sha256": "99dfac7e556b218f82658689d53e6f3eb53523515bf9efea47b346cf2737b958"
     },
     {
-      "name": "liboxide_ex_nif-v10.1.16-nif-2.15-aarch64-apple-darwin.so.tar.gz",
-      "url": "https://github.com/duskmoon-dev/duskmoon-bundler/releases/download/v10.1.16/liboxide_ex_nif-v10.1.16-nif-2.15-aarch64-apple-darwin.so.tar.gz",
-      "sha256": "66a883b94109918b2b18013b6cc368c34135ac0eaaa89a3a037599956997b9b5"
+      "name": "liboxide_ex_nif-v10.1.18-nif-2.15-aarch64-apple-darwin.so.tar.gz",
+      "url": "https://github.com/duskmoon-dev/duskmoon-bundler/releases/download/v10.1.18/liboxide_ex_nif-v10.1.18-nif-2.15-aarch64-apple-darwin.so.tar.gz",
+      "sha256": "1531b7b9fd96b5787e7b6eaccb8ee2ba1d67e60e459e9b649037db70429b14f1"
     },
     {
-      "name": "libvize_ex_nif-v10.1.16-nif-2.15-aarch64-apple-darwin.so.tar.gz",
-      "url": "https://github.com/duskmoon-dev/duskmoon-bundler/releases/download/v10.1.16/libvize_ex_nif-v10.1.16-nif-2.15-aarch64-apple-darwin.so.tar.gz",
-      "sha256": "9391f9f408e5c3097b6c842bd62738d6606a9c5706f22ec8dc9285103d893924"
+      "name": "libvize_ex_nif-v10.1.18-nif-2.15-aarch64-apple-darwin.so.tar.gz",
+      "url": "https://github.com/duskmoon-dev/duskmoon-bundler/releases/download/v10.1.18/libvize_ex_nif-v10.1.18-nif-2.15-aarch64-apple-darwin.so.tar.gz",
+      "sha256": "66197db4f09caf53fb57668dfdcbc4867f0074b20c611610c40557dd9966325e"
     },
     {
-      "name": "Elixir.QuickBEAM.Native-v10.1.16-aarch64-macos-none.so.tar.gz",
-      "url": "https://github.com/duskmoon-dev/duskmoon-bundler/releases/download/v10.1.16/Elixir.QuickBEAM.Native-v10.1.16-aarch64-macos-none.so.tar.gz",
-      "sha256": "ae9e06c476cb0509d09b10e87d972544001809c230a0019eaee4fce8aea5a4cf"
+      "name": "Elixir.QuickBEAM.Native-v10.1.18-aarch64-macos-none.so.tar.gz",
+      "url": "https://github.com/duskmoon-dev/duskmoon-bundler/releases/download/v10.1.18/Elixir.QuickBEAM.Native-v10.1.18-aarch64-macos-none.so.tar.gz",
+      "sha256": "8b706b04f6e0e6cad9b42f4cafa02639c3fcb954f2d514de339ff815141921c8"
     },
     {
-      "name": "libmdex_native_nif-v0.3.6-nif-2.15-aarch64-apple-darwin.so.tar.gz",
-      "url": "https://github.com/leandrocp/mdex_native/releases/download/v0.3.6/libmdex_native_nif-v0.3.6-nif-2.15-aarch64-apple-darwin.so.tar.gz",
-      "sha256": "ec8dc15149c8112b7e082f21bda46db4872c7457e1a3feb964e86898891b6f9c"
+      "name": "libmdex_native_nif-v0.5.0-nif-2.15-aarch64-apple-darwin.so.tar.gz",
+      "url": "https://github.com/leandrocp/mdex_native/releases/download/v0.5.0/libmdex_native_nif-v0.5.0-nif-2.15-aarch64-apple-darwin.so.tar.gz",
+      "sha256": "5bb904046177771ceb847341e51c33ac75dbef8b72270267ff86c9cd5bccdb21"
     },
     {
-      "name": "lazy_html-nif-2.16-aarch64-apple-darwin-0.1.16.tar.gz",
-      "url": "https://github.com/dashbitco/lazy_html/releases/download/v0.1.16/lazy_html-nif-2.16-aarch64-apple-darwin-0.1.16.tar.gz",
-      "sha256": "d6b1219f950c7967cde0dc5f4bff8caccb46888902be1ce031252d47de71018f"
+      "name": "lazy_html-nif-2.16-aarch64-apple-darwin-0.1.17.tar.gz",
+      "url": "https://github.com/dashbitco/lazy_html/releases/download/v0.1.17/lazy_html-nif-2.16-aarch64-apple-darwin-0.1.17.tar.gz",
+      "sha256": "59d3d0e9cfe7e07602144070ae17bee92bc29cd4105b965123460b4301619f4f"
     }
   ]
 }

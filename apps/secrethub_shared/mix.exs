@@ -27,11 +27,11 @@ defmodule SecretHub.Shared.MixProject do
   # Run "mix help deps" to learn about dependencies.
   defp deps do
     [
-      {:ecto, "~> 3.12"},
-      {:ecto_network, "~> 1.5"},
+      {:ecto, "~> 3.15"},
+      {:ecto_network, "~> 1.6"},
       {:jason, "~> 1.4"},
-      {:telemetry, "~> 1.2"},
-      {:crontab, "~> 1.1"},
+      {:telemetry, "~> 1.4"},
+      {:crontab, "~> 1.2"},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
       {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false}
     ]
