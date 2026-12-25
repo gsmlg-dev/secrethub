@@ -35,7 +35,7 @@ defmodule SecretHub.Core.Operator.Devices do
          {:ok, %{"environment_id" => ^environment_id, "devices" => rows} = doc}
          when map_size(doc) == 2 and is_list(rows) and length(rows) <= 128 <-
            StrictJSON.decode(bytes, @max_bytes) do
-      index(rows, %{}, MapSet.new())
+      index(rows, %{}, %{})
     else
       _ -> {:error, :registry_unavailable}
     end
@@ -48,8 +48,8 @@ defmodule SecretHub.Core.Operator.Devices do
   defp index([row | rows], devices, ids) do
     with {:ok, leaf, device} <- parse(row),
          false <- Map.has_key?(devices, leaf),
-         false <- MapSet.member?(ids, device.device_id) do
-      index(rows, Map.put(devices, leaf, device), MapSet.put(ids, device.device_id))
+         false <- Map.has_key?(ids, device.device_id) do
+      index(rows, Map.put(devices, leaf, device), Map.put(ids, device.device_id, true))
     else
       _ -> {:error, :registry_unavailable}
     end

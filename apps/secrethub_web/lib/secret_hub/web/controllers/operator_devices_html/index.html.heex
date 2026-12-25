@@ -1,0 +1,108 @@
+<main class="mx-auto max-w-4xl space-y-6 p-6">
+  <a href="/admin">← Administration</a>
+  <h1 class="text-3xl font-bold">Mobile operator devices</h1>
+  <p>{@config_info.environment_id} · {@config_info.origin}</p>
+  <p class="break-all">Server root SHA-256 <code>{@config_info.root_sha256}</code></p>
+  <p :if={@result[:error]} role="alert">
+    Request declined ({@result.error}). Check the invitation, device proof and certificate.
+  </p>
+  <p :if={@result[:done]} role="status">Change recorded.</p>
+  <section class="space-y-3">
+    <h2 class="text-xl font-semibold">1. Invite a device</h2>
+    <p>
+      Use a trusted terminal. Transfer only the public JSON. Compare the environment, address, verification code and root fingerprint separately.
+    </p>
+    <.form for={%{}} action="/admin/operator-devices" method="post">
+      <button class="btn btn-primary" name="action" value="invite">Create 15-minute invitation</button>
+    </.form>
+    <section :if={@result[:invite]}>
+      <p>
+        Verification code <strong>{@result.invite.code}</strong>
+        · expires {@result.invite.expires_at}
+      </p>
+      <textarea class="textarea w-full" rows="5" readonly aria-label="Public invitation">{@result.invite.source}</textarea>
+      <.form for={%{}} action="/admin/operator-devices" method="post">
+        <input type="hidden" name="pair_id" value={@result.invite.pair_id} />
+        <button class="btn" name="action" value="cancel">Cancel invitation</button>
+      </.form>
+    </section>
+  </section>
+  <section class="space-y-3">
+    <h2 class="text-xl font-semibold">2. Verify public signing request</h2>
+    <.form for={%{}} action="/admin/operator-devices" method="post" class="space-y-3">
+      <label class="block">Pair ID
+      <input
+        name="pair_id"
+        required
+        value={get_in(@result, [:invite, :pair_id]) || @result[:pair_id]}
+        class="input w-full"
+      /></label>
+      <label class="block">Device request JSON<textarea
+        class="textarea w-full"
+        required
+        rows="4"
+        maxlength="65536"
+        name="request"
+        spellcheck="false"
+      /></label>
+      <button class="btn btn-primary" name="action" value="review">Verify proof and CSR</button>
+    </.form>
+  </section>
+  <section :if={@result[:review]} class="space-y-3">
+    <h2 class="text-xl font-semibold">3. Register {@result.review.label}</h2>
+    <p class="break-all">Transport key SHA-256 <code>{@result.review.kt_sha256}</code></p>
+    <p class="break-all">Approval key SHA-256 <code>{@result.review.key_id}</code></p>
+    <p>
+      Compare both fingerprints on the physical phone. Have the dedicated external mobile CA sign this public CSR for clientAuth only. Keep the CA private key offline.
+    </p>
+    <textarea class="textarea w-full" rows="6" readonly aria-label="Public CSR">{@result.review.csr}</textarea>
+    <.form for={%{}} action="/admin/operator-devices" method="post" class="space-y-3">
+      <input type="hidden" name="pair_id" value={@result.pair_id} />
+      <input type="hidden" name="request" value={@result.request} />
+      <input type="hidden" name="kt" value={@result.review.kt_sha256} />
+      <input type="hidden" name="ka" value={@result.review.key_id} />
+      <label class="block">Issued client certificate only (PEM or Base64 DER)<textarea
+        class="textarea w-full"
+        required
+        name="certificate"
+        rows="4"
+        maxlength="24576"
+      /></label>
+      <label class="block"><input required type="checkbox" name="reviewed" value="yes" />
+      Both fingerprints match the phone.</label>
+      <label :if={@config_info.vault_enabled} class="block"><input
+        type="checkbox"
+        name="vault"
+        value="yes"
+      /> Allow this device to contribute one Vault share per sealed cycle</label>
+      <button name="action" value="register" class="btn btn-primary">Register pending device</button>
+    </.form>
+  </section>
+  <section :if={@result[:response]}>
+    <h2 class="text-xl font-semibold">4. Return this public response to the phone</h2>
+    <p>Activation requires the phone’s biometric confirmation before the invitation expires.</p>
+    <textarea class="textarea w-full" rows="7" readonly aria-label="Public device response">{@result.response}</textarea>
+  </section>
+  <section class="space-y-3">
+    <h2 class="text-xl font-semibold">Registered devices</h2>
+    <p>
+      Revoke the certificate at the issuer separately. Revocation cannot invalidate an exposed share.
+    </p>
+    <article :for={device <- @devices} class="space-y-2 border-t py-4">
+      <h3 class="font-bold">{device.label} · {device.state}</h3>
+      <p>{Enum.join(device.capabilities, ", ")} · certificate expires {device.not_after}</p>
+      <code class="break-all">{device.leaf_sha256}</code>
+      <.form
+        :if={device.state != "revoked"}
+        for={%{}}
+        action="/admin/operator-devices"
+        method="post"
+      >
+        <input type="hidden" name="device_id" value={device.id} />
+        <label><input type="checkbox" name="confirmed" value="yes" required />
+        Block this device immediately</label>
+        <button class="btn btn-error" name="action" value="revoke">Revoke</button>
+      </.form>
+    </article>
+  </section>
+</main>

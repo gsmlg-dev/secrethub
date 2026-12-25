@@ -1,7 +1,7 @@
 defmodule SecretHub.Web.OperatorConfig do
   @moduledoc "Runtime checks for the opt-in, local-only operator listener."
 
-  alias SecretHub.Core.Operator.Devices
+  alias SecretHub.Core.Operator.{Devices, Proof}
   alias SecretHub.Shared.{RuntimeConfig, RuntimeSecrets}
 
   def load!(role) do
@@ -34,15 +34,56 @@ defmodule SecretHub.Web.OperatorConfig do
       server: true,
       http: [ip: {127, 0, 0, 1}, port: port],
       url: [scheme: "https", host: origin.host, port: origin.port],
-      operator: %{
-        origin: URI.to_string(origin),
-        proxy_token_hash: :crypto.hash(:sha256, token),
-        devices_file: devices_file,
-        environment_id: environment_id,
-        node_ref: identifier!("SECRET_HUB_OPERATOR_NODE_REF"),
-        vault_ref: identifier!("SECRET_HUB_OPERATOR_VAULT_REF")
-      }
+      operator:
+        Map.merge(transaction_config!(), %{
+          origin: URI.to_string(origin),
+          proxy_token_hash: :crypto.hash(:sha256, token),
+          devices_file: devices_file,
+          environment_id: environment_id,
+          node_ref: identifier!("SECRET_HUB_OPERATOR_NODE_REF"),
+          vault_ref: identifier!("SECRET_HUB_OPERATOR_VAULT_REF")
+        })
     ]
+  end
+
+  defp transaction_config! do
+    if enabled?("SECRET_HUB_OPERATOR_PAIRING") do
+      ca_path = System.fetch_env!("SECRET_HUB_OPERATOR_CLIENT_CA")
+
+      if Path.type(ca_path) != :absolute,
+        do: raise(ArgumentError, "operator: absolute_ca_path_required")
+
+      ca = ca_path |> File.read!() |> Proof.ca!()
+      pin = System.fetch_env!("SECRET_HUB_OPERATOR_ROOT_SHA256")
+      key = RuntimeSecrets.read!("SECRET_HUB_OPERATOR_SESSION_KEY")
+
+      unless Enum.all?([pin, key], &Regex.match?(~r/\A[0-9a-f]{64}\z/, &1)),
+        do: raise(ArgumentError, "operator: invalid_pin_or_session_key")
+
+      vault_enabled = enabled?("SECRET_HUB_OPERATOR_VAULT")
+
+      if vault_enabled and not enabled?("SECRET_HUB_OPERATOR_SINGLE_CORE"),
+        do: raise(ArgumentError, "operator: require_single_core")
+
+      %{
+        transactions: true,
+        client_ca: ca,
+        issuer_sha256: Proof.hex(X509.Certificate.to_der(ca)),
+        root_sha256: pin,
+        session_key: key,
+        vault_enabled: vault_enabled
+      }
+    else
+      %{transactions: false}
+    end
+  end
+
+  defp enabled?(key) do
+    case System.get_env(key) do
+      value when value in [nil, "false", "0"] -> false
+      value when value in ["true", "1"] -> true
+      _ -> raise ArgumentError, "invalid operator feature flag"
+    end
   end
 
   defp identifier!(name) do

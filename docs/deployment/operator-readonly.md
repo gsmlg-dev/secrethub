@@ -1,10 +1,9 @@
 # Read-only SecretHub operator endpoint
 
-This first increment exposes two authenticated reads on a dedicated loopback
-listener. It is disabled by default. It does not add a login, grant Web Admin
-access, accept unseal shares or implement approval, pairing, key enrollment or
-push. The external registry is a temporary administrative mechanism for this
-read-only phase. Never use this file as a write capability or an approval key.
+This guide describes the file-backed read-only profile. The dedicated loopback
+listener is disabled by default. File registration permits only authenticated
+status reads. For managed devices, see [pairing and Vault unseal](operator-pairing.md).
+Managed features are opt-in and do not grant new rights to file registrations.
 
 ## Prerequisites
 
@@ -41,8 +40,9 @@ or Agent secrets. Missing and conflicting inputs stop startup when enabled.
 The standalone [Caddy site example](../../infrastructure/caddy/Caddyfile.operator)
 disables Caddy's admin API and automatic HTTP redirects. Use a dedicated
 instance to keep its settings independent of the Web and Agent sites. It
-requires and verifies a client certificate, only forwards the two GET paths
-and overwrites both internal request headers. It assumes that leaf revocation
+requires and verifies a client certificate, forwards only the fixed operator routes
+and overwrites both internal request headers. The two POST routes and receipt
+route require managed devices. Omit those proxy routes for a read-only site. It assumes that leaf revocation
 is enforced via the registry below. Configure your CA's handshake revocation
 policy separately as needed. Replace the test hostname and TLS paths and
 check the site's SNI separation with your Caddy distribution before use.
@@ -87,7 +87,7 @@ operator. Registry versions are informational and do not prevent rollback.
 ## API and verification
 
 Both routes take no query parameters or body and return no-store JSON.
-All registered active devices have precisely `status.read`. The instance
+All active file registrations have precisely `status.read`. The instance
 rate limit is 60 reads per device per minute. Successful reads require a
 persisted audit event containing the device reference and server trace ID.
 Filter proxy errors and enforce transport-level connection limits at Caddy.

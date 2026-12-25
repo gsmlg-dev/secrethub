@@ -29,7 +29,7 @@ defmodule SecretHub.Shared.Schemas.AuditLog do
     acme.certificate.updated acme.issuance.requested acme.order.cancelled acme.order.failed
     acme.certificate.published acme.revocation.requested acme.revocation.confirmed
     acme.dns.intent acme.dns.prepared acme.dns.presented acme.dns.propagated acme.dns.cleanup acme.dns.cleaned)
-  @operator_reads ~w(operator.bootstrap operator.status)
+  @operator_events ~w(operator.bootstrap operator.status operator.invited operator.registered operator.cancelled operator.revoked operator.activated operator.accepted operator.contribution)
   @upgrade_event_types [
     "system.upgrade_gate_verified",
     "system.upgrade_stale_node_acknowledged"
@@ -474,7 +474,7 @@ defmodule SecretHub.Shared.Schemas.AuditLog do
       "vault_legacy_recovered",
       "vault_sealed",
       "vault_auto_sealed"
-    ] ++ @openvpn_events ++ @operator_reads ++ HumanAuditEvidence.events()
+    ] ++ @openvpn_events ++ @operator_events ++ HumanAuditEvidence.events()
   end
 
   @client_auth_evidence_error "must contain exactly the sanitized client auth PKI evidence"
@@ -497,7 +497,7 @@ defmodule SecretHub.Shared.Schemas.AuditLog do
 
     v2_supported_event_types =
       @upgrade_event_types ++
-        @operator_reads ++
+        @operator_events ++
         @openvpn_events ++
         @acme_events ++
         @client_auth_pki_event_types ++
@@ -517,7 +517,7 @@ defmodule SecretHub.Shared.Schemas.AuditLog do
   end
 
   defp validate_operator_read(changeset) do
-    if get_field(changeset, :event_type) in @operator_reads do
+    if get_field(changeset, :event_type) in @operator_events do
       trace_id = get_field(changeset, :correlation_id)
 
       case get_field(changeset, :event_data) do

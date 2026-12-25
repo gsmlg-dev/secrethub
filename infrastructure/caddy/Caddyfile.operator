@@ -18,14 +18,30 @@ https://operator.example.test {
 
 	@operator {
 		method GET
-		path /operator/v1/bootstrap /operator/v1/status
+		path /operator/v1/bootstrap /operator/v1/status /operator/v1/operations/*
+	}
+	@write {
+		method POST
+		path /operator/v1/challenges /operator/v1/decisions
 	}
 	handle @operator {
 		reverse_proxy 127.0.0.1:4667 {
 			header_up X-SH-Verified-Leaf {http.request.tls.client.fingerprint}
 			header_up X-SH-Operator-Proxy {env.SECRET_HUB_OPERATOR_PROXY_TOKEN}
 			header_up -Authorization
-			header_up -Cookie
+		}
+	}
+	handle @write {
+		request_body {
+			max_size 131072
+		}
+		reverse_proxy 127.0.0.1:4667 {
+			transport http {
+				keepalive off
+			}
+			header_up X-SH-Verified-Leaf {http.request.tls.client.fingerprint}
+			header_up X-SH-Operator-Proxy {env.SECRET_HUB_OPERATOR_PROXY_TOKEN}
+			header_up -Authorization
 		}
 	}
 	handle {

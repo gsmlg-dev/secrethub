@@ -257,6 +257,7 @@ case System.get_env("SECRET_HUB_OPERATOR_ENABLED") do
   value when value in ["true", "1"] ->
     operator_config = SecretHub.Web.OperatorConfig.load!(secrethub_role)
     config :secrethub_web, SecretHub.Web.OperatorEndpoint, operator_config
+    config :secrethub_core, operator_node_ref: operator_config[:operator].node_ref
 
   _ ->
     raise ArgumentError, "SECRET_HUB_OPERATOR_ENABLED: invalid_boolean"

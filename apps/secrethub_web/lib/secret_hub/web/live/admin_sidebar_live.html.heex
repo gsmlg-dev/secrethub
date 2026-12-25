@@ -93,6 +93,19 @@
           ]}
         />
 
+        <a
+          :if={
+            Application.get_env(:secrethub_web, SecretHub.Web.OperatorEndpoint, [])
+            |> get_in([:operator, :transactions])
+          }
+          href={~p"/admin/operator-devices"}
+          class="flex items-center gap-2 px-4 py-2"
+          aria-label="Mobile operator devices"
+        >
+          <.dm_icon name="ui:keyring" class="w-5 h-5" />
+          <span class="admin-sidebar-label">Mobile operator devices</span>
+        </a>
+
         <.sidebar_menu_group
           title="Security"
           active={to_string(@active_nav)}
