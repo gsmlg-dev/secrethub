@@ -10,6 +10,7 @@ defmodule SecretHub.Web.Application do
   alias SecretHub.Web.AgentEndpoint
   alias SecretHub.Web.AgentEndpointManager
   alias SecretHub.Web.Endpoint
+  alias SecretHub.Web.OperatorEndpoint
 
   @impl true
   def start(_type, _args) do
@@ -26,7 +27,7 @@ defmodule SecretHub.Web.Application do
         {SecretHub.Web.Plugs.RateLimiter, :server},
         # Start to serve requests, typically the last entry
         SecretHub.Web.Endpoint
-      ] ++ agent_endpoint_children()
+      ] ++ agent_endpoint_children() ++ operator_endpoint_children()
 
     # See https://hexdocs.pm/elixir/Supervisor.html
     # for other strategies and supported options
@@ -39,6 +40,14 @@ defmodule SecretHub.Web.Application do
 
     Logger.info("SecretHub.Web.Application started")
     result
+  end
+
+  defp operator_endpoint_children do
+    if Application.get_env(:secrethub_web, OperatorEndpoint, [])[:server] == true do
+      [OperatorEndpoint]
+    else
+      []
+    end
   end
 
   defp agent_endpoint_children do
@@ -93,6 +102,10 @@ defmodule SecretHub.Web.Application do
 
     if Process.whereis(AgentEndpoint) do
       AgentEndpoint.config_change(changed, removed)
+    end
+
+    if Process.whereis(OperatorEndpoint) do
+      OperatorEndpoint.config_change(changed, removed)
     end
 
     :ok
