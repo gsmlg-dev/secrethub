@@ -5,6 +5,8 @@ defmodule SecretHub.Core.Vault.SealState do
   sealing intentionally remains a no-op.
   """
   use GenServer
+  import Ecto.Query, only: [from: 2]
+
   require Logger
   alias SecretHub.Core.{Audit, Repo}
   alias SecretHub.Core.Vault.{KeyEnvelope, LegacyRecovery}
@@ -13,19 +15,31 @@ defmodule SecretHub.Core.Vault.SealState do
 
   defmodule State do
     @moduledoc false
-    @derive {Inspect, except: [:master_key, :unseal_shares]}
+    @derive {Inspect,
+             except: [:master_key, :unseal_shares, :operator_devices, :operator_operations]}
     defstruct status: :loading,
               master_key: nil,
               unseal_epoch: nil,
               config: nil,
               unseal_shares: [],
               unseal_progress: 0,
+              operator_node_ref: nil,
+              operator_epoch: nil,
+              operator_revision: 0,
+              operator_devices: MapSet.new(),
+              operator_operations: MapSet.new(),
               repo: Repo,
               dynamic_repo: nil,
               retry_interval: 1_000,
               load_timeout: 1_000,
               load_task: nil,
               task_supervisor: nil
+  end
+
+  defmodule OperatorContribution do
+    @moduledoc false
+    @derive {Inspect, only: []}
+    defstruct [:context, :decoded_share, :persist]
   end
 
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -46,6 +60,40 @@ defmodule SecretHub.Core.Vault.SealState do
   def status, do: GenServer.call(__MODULE__, :status)
   def initialized?, do: status().initialized
   def sealed?, do: status().sealed
+
+  @doc """
+  Internal, single-node view. Only expose share_generation to authorized
+  contributors. Ordinary status/0 intentionally does not include these fields.
+  """
+  def operator_status, do: GenServer.call(__MODULE__, :operator_status)
+
+  @doc """
+  Apply an already authenticated and durably accepted single-use operation.
+
+  The caller must first commit acceptance and release its transaction. Its
+  persist callback runs on this server's Repo transaction, receives only the
+  public result (including business rejections), and must verify the operation
+  is still accepted, write its receipt and audit, and return :ok or {:ok, _}.
+  Never re-enter this server in that callback. Reconcile ambiguous outcomes
+  from receipts without resubmitting the share.
+  """
+  def operator_contribute(context, encoded_share, persist)
+      when is_map(context) and is_function(persist, 1) do
+    if Repo.in_transaction?() do
+      {:error, :persistence_failed}
+    else
+      request = %OperatorContribution{
+        context:
+          Map.take(context, ~w(node_ref epoch revision share_generation device_id operation_id)a),
+        decoded_share: Shamir.decode_share(encoded_share),
+        persist: persist
+      }
+
+      GenServer.call(__MODULE__, request, 15_000)
+    end
+  catch
+    :exit, _ -> {:error, :unknown}
+  end
 
   def get_master_key(timeout \\ 5_000) do
     deadline = System.monotonic_time(:millisecond) + timeout
@@ -73,6 +121,13 @@ defmodule SecretHub.Core.Vault.SealState do
     {:ok,
      %State{
        repo: repo,
+       operator_epoch: Ecto.UUID.generate(),
+       operator_node_ref:
+         Keyword.get(
+           opts,
+           :operator_node_ref,
+           Application.get_env(:secrethub_core, :operator_node_ref)
+         ),
        dynamic_repo: dynamic_repo(repo),
        retry_interval: Keyword.get(opts, :retry_interval, 1_000),
        load_timeout: Keyword.get(opts, :load_timeout, 1_000),
@@ -111,19 +166,29 @@ defmodule SecretHub.Core.Vault.SealState do
   def handle_info(:auto_seal, state), do: {:noreply, state}
 
   @impl true
-  def handle_call(:status, _from, state) do
-    config = state.config
+  def handle_call(:status, _from, state), do: {:reply, public_status(state), state}
 
-    {:reply,
-     %{
-       state: state.status,
-       initialized: not is_nil(config),
-       sealed: state.status != :unsealed,
-       progress: state.unseal_progress,
-       threshold: config && config.threshold,
-       total_shares: config && config.total_shares,
-       recovery_required: legacy?(config)
-     }, state}
+  def handle_call(:operator_status, _from, state) do
+    view =
+      Map.merge(public_status(state), %{
+        node_ref: state.operator_node_ref,
+        epoch: state.operator_epoch,
+        revision: state.operator_revision,
+        share_generation: share_generation(state)
+      })
+
+    {:reply, view, state}
+  end
+
+  def handle_call(%OperatorContribution{} = request, _from, state) do
+    case commit_contribution(state, request) do
+      {:ok, {outcome, committed}} ->
+        notify_unsealed(outcome)
+        {:reply, outcome, committed}
+
+      _ ->
+        {:reply, {:error, :persistence_failed}, state}
+    end
   end
 
   def handle_call(:prepare_key_validation, _from, %{status: :unsealed} = state),
@@ -157,7 +222,7 @@ defmodule SecretHub.Core.Vault.SealState do
   def handle_call({:initialize, total, threshold}, _from, %{status: :not_initialized} = state) do
     with {:ok, config, shares} <- new_config(total, threshold),
          {:ok, committed} <- create_config(state.repo, config) do
-      {:reply, {:ok, shares}, %{state | status: :sealed, config: committed}}
+      {:reply, {:ok, shares}, new_cycle(%{state | status: :sealed, config: committed})}
     else
       {:error, :durable_failure} ->
         {:reply, {:error, "Vault initialization failed; durable state unavailable"},
@@ -216,8 +281,7 @@ defmodule SecretHub.Core.Vault.SealState do
              LegacyRecovery.persist(state.repo, config, candidate, old_key, fn ->
                audit_event("vault_legacy_recovered", %{threshold: threshold, total_shares: total})
              end) do
-        {:reply, {:ok, new_shares},
-         %{state | config: committed, unseal_shares: [], unseal_progress: 0}}
+        {:reply, {:ok, new_shares}, new_cycle(%{state | config: committed})}
       else
         {:error, :durable_failure} ->
           {:reply, {:error, "Vault durable state unavailable"}, unavailable(state)}
@@ -304,37 +368,202 @@ defmodule SecretHub.Core.Vault.SealState do
       share.total_shares == config.total_shares and share.secret_length == 32
   end
 
-  defp collect_share(share, state) do
-    shares = [share | state.unseal_shares]
+  defp public_status(state) do
+    config = state.config
 
-    if length(shares) < state.config.threshold do
-      {:reply, {:ok, result(state, true, length(shares))},
-       %{state | unseal_shares: shares, unseal_progress: length(shares)}}
+    %{
+      state: state.status,
+      initialized: not is_nil(config),
+      sealed: state.status != :unsealed,
+      progress: state.unseal_progress,
+      threshold: config && config.threshold,
+      total_shares: config && config.total_shares,
+      recovery_required: legacy?(config)
+    }
+  end
+
+  defp share_generation(%{status: :sealed, config: %{share_set_id: id}, operator_node_ref: node})
+       when is_binary(id) and is_binary(node) and node != "",
+       do: Base.url_encode64(id, padding: false)
+
+  defp share_generation(_), do: nil
+
+  # Never use the internal key validation reference on the wire. Keep the
+  # membership sets bounded by the number of shares in the current cycle.
+  defp new_cycle(state) do
+    %{
+      state
+      | operator_epoch: Ecto.UUID.generate(),
+        operator_revision: 0,
+        operator_devices: MapSet.new(),
+        operator_operations: MapSet.new(),
+        unseal_shares: [],
+        unseal_progress: 0
+    }
+  end
+
+  defp commit_contribution(state, request) do
+    repo = state.repo
+
+    repo.transaction(
+      fn ->
+        {outcome, candidate} = operator_transition(state, request)
+
+        # The callback takes the operation lock before the shared audit lock.
+        # No state or telemetry is published by either nested transaction.
+        case request.persist.(outcome) do
+          :ok -> :ok
+          {:ok, _} -> :ok
+          _ -> repo.rollback(:persistence_failed)
+        end
+
+        if audit_unseal(outcome) != :ok, do: repo.rollback(:persistence_failed)
+        {outcome, candidate}
+      end,
+      timeout: 5_000
+    )
+  rescue
+    _ -> {:error, :persistence_failed}
+  catch
+    _, _ -> {:error, :persistence_failed}
+  end
+
+  defp operator_transition(state, request) do
+    with :ok <- check_operation(state, request.context),
+         {:ok, share} <- check_operator_share(state, request.decoded_share),
+         {:ok, config} when config == state.config <-
+           fetch(state.repo, state.load_timeout, from(v in VaultConfig, lock: "FOR SHARE")) do
+      apply_operator_share(state, request.context, share)
+    else
+      {:error, reason} = rejected
+      when reason in [
+             :stale,
+             :unavailable,
+             :duplicate_operation,
+             :duplicate_device,
+             :duplicate_coordinate,
+             :invalid_share
+           ] ->
+        {rejected, state}
+
+      _ ->
+        {{:error, :unavailable}, unavailable(state)}
+    end
+  end
+
+  defp check_operation(state, %{device_id: device, operation_id: operation} = context)
+       when is_binary(device) and byte_size(device) in 1..64 and
+              is_binary(operation) and byte_size(operation) in 1..128 do
+    cond do
+      is_nil(share_generation(state)) -> {:error, :unavailable}
+      MapSet.member?(state.operator_operations, operation) -> {:error, :duplicate_operation}
+      not current_operation?(state, context) -> {:error, :stale}
+      MapSet.member?(state.operator_devices, device) -> {:error, :duplicate_device}
+      true -> :ok
+    end
+  end
+
+  defp check_operation(_, _), do: {:error, :stale}
+
+  defp current_operation?(state, context) do
+    context[:node_ref] == state.operator_node_ref and
+      context[:epoch] == state.operator_epoch and
+      context[:revision] === state.operator_revision and
+      context[:share_generation] == share_generation(state)
+  end
+
+  defp check_operator_share(state, {:ok, share}) do
+    cond do
+      share.share_set_id != state.config.share_set_id -> {:error, :stale}
+      not matching_share?(share, state.config) -> {:error, :invalid_share}
+      Enum.any?(state.unseal_shares, &(&1.id == share.id)) -> {:error, :duplicate_coordinate}
+      true -> {:ok, share}
+    end
+  end
+
+  defp check_operator_share(_, _), do: {:error, :invalid_share}
+
+  defp apply_operator_share(state, context, share) do
+    candidate = %{
+      state
+      | operator_devices: MapSet.put(state.operator_devices, context.device_id),
+        operator_operations: MapSet.put(state.operator_operations, context.operation_id)
+    }
+
+    case advance_share(share, candidate) do
+      {:ok, result, next} ->
+        receipt =
+          result
+          |> Map.take([:sealed, :progress, :threshold])
+          |> Map.put(:revision, state.operator_revision + 1)
+
+        {{:ok, receipt}, next}
+
+      :invalid_share ->
+        {{:error, :invalid_share}, new_cycle(state)}
+    end
+  end
+
+  defp collect_share(share, state) do
+    case advance_share(share, state) do
+      {:ok, result, next} ->
+        outcome = {:ok, result}
+
+        if audit_unseal(outcome) == :ok do
+          notify_unsealed(outcome)
+          {:reply, outcome, next}
+        else
+          invalid_attempt(state, "Vault audit unavailable")
+        end
+
+      :invalid_share ->
+        invalid_attempt(state, "Unseal key authentication failed")
+    end
+  end
+
+  # Web and mobile use exactly the same v4 and KeyEnvelope checks.
+  defp advance_share(share, state) do
+    shares = [share | state.unseal_shares]
+    progress = length(shares)
+
+    if progress < state.config.threshold do
+      next = %{
+        state
+        | unseal_shares: shares,
+          unseal_progress: progress,
+          operator_revision: state.operator_revision + 1
+      }
+
+      {:ok, result(state, true, progress), next}
     else
       with {:ok, wrapping_key} <- Shamir.combine(shares),
            {:ok, data_key} <-
-             KeyEnvelope.unwrap(state.config.encrypted_master_key, wrapping_key, state.config),
-           {:ok, _} <- audit_event("vault_unsealed", %{}) do
-        :telemetry.execute([:secrethub, :vault, :unsealed], %{}, %{})
+             KeyEnvelope.unwrap(state.config.encrypted_master_key, wrapping_key, state.config) do
+        next =
+          new_cycle(%{state | status: :unsealed, master_key: data_key, unseal_epoch: make_ref()})
 
-        {:reply, {:ok, result(state, false, state.config.threshold)},
-         %{
-           state
-           | status: :unsealed,
-             master_key: data_key,
-             unseal_epoch: make_ref(),
-             unseal_shares: [],
-             unseal_progress: 0
-         }}
+        {:ok, result(state, false, state.config.threshold), next}
       else
-        {:error, :audit_unavailable} -> invalid_attempt(state, "Vault audit unavailable")
-        _ -> invalid_attempt(state, "Unseal key authentication failed")
+        _ -> :invalid_share
       end
     end
   end
 
-  defp invalid_attempt(state, reason),
-    do: {:reply, {:error, reason}, %{state | unseal_shares: [], unseal_progress: 0}}
+  defp audit_unseal({:ok, %{sealed: false}}) do
+    case audit_event("vault_unsealed", %{}) do
+      {:ok, _} -> :ok
+      _ -> :error
+    end
+  end
+
+  defp audit_unseal(_), do: :ok
+
+  defp notify_unsealed({:ok, %{sealed: false}}),
+    do: :telemetry.execute([:secrethub, :vault, :unsealed], %{}, %{})
+
+  defp notify_unsealed(_), do: :ok
+
+  defp invalid_attempt(state, reason), do: {:reply, {:error, reason}, new_cycle(state)}
 
   defp result(state, sealed, progress),
     do: %{
@@ -381,10 +610,10 @@ defmodule SecretHub.Core.Vault.SealState do
     %{state | load_task: %{ref: task.ref, pid: task.pid, timer: timer}}
   end
 
-  defp fetch(repo, timeout) do
+  defp fetch(repo, timeout, query \\ VaultConfig) do
     deadline = System.monotonic_time(:millisecond) + timeout
 
-    case repo.all(VaultConfig, timeout: timeout, pool_timeout: timeout, deadline: deadline) do
+    case repo.all(query, timeout: timeout, pool_timeout: timeout, deadline: deadline) do
       [] -> {:ok, nil}
       [config] -> if valid_config?(config), do: {:ok, config}, else: {:error, :invalid_config}
       _ -> {:error, :invalid_config}
@@ -396,19 +625,12 @@ defmodule SecretHub.Core.Vault.SealState do
   end
 
   defp apply_load(%{config: nil} = state, {:ok, nil}),
-    do: %{state | status: :not_initialized, master_key: nil, unseal_epoch: nil}
+    do: new_cycle(%{state | status: :not_initialized, master_key: nil, unseal_epoch: nil})
 
   defp apply_load(state, {:ok, config}) when not is_nil(config) do
     if is_nil(state.config) or state.config == config,
-      do: %{
-        state
-        | status: :sealed,
-          config: config,
-          master_key: nil,
-          unseal_epoch: nil,
-          unseal_shares: [],
-          unseal_progress: 0
-      },
+      do:
+        new_cycle(%{state | status: :sealed, config: config, master_key: nil, unseal_epoch: nil}),
       else: unavailable(state)
   end
 
@@ -529,14 +751,7 @@ defmodule SecretHub.Core.Vault.SealState do
   defp unavailable(state) do
     Process.send_after(self(), :retry_load, state.retry_interval)
 
-    %{
-      state
-      | status: :unavailable,
-        master_key: nil,
-        unseal_epoch: nil,
-        unseal_shares: [],
-        unseal_progress: 0
-    }
+    new_cycle(%{state | status: :unavailable, master_key: nil, unseal_epoch: nil})
   end
 
   defp audit_event(type, metadata) do

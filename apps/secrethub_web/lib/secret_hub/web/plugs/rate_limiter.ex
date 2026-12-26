@@ -87,6 +87,14 @@ defmodule SecretHub.Web.Plugs.RateLimiter do
     end
   end
 
+  @doc "Rate limit an already verified identity without trusting forwarding headers."
+  def check_identity(identity, options) when is_binary(identity) do
+    opts = init(options)
+    check_rate_limit({opts.scope, identity}, System.monotonic_time(:millisecond), opts)
+  catch
+    :exit, _ -> {:error, :limiter_unavailable}
+  end
+
   defp check_rate_limit(key, now, opts) do
     GenServer.call(__MODULE__, {:check_rate_limit, key, now, opts})
   end

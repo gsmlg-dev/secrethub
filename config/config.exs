@@ -105,6 +105,12 @@ config :secrethub_web, SecretHub.Web.AgentEndpoint,
   server: false,
   pubsub_server: SecretHub.Web.PubSub
 
+config :secrethub_web, SecretHub.Web.OperatorEndpoint,
+  adapter: Bandit.PhoenixAdapter,
+  server: false,
+  render_errors: [formats: [json: SecretHub.Web.ErrorJSON], layout: false],
+  pubsub_server: SecretHub.Web.PubSub
+
 config :secrethub_web, SecretHub.Web.MachineEndpoint,
   url: [host: "localhost"],
   adapter: Bandit.PhoenixAdapter,

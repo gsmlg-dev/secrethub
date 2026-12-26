@@ -108,6 +108,8 @@ defmodule SecretHub.Web.Router do
     pipe_through :admin_browser
 
     get "/", AdminPageController, :index
+    get "/operator-devices", OperatorDevicesController, :index
+    post "/operator-devices", OperatorDevicesController, :update
     post "/openvpn/clients/:name/profile", OpenVPNController, :download_profile
     get "/pki/trust-stores/:id/pem", AcmeController, :trust_bundle
     get "/pki/acme/versions/:id/export", AcmeController, :export_pem

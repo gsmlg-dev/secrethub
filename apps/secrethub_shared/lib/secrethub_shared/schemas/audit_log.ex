@@ -29,6 +29,7 @@ defmodule SecretHub.Shared.Schemas.AuditLog do
     acme.certificate.updated acme.issuance.requested acme.order.cancelled acme.order.failed
     acme.certificate.published acme.revocation.requested acme.revocation.confirmed
     acme.dns.intent acme.dns.prepared acme.dns.presented acme.dns.propagated acme.dns.cleanup acme.dns.cleaned)
+  @operator_events ~w(operator.bootstrap operator.status operator.invited operator.registered operator.cancelled operator.revoked operator.activated operator.accepted operator.contribution)
   @upgrade_event_types [
     "system.upgrade_gate_verified",
     "system.upgrade_stale_node_acknowledged"
@@ -343,6 +344,7 @@ defmodule SecretHub.Shared.Schemas.AuditLog do
     |> validate_inclusion(:signature_version, [1, 2])
     |> validate_signature_key_id()
     |> validate_hash_version_event_type()
+    |> validate_operator_read()
     |> validate_access_audit_evidence()
     |> validate_access_retention_evidence()
     |> validate_kubernetes_binding_evidence()
@@ -472,7 +474,7 @@ defmodule SecretHub.Shared.Schemas.AuditLog do
       "vault_legacy_recovered",
       "vault_sealed",
       "vault_auto_sealed"
-    ] ++ @openvpn_events ++ HumanAuditEvidence.events()
+    ] ++ @openvpn_events ++ @operator_events ++ HumanAuditEvidence.events()
   end
 
   @client_auth_evidence_error "must contain exactly the sanitized client auth PKI evidence"
@@ -495,6 +497,7 @@ defmodule SecretHub.Shared.Schemas.AuditLog do
 
     v2_supported_event_types =
       @upgrade_event_types ++
+        @operator_events ++
         @openvpn_events ++
         @acme_events ++
         @client_auth_pki_event_types ++
@@ -510,6 +513,23 @@ defmodule SecretHub.Shared.Schemas.AuditLog do
 
       true ->
         changeset
+    end
+  end
+
+  defp validate_operator_read(changeset) do
+    if get_field(changeset, :event_type) in @operator_events do
+      trace_id = get_field(changeset, :correlation_id)
+
+      case get_field(changeset, :event_data) do
+        %{"request_trace_id" => ^trace_id} = data
+        when map_size(data) == 1 and is_binary(trace_id) ->
+          changeset
+
+        _ ->
+          add_error(changeset, :event_data, "expected only the request trace ID")
+      end
+    else
+      changeset
     end
   end
 

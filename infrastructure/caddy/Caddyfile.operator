@@ -1,0 +1,50 @@
+# Standalone example for a dedicated operator hostname, behind independently
+# maintained TLS. Use a separate instance so the global options stay local.
+{
+	admin off
+	auto_https off
+	servers {
+		strict_sni_host
+	}
+}
+
+https://operator.example.test {
+	tls /run/operator/server.crt /run/operator/server.key {
+		client_auth {
+			mode require_and_verify
+			trust_pool file /run/operator/operator-client-ca.crt
+		}
+	}
+
+	@operator {
+		method GET
+		path /operator/v1/bootstrap /operator/v1/status /operator/v1/operations/*
+	}
+	@write {
+		method POST
+		path /operator/v1/challenges /operator/v1/decisions
+	}
+	handle @operator {
+		reverse_proxy 127.0.0.1:4667 {
+			header_up X-SH-Verified-Leaf {http.request.tls.client.fingerprint}
+			header_up X-SH-Operator-Proxy {env.SECRET_HUB_OPERATOR_PROXY_TOKEN}
+			header_up -Authorization
+		}
+	}
+	handle @write {
+		request_body {
+			max_size 131072
+		}
+		reverse_proxy 127.0.0.1:4667 {
+			transport http {
+				keepalive off
+			}
+			header_up X-SH-Verified-Leaf {http.request.tls.client.fingerprint}
+			header_up X-SH-Operator-Proxy {env.SECRET_HUB_OPERATOR_PROXY_TOKEN}
+			header_up -Authorization
+		}
+	}
+	handle {
+		respond 404
+	}
+}
