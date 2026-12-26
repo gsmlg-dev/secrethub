@@ -137,7 +137,8 @@
             # Python keyring backend; select it explicitly in the application.
             python-keyrings-secrethub = pkgs.python3Packages.buildPythonPackage {
               pname = "keyrings.secrethub";
-              inherit version;
+              # The standalone backend has its own PEP 440 version.
+              version = (builtins.fromTOML (builtins.readFile ./integrations/python-keyring/pyproject.toml)).project.version;
               pyproject = true;
               src = ./integrations/python-keyring;
               build-system = [ pkgs.python3Packages.setuptools ];
