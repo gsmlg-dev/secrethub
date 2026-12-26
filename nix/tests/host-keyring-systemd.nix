@@ -95,6 +95,9 @@ pkgs.testers.runNixOSTest {
     users.groups.alice = { };
     users.groups.hk-fixture = { };
     systemd.services.secrethub-agent.serviceConfig.SupplementaryGroups = [ "hk-fixture" ];
+    # A runtime mask in /run cannot override the unit installed in /etc.
+    # Make the Agent's start job fail deterministically during the outage.
+    systemd.services.secrethub-agent.unitConfig.AssertPathExists = "!/run/hk-control/offline";
 
     services.secrethub-agent = {
       enable = true;
@@ -288,13 +291,16 @@ pkgs.testers.runNixOSTest {
         machine.succeed("rm -f /tmp/alice.*; printf deny > /run/hk-control/db")
         machine.fail("systemctl start svc-alice.service")
         machine.fail("test -e /tmp/alice.value")
-        machine.succeed("systemctl mask --runtime --now secrethub-agent.service")
+        machine.succeed("touch /run/hk-control/offline; systemctl stop secrethub-agent.service")
+        machine.fail("systemctl start secrethub-agent.service")
         set_provider("db", "base")
         machine.fail("systemctl start svc-alice.service")
+        machine.fail("systemctl is-active secrethub-agent.service")
+        machine.fail("test -S /run/secrethub-credentials/db.sock")
         machine.fail("test -e /tmp/alice.value")
-        machine.succeed("systemctl unmask --runtime secrethub-agent.service")
+        machine.succeed("rm /run/hk-control/offline")
         machine.succeed("systemctl start svc-alice.service")
-        machine.succeed("test -e /tmp/alice.value")
+        assert_value("/tmp/alice.value", "base")
 
     with subtest("readiness is rechecked on activation and times out before credential acquisition"):
         machine.succeed("rm -f /tmp/alice.*; printf unavailable > /run/hk-control/runtime")
@@ -304,7 +310,7 @@ pkgs.testers.runNixOSTest {
         assert time.monotonic() - started < 20
         assert machine.succeed("cat /run/secrethub-agent/db.count") == before
         machine.fail("test -e /tmp/alice.value")
-        machine.succeed("journalctl -u secrethub-credentials-ready.service | grep -F 'readiness timed out'")
+        machine.wait_until_succeeds("journalctl -u secrethub-credentials-ready.service | grep -qF 'readiness timed out'", timeout=10)
         machine.succeed("printf ready > /run/hk-control/runtime")
         machine.succeed("systemctl start svc-alice.service")
         machine.succeed("test -e /tmp/alice.value")
@@ -345,6 +351,6 @@ pkgs.testers.runNixOSTest {
         machine.succeed("rm -f /tmp/alice.*; printf deny > /run/hk-control/db")
         machine.fail("systemctl start svc-alice.service")
         machine.fail("test -e /tmp/alice.value")
-        machine.succeed("journalctl -u svc-alice.service | grep -qF 'secrethub-exec'")
+        machine.wait_until_succeeds("journalctl -u svc-alice.service | grep -qF 'secrethub-exec: credential db is empty'", timeout=10)
   '';
 }
