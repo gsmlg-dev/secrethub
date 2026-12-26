@@ -22,7 +22,14 @@ defmodule SecretHub.Web.OperatorDevicesController do
       conn
       |> put_status(status)
       |> render(:index,
-        config_info: Map.take(config, [:environment_id, :origin, :root_sha256, :vault_enabled]),
+        config_info:
+          Map.take(config, [
+            :environment_id,
+            :origin,
+            :root_sha256,
+            :vault_enabled,
+            :authorizations
+          ]),
         devices: Enrollment.list(config),
         result: result
       )
@@ -67,7 +74,8 @@ defmodule SecretHub.Web.OperatorDevicesController do
            Enrollment.register(c, id, req, leaf, %{
              kt: kt,
              ka: ka,
-             allow: params["vault"] == "yes"
+             allow: params["vault"] == "yes",
+             grants: Map.get(params, "grants", [])
            }),
          do: {:ok, %{response: Jason.encode!(doc)}}
   end

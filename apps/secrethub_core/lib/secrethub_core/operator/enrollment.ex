@@ -3,7 +3,7 @@ defmodule SecretHub.Core.Operator.Enrollment do
   import Ecto.Query
   alias Ecto.Changeset
   alias SecretHub.Core.{Audit, Repo}
-  alias SecretHub.Core.Operator.{Device, Pair, Proof}
+  alias SecretHub.Core.Operator.{Authorizations, Device, Pair, Proof}
 
   def invite(%{transactions: true} = config) do
     Repo.transaction(fn ->
@@ -84,13 +84,15 @@ defmodule SecretHub.Core.Operator.Enrollment do
       cert = take!(Proof.leaf(leaf, config.client_ca, keys.kt_sha256))
       caps = if selection.allow, do: ["status.read", "vault.contribute"], else: ["status.read"]
 
+      grants = take!(Authorizations.grants(config, Map.get(selection, :grants, [])))
+
       device = %Device{
         pair_id: pair.id,
         environment_id: config.environment_id,
         device_version: 1,
         state: "pending",
         label: keys.label,
-        capabilities: caps,
+        capabilities: caps ++ grants,
         key_id: keys.key_id,
         kt_sha256: keys.kt_sha256,
         ka_spki: keys.ka_spki,
@@ -128,7 +130,7 @@ defmodule SecretHub.Core.Operator.Enrollment do
         kt_sha256: keys.kt_sha256,
         ka_sha256: keys.key_id,
         client_leaf_der: leaf,
-        capabilities: caps
+        capabilities: enrolled.capabilities
       }
     end)
   end

@@ -16,6 +16,7 @@ defmodule SecretHub.Shared.Schemas.Policy do
   @foreign_key_type :binary_id
 
   schema "policies" do
+    field(:cli_revision, :integer, default: 0)
     field(:name, :string)
     field(:description, :string)
 

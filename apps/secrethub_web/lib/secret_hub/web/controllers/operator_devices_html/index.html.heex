@@ -75,6 +75,32 @@
         name="vault"
         value="yes"
       /> Allow this device to contribute one Vault share per sealed cycle</label>
+      <fieldset :if={@config_info[:authorizations]} class="space-y-2">
+        <legend class="font-semibold">Optional access management permissions</legend>
+        <p>
+          Select read permissions first. Approvals require the inbox. Revocation and retirement require access history.
+          Changes to an existing device require revocation and fresh enrollment.
+        </p>
+        <label
+          :for={
+            {value, label} <- [
+              {"inbox.read", "View pending requests"},
+              {"access.read", "View access and history"},
+              {"cli.decide", "Approve or reject CLI requests and view roles"},
+              {"cli.revoke", "Revoke CLI access"},
+              {"agent.decide", "Approve or reject Agent enrollment"},
+              {"ssh.approve", "Activate pending SSH identities"},
+              {"ssh.retire", "Retire active SSH identities"},
+              {"device.read", "View managed devices and client certificate fingerprints"},
+              {"pki.read", "View business root and intermediate CA metadata"},
+              {"audit.read", "View operator changes and device IDs"}
+            ]
+          }
+          class="block"
+        >
+          <input type="checkbox" name="grants[]" value={value} /> {label}
+        </label>
+      </fieldset>
       <button name="action" value="register" class="btn btn-primary">Register pending device</button>
     </.form>
   </section>

@@ -52,7 +52,10 @@ defmodule SecretHub.Web.Endpoint do
     cookie_key: "request_logger"
 
   plug Plug.RequestId
-  plug Plug.Telemetry, event_prefix: [:phoenix, :endpoint]
+
+  plug Plug.Telemetry,
+    event_prefix: [:phoenix, :endpoint],
+    log: {__MODULE__, :request_log_level, []}
 
   plug Plug.Parsers,
     parsers: [:urlencoded, :multipart, :json],
@@ -63,4 +66,9 @@ defmodule SecretHub.Web.Endpoint do
   plug Plug.Head
   plug Plug.Session, @session_options
   plug SecretHub.Web.Router
+
+  # The legacy poll URL includes a one-time claim credential.
+  @doc false
+  def request_log_level(%{path_info: ["v1", "auth", "cli-access", _]}), do: false
+  def request_log_level(_), do: :info
 end

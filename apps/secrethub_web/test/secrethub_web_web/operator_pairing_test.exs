@@ -1,6 +1,9 @@
 defmodule SecretHub.Web.OperatorPairingTest do
   use SecretHub.Web.ConnCase, async: false
-  alias SecretHub.Core.Operator.{Enrollment, Operation, Proof}
+  alias SecretHub.Core.Agents.Enrollment, as: AgentEnrollment
+  alias SecretHub.Core.Auth.{AppRole, CliAccess}
+  alias SecretHub.Core.Operator.{Authorizations, Enrollment, Operation, Proof}
+  alias SecretHub.Core.PKI.{CA, CSR}
   alias SecretHub.Core.Repo
   alias SecretHub.Core.Vault.SealState
   alias SecretHub.Shared.Crypto.Shamir
@@ -20,6 +23,7 @@ defmodule SecretHub.Web.OperatorPairingTest do
       origin: "https://operator.example.test",
       environment_id: "lab",
       transactions: true,
+      authorizations: true,
       vault_enabled: true,
       node_ref: "node1",
       vault_ref: "main",
@@ -191,6 +195,472 @@ defmodule SecretHub.Web.OperatorPairingTest do
     assert post_api(c, "decisions", decision).status == 403
   end
 
+  test "a sealed Vault, old profiles, missing read grants and invalid grants fail closed", c do
+    assert {:error, :forbidden} = Authorizations.grants(c.config, ["ssh.approve"])
+    assert {:error, :forbidden} = Authorizations.grants(c.config, ["admin"])
+
+    assert {:error, :forbidden} =
+             Authorizations.grants(%{c.config | authorizations: false}, ["access.read"])
+
+    c = c |> register(false, ["inbox.read"]) |> activate()
+    assert get_api(c, "requests?kind=cli").status == 423
+    unseal!()
+    assert get_api(c, "access?kind=cli").status == 403
+    assert get_api(c, "roles?kind=cli").status == 403
+    assert get_api(c, "requests?kind=ssh&kind=agent").status == 404
+    {:ok, req} = CliAccess.create_request(%{}, "127.0.0.1")
+    assert %{"items" => [row]} = data(get_api(c, "requests?kind=cli"))
+    assert row["allowed_actions"] == []
+    assert post_api(c, "challenges", command(row, "cli.reject")).status == 403
+    assert {:pending, _} = CliAccess.poll_request(req.request_id)
+  end
+
+  test "security projections require separate grants and return public metadata only", c do
+    c = c |> register(false, ~w(device.read pki.read audit.read)) |> activate()
+    for path <- ~w(devices certificates audit), do: assert(get_api(c, path).status == 423)
+    unseal!()
+    assert get_api(c, "requests?kind=cli").status == 403
+    assert get_api(c, "devices?kind=cli").status == 404
+    assert get_api(c, "audit?cursor=invalid").status == 400
+
+    assert %{"items" => [device]} = data(get_api(c, "devices"))
+    assert device["id"] == c.id
+    assert device["kind"] == "device"
+    assert ["Client certificate", c.hash] in device["facts"]
+    refute Jason.encode!(device) =~ "spki"
+
+    {:ok, _} = CA.generate_root_ca("Operator Business CA", "SecretHub Test", key_size: 2048)
+    assert %{"items" => [ca]} = data(get_api(c, "certificates"))
+    assert ca["kind"] == "certificate"
+    assert ["CA type", "root_ca"] in ca["facts"]
+    assert length(ca["facts"]) == 4
+    refute Jason.encode!(ca) =~ "BEGIN"
+
+    assert %{"items" => [event, registration]} = data(get_api(c, "audit"))
+    assert event["title"] == "operator.activated"
+    assert registration["title"] == "operator.registered"
+    assert event["kind"] == "audit"
+    assert [["Recorded at", _], ["Device ID", id]] = event["facts"]
+    assert id == c.id
+
+    for {section, row} <- [{"devices", device}, {"certificates", ca}, {"audit", event}] do
+      assert data(get_api(c, section <> "/" <> row["id"])) == row
+      assert row["allowed_actions"] == []
+      assert get_api(c, section <> "/" <> Ecto.UUID.generate()).status == 404
+      assert get_api(c, section <> "/" <> row["id"] <> "?ignored=1").status == 404
+    end
+  end
+
+  test "audit reads paginate only device changes from the current environment", c do
+    unseal!()
+    c = c |> register(false, ~w(audit.read)) |> activate()
+    assert get_api(c, "devices").status == 403
+    assert get_api(c, "devices/" <> c.id).status == 403
+    assert get_api(c, "certificates").status == 403
+    for _ <- 1..19, do: Enrollment.audit!("operator.cli.reject", c.id)
+    Enrollment.audit!("operator.agent.reject", Ecto.UUID.generate())
+    assert %{"items" => page, "next_cursor" => cursor} = data(get_api(c, "audit"))
+    assert length(page) == 20
+    assert List.last(page)["title"] == "operator.activated"
+
+    assert %{"items" => [%{"title" => "operator.registered"}], "next_cursor" => nil} =
+             data(get_api(c, "audit?cursor=" <> cursor))
+  end
+
+  test "signed CLI approval, one claim, renewal and revocation with no credential in projections",
+       c do
+    unseal!()
+    c = c |> register(false, ~w(inbox.read access.read cli.decide cli.revoke)) |> activate()
+    {:ok, issued} = AppRole.create_role("mobile-lab", policies: [])
+
+    {:ok, request} =
+      CliAccess.create_request(%{"client_name" => "lab", "private" => "omit"}, "127.0.0.1")
+
+    assert %{"items" => [role]} = data(get_api(c, "roles?kind=cli"))
+    assert role["state"] == "enabled"
+    assert role == data(get_api(c, "roles/cli/" <> role["id"]))
+    row = data(get_api(c, "requests/cli/" <> request.id))
+    assert ["Verification code", request.user_code] in row["facts"]
+    assert get_api(c, "requests/cli/" <> request.request_id).status == 404
+    opts = %{role_ref: role["id"], role_revision: role["revision"]}
+    assert post_api(c, "challenges", command(row, "cli.approve")).status == 400
+    challenge = post_api(c, "challenges", command(row, "cli.approve", opts)) |> data()
+    {:ok, bytes} = Proof.unurl(challenge["payload_b64"])
+    assert Jason.decode!(bytes)["preview"] == %{"record" => row, "role" => role}
+
+    for private <- [issued.role_id, issued.secret_id, request.request_id, "omit"] do
+      refute bytes =~ private
+    end
+
+    signed = signed(challenge, c.ka)
+    assert post_api(c, "decisions", Map.put(signed, :options, %{})).status == 403
+    assert %{"result" => "approved"} = receipt = data(post_api(c, "decisions", signed))
+    assert {:approved, %{token: original}} = CliAccess.poll_request(request.request_id)
+    assert {:error, :already_consumed} = CliAccess.poll_request(request.request_id)
+    assert {:ok, %{token: renewed}} = AppRole.renew_token(original)
+    assert data(post_api(c, "decisions", signed)) == receipt
+    assert data(get_api(c, "operations/" <> receipt["client_operation_id"])) == receipt
+    access = data(get_api(c, "access/cli/" <> request.id))
+    assert access["state"] == "claimed"
+    refute Jason.encode!(access) =~ original
+    assert %{"result" => "revoked"} = complete(c, access, "cli.revoke")
+
+    for token <- [original, renewed] do
+      assert {:error, _} = AppRole.verify_token(token)
+      assert {:error, _} = AppRole.renew_token(token)
+    end
+  end
+
+  test "signed cursor is scoped, stable and tamper resistant, concurrent Web decision wins", c do
+    unseal!()
+    c = c |> register(false, ~w(inbox.read cli.decide)) |> activate()
+    for _ <- 1..21, do: {:ok, _} = CliAccess.create_request(%{}, "127.0.0.1")
+    %{"items" => items, "next_cursor" => cursor} = data(get_api(c, "requests?kind=cli"))
+    assert length(items) == 20
+
+    assert %{"items" => [last], "next_cursor" => nil} =
+             data(get_api(c, "requests?kind=cli&cursor=" <> cursor))
+
+    refute last["id"] in Enum.map(items, & &1["id"])
+    assert get_api(c, "requests?kind=agent&cursor=" <> cursor).status == 400
+    assert get_api(c, "requests?kind=cli&cursor=" <> cursor <> "x").status == 400
+    assert %{"result" => "rejected"} = complete(c, last, "cli.reject")
+    row = hd(items)
+    challenge = post_api(c, "challenges", command(row, "cli.reject")) |> data()
+    {:ok, _} = CliAccess.reject_request(row["id"], "admin")
+    assert post_api(c, "decisions", signed(challenge, c.ka)).status == 409
+  end
+
+  test "Agent status heartbeat keeps the preview, same-second reset invalidates it", c do
+    unseal!()
+    c = c |> register(false, ~w(inbox.read agent.decide access.read)) |> activate()
+    {:ok, %{enrollment: e, pending_token: token}} = new_enrollment()
+    row = data(get_api(c, "requests/agent/" <> e.id))
+    refute Jason.encode!(row) =~ token
+    refute Jason.encode!(row) =~ e.ssh_host_public_key
+    {:ok, _} = AgentEnrollment.status(e.id, token)
+    assert row == data(get_api(c, "requests/agent/" <> e.id))
+    assert row["allowed_actions"] == ["agent.reject"]
+    original = post_api(c, "challenges", command(row, "agent.reject")) |> data()
+    {:ok, _} = AgentEnrollment.reset(e.id)
+    assert post_api(c, "decisions", signed(original, c.ka)).status == 409
+    latest = data(get_api(c, "requests/agent/" <> e.id))
+    assert %{"result" => "rejected"} = complete(c, latest, "agent.reject")
+    assert {:ok, %{status: :rejected}} = AgentEnrollment.status(e.id, token)
+    assert data(get_api(c, "access/agent/" <> e.id))["allowed_actions"] == []
+  end
+
+  test "offline Agent reads preserve requests; signed approval gates Agent CSR and mTLS", c do
+    alias SecretHub.Web.UnifiedAgentTLSFixture, as: TLS
+
+    unseal!()
+    c = c |> register(false, ~w(inbox.read access.read agent.decide)) |> activate()
+    {:ok, _} = CA.generate_root_ca("Mobile Test CA", "SecretHub Test", key_size: 2048)
+    endpoint = start_agent_tls!()
+    host_key = PrivateKey.new_rsa(2048)
+    public = PublicKey.derive(host_key)
+
+    %{"enrollment_id" => id, "pending_token" => token} =
+      agent_request(endpoint, "POST", "/v1/agent/enrollments", nil, %{
+        hostname: "operator-agent",
+        machine_id: "test-01",
+        ssh_host_key_algorithm: "rsa",
+        ssh_host_key_fingerprint: CSR.ssh_fingerprint(public),
+        ssh_host_public_key:
+          :ssh_file.encode([{public, []}], :openssh_key) |> IO.iodata_to_binary() |> String.trim()
+      })
+
+    e = AgentEnrollment.get_enrollment(id)
+    stale = DateTime.add(DateTime.utc_now(:second), -120)
+    Repo.update!(Ecto.Changeset.change(e, updated_at: stale))
+    assert data(get_api(c, "requests?kind=agent"))["items"] == []
+    assert AgentEnrollment.get_enrollment(e.id)
+    {:ok, _} = AgentEnrollment.status(e.id, token)
+    row = data(get_api(c, "requests/agent/" <> e.id))
+    assert %{"result" => "approved_waiting_for_csr"} = complete(c, row, "agent.approve")
+    assert {:error, :invalid_status} = AgentEnrollment.reject(e.id, "admin")
+
+    base = "/v1/agent/enrollments/#{id}"
+
+    %{
+      "status" => "approved_waiting_for_csr",
+      "agent_id" => agent_id,
+      "required_csr_fields" => fields
+    } =
+      agent_request(endpoint, "GET", base <> "/status", token)
+
+    assert is_binary(fields["challenge"])
+    refute Jason.encode!(data(get_api(c, "access/agent/" <> id))) =~ fields["challenge"]
+
+    tls_key = PrivateKey.new_rsa(2048)
+    csr = agent_csr(fields, tls_key)
+
+    proof =
+      SecretHub.Shared.Crypto.AgentCSRProof.sign(host_key, %{
+        enrollment_id: id,
+        challenge: fields["challenge"],
+        csr_pem: csr
+      })
+
+    %{
+      "agent_id" => ^agent_id,
+      "certificate_pem" => cert_pem,
+      "certificate_fingerprint" => fingerprint
+    } =
+      agent_request(endpoint, "POST", base <> "/csr", token, %{csr_pem: csr, ssh_proof: proof})
+
+    client = Certificate.from_pem!(cert_pem)
+    assert Certificate.public_key(client) == PublicKey.derive(tls_key)
+    assert AgentEnrollment.get_enrollment(id).status == :certificate_issued
+
+    # Enrollment permits certificate-free HTTPS. Runtime requires the actual
+    # TLS peer identity and must ignore claims from WebSocket parameters.
+    anonymous = agent_connect!(endpoint)
+    assert TLS.upgrade(anonymous, "&agent_id=#{agent_id}") =~ "HTTP/1.1 403"
+    :ssl.close(anonymous)
+
+    socket = agent_connect!(endpoint, cert: Certificate.to_der(client), key: ssl_key(tls_key))
+
+    try do
+      assert TLS.upgrade(socket, "&agent_id=forged") =~ "HTTP/1.1 101"
+
+      assert [
+               "1",
+               "1",
+               "agent:runtime",
+               "phx_reply",
+               %{
+                 "status" => "ok",
+                 "response" => %{
+                   "status" => "accepted",
+                   "agent_id" => ^agent_id,
+                   "certificate_id" => cert_id
+                 }
+               }
+             ] = TLS.join_runtime(socket)
+
+      assert Repo.get!(SecretHub.Shared.Schemas.Certificate, cert_id).fingerprint == fingerprint
+
+      assert %{"status" => "finalized"} =
+               agent_request(endpoint, "POST", base <> "/finalize", token, %{
+                 status: "trusted_connected"
+               })
+    after
+      :ssl.close(socket)
+    end
+  end
+
+  # Use an isolated listener and in-memory material from the same test CA as
+  # the real issuer. Do not reconfigure the global Agent endpoint or dev PKI.
+  defp start_agent_tls! do
+    alias SecretHub.Web.AgentEndpoint
+
+    {:ok, server} = SecretHub.Core.PKI.Issuer.issue_server_certificate("localhost", ["localhost"])
+    ca = server.ca_certificate_pem |> Certificate.from_pem!() |> Certificate.to_der()
+
+    tls = [
+      cert: server.certificate_pem |> Certificate.from_pem!() |> Certificate.to_der(),
+      key: ssl_key(PrivateKey.from_pem!(server.private_key_pem)),
+      cacerts: [ca],
+      verify: :verify_peer,
+      fail_if_no_peer_cert: false
+    ]
+
+    start_supervised!(SecretHub.Core.Agents.ConnectionManager)
+    start_supervised!({AgentEndpoint, server: false})
+
+    listener =
+      start_supervised!(
+        {Bandit,
+         plug: AgentEndpoint,
+         scheme: :https,
+         ip: {127, 0, 0, 1},
+         port: 0,
+         thousand_island_options: [transport_options: tls]}
+      )
+
+    assert {:ok, {{127, 0, 0, 1}, port}} = ThousandIsland.listener_info(listener)
+    {port, ca}
+  end
+
+  defp ssl_key(key), do: {:PrivateKeyInfo, PrivateKey.to_der(key, wrap: true)}
+
+  defp agent_connect!({port, ca}, identity \\ []) do
+    opts = [
+      active: false,
+      mode: :binary,
+      verify: :verify_peer,
+      cacerts: [ca],
+      server_name_indication: ~c"localhost"
+    ]
+
+    {:ok, socket} = :ssl.connect({127, 0, 0, 1}, port, identity ++ opts, 5000)
+    socket
+  end
+
+  defp agent_request(endpoint, method, path, token, body \\ nil) do
+    headers = if token, do: [{"Authorization", "Bearer " <> token}], else: []
+    payload = if body, do: Jason.encode!(body), else: ""
+    socket = agent_connect!(endpoint)
+
+    response =
+      SecretHub.Web.UnifiedAgentTLSFixture.request(socket, method, path, payload, headers)
+
+    [head, json] = String.split(response, "\r\n\r\n", parts: 2)
+    assert head =~ "HTTP/1.1 20"
+    Jason.decode!(json)
+  end
+
+  defp agent_csr(fields, key) do
+    subject = fields["subject"]
+
+    uris =
+      for uri <- fields["san"]["uri"] || [], do: {:uniformResourceIdentifier, to_charlist(uri)}
+
+    dns = for name <- fields["san"]["dns"] || [], do: {:dNSName, to_charlist(name)}
+
+    X509.CSR.new(key, [{"O", subject["O"]}, {"CN", subject["CN"]}],
+      extension_request: [
+        Extension.subject_alt_name(uris ++ dns),
+        Extension.key_usage([:digitalSignature]),
+        Extension.ext_key_usage([:clientAuth])
+      ]
+    )
+    |> X509.CSR.to_pem()
+  end
+
+  test "signed SSH identity approval and retirement change runtime key lookup", c do
+    alias SecretHub.Core.SSH
+    alias SecretHub.Shared.Schemas
+    alias SecretHub.Shared.SSH.Key
+
+    unseal!()
+    c = c |> register(false, ~w(inbox.read access.read ssh.approve ssh.retire)) |> activate()
+    now = DateTime.utc_now(:second)
+    id = "ssh-lab"
+
+    cert =
+      Repo.insert!(%Schemas.Certificate{
+        serial_number: Ecto.UUID.generate(),
+        fingerprint: Ecto.UUID.generate(),
+        certificate_pem: "fixture",
+        subject: id,
+        issuer: "fixture",
+        common_name: id,
+        cert_type: :agent_client,
+        entity_type: "agent",
+        entity_id: id,
+        valid_from: DateTime.add(now, -60),
+        valid_until: DateTime.add(now, 3600)
+      })
+
+    Repo.insert!(%Schemas.Agent{
+      agent_id: id,
+      name: id,
+      status: :trusted_connected,
+      certificate_id: cert.id,
+      runtime_capabilities: ~w(ssh_signing_v1 ssh_lookup_v1)
+    })
+
+    principal = %{agent_id: id, certificate_id: cert.id}
+    {:ok, key} = Key.generate("ed25519")
+    {:ok, host} = Key.generate("ed25519")
+
+    {:ok, %{revision: revision}} =
+      SSH.runtime_operation(principal, "identity_report", %{
+        "uid" => 1000,
+        "username" => "ops",
+        "generation" => 1,
+        "public_key" => key.public.public_line
+      })
+
+    [identity] = SSH.snapshot().identities
+
+    {:ok, _} =
+      SSH.apply_changes(
+        [
+          %{
+            "op" => "endpoint_upsert",
+            "agent_id" => id,
+            "approved" => true,
+            "aliases" => ["ssh.lab"],
+            "port" => 22,
+            "host_keys" => [host.public.public_line]
+          },
+          %{
+            "op" => "rule_upsert",
+            "effect" => "allow",
+            "source_kind" => "identity",
+            "source_id" => identity.id,
+            "destination_kind" => "endpoint",
+            "destination_id" => id,
+            "destination_user" => "deploy"
+          }
+        ],
+        revision
+      )
+
+    assert %{"items" => [pending]} = data(get_api(c, "requests?kind=ssh"))
+    assert pending == data(get_api(c, "requests/ssh/" <> identity.id))
+    assert pending["state"] == "pending"
+    assert pending["allowed_actions"] == ["ssh.approve"]
+    assert ["Fingerprint", key.public.fingerprint] in pending["facts"]
+    assert ["Gained", "1"] in pending["facts"]
+    refute Jason.encode!(pending) =~ key.public.public_line
+    assert %{"result" => "approved"} = complete(c, pending, "ssh.approve")
+    assert get_api(c, "requests/ssh/" <> identity.id).status == 404
+    lookup = %{"username" => "deploy", "key" => key.public.encoded}
+    assert {:ok, %{lines: [_]}} = SSH.runtime_operation(principal, "authorized_keys", lookup)
+
+    assert %{"items" => [active]} = data(get_api(c, "access?kind=ssh"))
+    assert active == data(get_api(c, "access/ssh/" <> identity.id))
+    assert active["state"] == "active"
+    assert active["allowed_actions"] == ["ssh.retire"]
+    assert ["Lost", "1"] in active["facts"]
+    assert %{"result" => "retired"} = complete(c, active, "ssh.retire")
+    assert get_api(c, "access/ssh/" <> identity.id).status == 404
+    assert {:ok, %{lines: []}} = SSH.runtime_operation(principal, "authorized_keys", lookup)
+  end
+
+  defp new_enrollment do
+    {:RSAPrivateKey, _, n, e, _, _, _, _, _, _, _} =
+      :public_key.generate_key({:rsa, 2048, 65_537})
+
+    public = {:RSAPublicKey, n, e}
+
+    AgentEnrollment.create_pending(
+      %{
+        hostname: "operator-agent",
+        machine_id: "test-01",
+        ssh_host_key_algorithm: "rsa",
+        ssh_host_key_fingerprint: CSR.ssh_fingerprint(public),
+        ssh_host_public_key:
+          :ssh_file.encode([{public, []}], :openssh_key) |> IO.iodata_to_binary() |> String.trim()
+      },
+      "192.0.2.18"
+    )
+  end
+
+  defp command(row, action, opts \\ %{}) do
+    %{
+      action: action,
+      client_operation_id: Ecto.UUID.generate(),
+      target: %{id: row["id"], kind: row["kind"]},
+      expected_revision: %{revision: row["revision"]},
+      options: opts
+    }
+  end
+
+  defp complete(c, row, action) do
+    decision = post_api(c, "challenges", command(row, action)) |> data() |> signed(c.ka)
+    post_api(c, "decisions", decision) |> data()
+  end
+
+  defp unseal! do
+    {:ok, [share]} = SealState.initialize(1, 1)
+    {:ok, %{sealed: false}} = SealState.unseal(share)
+  end
+
   defp pause_contribution(
          %{owner: test, ref: ref},
          {:in, {:"$gen_call", _, %SealState.OperatorContribution{}}},
@@ -251,14 +721,15 @@ defmodule SecretHub.Web.OperatorPairingTest do
     }
   end
 
-  defp register(c, allow) do
+  defp register(c, allow, grants \\ []) do
     assert {:ok, k} = Enrollment.review(c.config, c.pair, c.req)
 
     assert {:ok, response} =
              Enrollment.register(c.config, c.pair, c.req, c.leaf, %{
                kt: k.kt_sha256,
                ka: k.key_id,
-               allow: allow
+               allow: allow,
+               grants: grants
              })
 
     assert response.leaf_sha256 == c.hash

@@ -2,7 +2,7 @@ defmodule SecretHub.Core.SSH do
   @moduledoc "Revisioned SSH management and freshly authorized machine runtime views."
   import Ecto.Query
   alias SecretHub.Core.{Agents, Audit, Repo}
-  alias SecretHub.Core.SSH.{Evaluator, Identities}
+  alias SecretHub.Core.SSH.{Evaluator, Identities, OperatorPreview}
   alias SecretHub.Core.Vault.SealState
   alias SecretHub.Shared.Schemas.{Agent, Certificate}
   alias SecretHub.Shared.Schemas.SSH.{Identity, IdentityKey, Inventory}
@@ -95,6 +95,81 @@ defmodule SecretHub.Core.SSH do
           error
       end
     end
+  end
+
+  # Operator reads use the same singleton lock as Web and runtime mutations.
+  # Scope only the identities: all rules, memberships and endpoints still apply.
+  @doc false
+  def operator_rows(section, selector, lock?) when section in ["requests", "access"] do
+    row = lock_inventory(if(lock?, do: "FOR UPDATE", else: "FOR SHARE"))
+
+    query =
+      case section do
+        "requests" -> from(i in Identity, where: i.status == "pending" and i.origin == "agent")
+        "access" -> from(i in Identity, where: i.status == "active")
+      end
+
+    query =
+      case selector do
+        {:one, id} -> from(i in query, where: i.id == ^id)
+        {:page, nil, count} -> from(i in query, limit: ^count)
+        {:page, after_id, count} -> from(i in query, where: i.id > ^after_id, limit: ^count)
+      end
+
+    inventory = load_inventory(row, query)
+    at = now()
+
+    Enum.map(inventory.identities, fn identity ->
+      {preview, _, _} = operator_change(inventory, identity, at)
+      preview
+    end)
+  end
+
+  # Unlike apply_changes/2, this is part of an existing transaction and must
+  # not broadcast, or accept any batch or mutable inputs from the client.
+  @doc false
+  def apply_operator_identity(action, id, actor_id, binding) do
+    with true <- Repo.in_transaction?(),
+         {:ok, master_key} <- master_key(),
+         row = lock_inventory("FOR UPDATE"),
+         %{identities: [identity]} = inventory <-
+           load_inventory(row, from(i in Identity, where: i.id == ^id)),
+         true <- operator_action?(identity, action),
+         {preview, updated, change} = operator_change(inventory, identity, now()),
+         true <- action in preview.actions and preview.binding === binding do
+      revision = row.revision + 1
+
+      audit!("configuration", "operator_device", actor_id, revision, true, %{
+        changes: scrub_changes([change])
+      })
+
+      ensure_master_key!(master_key)
+      # The identity query was scoped. Never treat the other identities as
+      # deleted or rewrite their keys while committing a single decision.
+      persist_inventory!(row, updated, revision)
+      upsert_identities!(updated.identities)
+
+      if preview.expires_at && not DateTime.before?(DateTime.utc_now(), preview.expires_at),
+        do: Repo.rollback(:stale_revision)
+
+      {:ok, fn -> broadcast(revision) end}
+    else
+      {:error, reason} -> {:error, reason}
+      _ -> {:error, :conflict}
+    end
+  end
+
+  defp operator_action?(%{origin: "agent", status: "pending"}, "ssh.approve"), do: true
+  defp operator_action?(%{status: "active"}, "ssh.retire"), do: true
+  defp operator_action?(_, _), do: false
+
+  defp operator_change(inventory, identity, at) do
+    op = if identity.status == "pending", do: "identity_approve", else: "identity_revoke"
+    command = %{"op" => op, "id" => identity.id}
+    {:ok, updated} = change(inventory, command, at)
+    trusted = trusted_source?(identity)
+    preview = OperatorPreview.build(inventory, updated, identity, at, trusted, &live_agent?/2)
+    {preview, updated, command}
   end
 
   @doc "Applies due rotations, overdue flags and key pruning. Returns {:ok, events}."
@@ -580,7 +655,7 @@ defmodule SecretHub.Core.SSH do
   defp check_revision!(%{revision: revision}, revision), do: :ok
   defp check_revision!(_, _), do: Repo.rollback(:stale_revision)
 
-  defp load_inventory(row) do
+  defp load_inventory(row, identity_query \\ Identity) do
     %{
       revision: row.revision,
       groups: Enum.map(records(row.groups), &normalize_group/1),
@@ -588,7 +663,7 @@ defmodule SecretHub.Core.SSH do
       rules: records(row.rules),
       reports: row.reports,
       identities:
-        Repo.all(from(i in Identity, order_by: i.id, preload: :keys))
+        Repo.all(from(i in identity_query, order_by: i.id, preload: :keys))
         |> Enum.map(fn identity ->
           identity
           |> Map.take(@identity_fields)
@@ -882,11 +957,15 @@ defmodule SecretHub.Core.SSH do
   end
 
   defp persist_identities!(identities) do
-    now = now()
-    replace = (@identity_fields -- [:id]) ++ [:updated_at]
     ids = Enum.map(identities, & &1.id)
     # identity_delete removes pending/retired identities; their keys cascade.
     Repo.delete_all(from(i in Identity, where: i.id not in ^ids), log: false)
+    upsert_identities!(identities)
+  end
+
+  defp upsert_identities!(identities) do
+    now = now()
+    replace = (@identity_fields -- [:id]) ++ [:updated_at]
 
     for identity <- identities do
       row =

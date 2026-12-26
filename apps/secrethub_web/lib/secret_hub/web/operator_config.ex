@@ -67,6 +67,7 @@ defmodule SecretHub.Web.OperatorConfig do
 
       %{
         transactions: true,
+        authorizations: enabled?("SECRET_HUB_OPERATOR_AUTHORIZATIONS"),
         client_ca: ca,
         issuer_sha256: Proof.hex(X509.Certificate.to_der(ca)),
         root_sha256: pin,

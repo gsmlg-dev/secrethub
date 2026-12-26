@@ -96,6 +96,21 @@ defmodule SecretHub.Core.SSH.Evaluator do
     end
   end
 
+  @doc "Rules whose time boundaries may affect this identity, including through groups."
+  def identity_rules(inventory, identity_id) do
+    Enum.filter(inventory.rules, &(&1.enabled and source?(inventory, &1, identity_id)))
+  end
+
+  # Limit repeated evaluations to destinations reachable by some allow rule.
+  def candidate_endpoints(inventory, rules) do
+    allows = Enum.filter(rules, &(&1.effect == "allow"))
+
+    Enum.filter(inventory.endpoints, fn endpoint ->
+      endpoint.approved and endpoint.host_keys != [] and
+        Enum.any?(allows, &destination?(inventory, &1, endpoint.agent_id))
+    end)
+  end
+
   defp source?(_, %{source_kind: "identity", source_id: id}, identity_id), do: id == identity_id
 
   defp source?(inventory, %{source_kind: "identity_group", source_id: id}, identity_id),

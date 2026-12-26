@@ -501,12 +501,23 @@ defmodule SecretHub.Web.SecretApiController do
 
   defp check_policy(conn, vault_path, operation) do
     policies = conn.assigns[:current_policies] || []
-    candidate_paths = policy_candidate_paths(vault_path)
+    candidate_paths = policy_candidate_paths(canonical_path(conn, vault_path))
 
     case Policies.evaluate_policies(policies, candidate_paths, operation, policy_context(conn)) do
       {:ok, _policy} -> :ok
       {:error, reason} -> {:error, reason}
     end
+  end
+
+  # Secret storage uses dots. Evaluate the same canonical slash and dot
+  # aliases for every spelling so a slash-scoped deny also covers dot URLs.
+  defp canonical_path(%{assigns: %{current_approle: %{cli_approval_digest: _}}}, path),
+    do: String.replace(path, ".", "/")
+
+  defp canonical_path(_, path), do: path
+
+  defp policy_context(%{assigns: %{current_approle: %{cli_approval_digest: _}}} = conn) do
+    %{ip_address: conn.remote_ip |> :inet.ntoa() |> to_string()}
   end
 
   defp policy_context(conn) do
@@ -604,12 +615,28 @@ defmodule SecretHub.Web.SecretApiController do
 
     # Extract relative keys
     keys =
-      Enum.map(secrets, fn full_path ->
-        String.replace_prefix(full_path, prefix <> ".", "")
-      end)
+      secrets
+      |> authorized_metadata_keys(conn, prefix)
+      |> Enum.map(&String.replace_prefix(&1, prefix <> ".", ""))
 
     json(conn, %{keys: keys})
   end
+
+  # Prefix access cannot disclose siblings or children denied by a policy.
+  defp authorized_metadata_keys(
+         paths,
+         %{assigns: %{current_approle: %{cli_approval_digest: _}}} = conn,
+         prefix
+       ) do
+    Enum.filter(paths, fn path ->
+      vault_path = "secret/metadata/" <> String.replace(path, ".", "/")
+
+      (prefix == "" or path == prefix or String.starts_with?(path, prefix <> ".")) and
+        check_policy(conn, vault_path, "read") == :ok
+    end)
+  end
+
+  defp authorized_metadata_keys(paths, _, _), do: paths
 
   defp vault_sealed? do
     case SealState.status() do
