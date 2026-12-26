@@ -17,6 +17,7 @@ defmodule SecretHub.Agent.HostCredentials.Readiness do
   @request ~s({"request_id":"#{@request_id}","action":"credential_ready","params":{}}\n)
 
   @doc false
+  @spec main([String.t()]) :: no_return()
   def main(args), do: System.halt(run(args))
 
   @doc false
