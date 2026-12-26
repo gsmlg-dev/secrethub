@@ -3,7 +3,7 @@
 
 Run from the umbrella root on Linux with /proc and memfd support as non-root.
 Requires Python 3.11+, cryptography (tested with 50), Caddy 2.10+, Elixir,
-and PostgreSQL 16 initdb, pg_ctl and pg_dump in PATH.
+and PostgreSQL 16 initdb, pg_ctl and pg_dump in PATH. Add psql for --recovery-check.
 
     MIX_ENV=test mix deps.get
     MIX_ENV=test mix compile
@@ -741,13 +741,66 @@ def push_decision(phone, token=None):
 
 
 def scan_db(env):
-    cmd = ["pg_dump", "--no-owner", "--data-only", "--host=127.0.0.1",
+    cmd = ["pg_dump", "--no-owner", "--host=127.0.0.1",
            "--port", env["DATABASE_PORT"], "--no-password",
            "secrethub_test" + env["MIX_TEST_PARTITION"]]
     dump = subprocess.run(cmd, env=env, check=True, timeout=60,
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     assert b"operator_push_endpoints" in dump.stdout
     scan_private(dump.stdout, "database-export")
+    return dump.stdout
+
+
+def check_recovery(env, snapshot, revoked, active):
+    # Use only the disposable cluster created by database(). Compare its
+    # actual data directory again before altering connection settings.
+    live = "secrethub_test" + env["MIX_TEST_PARTITION"]
+    assert re.fullmatch(r"secrethub_test_mtls_[0-9a-f]{12}", live)
+    old = live + "_quarantine"
+
+    def sql(db, query):
+        cmd = ["psql", "-X", "-qAtw", "--set=ON_ERROR_STOP=1",
+               "--host=127.0.0.1", "--port", env["DATABASE_PORT"], "--dbname", db]
+        result = subprocess.run(
+            cmd, input=query if isinstance(query, bytes) else query.encode(),
+            env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            check=True, timeout=90,
+        )
+        scan_private(result.stdout, "restore-output")
+        return result.stdout.strip()
+
+    assert sql("postgres", "SHOW data_directory") == env["PG_TEST_DIR"].encode()
+    sql("postgres", f"CREATE DATABASE {old}")
+    # pg_dump 17 emits this preamble even for a PostgreSQL 16 source.
+    # Remove just the unsupported SET on older servers, never a COPY row.
+    if int(sql("postgres", "SHOW server_version_num")) < 170000:
+        preamble, separator, rows = snapshot.partition(b"\nCOPY ")
+        preamble = preamble.replace(b"\nSET transaction_timeout = 0;\n", b"\n", 1)
+        snapshot = preamble + separator + rows
+    sql(old, snapshot)
+    count = "SELECT count(*) FROM operator_push_endpoints WHERE disabled_at IS NULL"
+    assert sql(old, count) == b"1" and sql(live, count) == b"0"
+    sql("postgres", f"ALTER DATABASE {old} ALLOW_CONNECTIONS false")
+    assert sql("postgres", f"SELECT datallowconn FROM pg_database WHERE datname='{old}'") == b"f"
+    # The listener has no fallback to the restored identity during or after
+    # an outage of the live fixture. Never start a worker against the copy.
+    sql("postgres", f"ALTER DATABASE {live} ALLOW_CONNECTIONS false")
+    try:
+        sql("postgres", f"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='{live}'")
+        assert request(active, api + "/status", 503) == "core_unavailable"
+    finally:
+        sql("postgres", f"ALTER DATABASE {live} ALLOW_CONNECTIONS true")
+    for _ in range(12):
+        try:
+            assert request(active, api + "/status")[0]["state"] == "unsealed"
+            break
+        except AssertionError:
+            time.sleep(0.5)
+    else:
+        raise RuntimeError("fixture did not reconnect")
+    assert request(revoked, api + "/bootstrap", 403) == "forbidden"
+    assert sql(live, count) == b"0"
+    print("PASS: isolated pre-revocation restore, database outage and live recovery", flush=True)
 
 
 def access_decision(phone, row, action, result, role=None):
@@ -1100,7 +1153,7 @@ def run(d, directory, env, cli):
             time.sleep(61)
             for marker in push_markers:
                 push_decision(mobile_a, marker)
-            scan_db(env)
+            snapshot = scan_db(env)
             if cli:
                 check_real_cli(cli, admin, core, mobile_a)
             else:
@@ -1123,6 +1176,8 @@ def run(d, directory, env, cli):
             assert request(c, path, 403) == "forbidden"
             assert request(c, api + "/operations/" + op, 403) == "forbidden"
             assert request(mobile_b[0], api + "/status")[0]["state"] == "unsealed"
+            if args.recovery_check:
+                check_recovery(env, snapshot, c, mobile_b[0])
             print(
                 "PASS: immediate revocation on same TLS session with second phone unaffected",
                 flush=True,
@@ -1148,7 +1203,11 @@ if __name__ == "__main__":
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     parser = argparse.ArgumentParser()
     parser.add_argument("--real-cli", action="store_true", help="build and run the CLI escript")
+    parser.add_argument("--recovery-check", action="store_true",
+                        help="exercise the isolated pre-revocation restore and database outage")
     args = parser.parse_args()
+    if args.recovery_check and not shutil.which("psql"):
+        raise SystemExit("Missing executable: psql")
     private, port, pgport, machine_port = free_ports()
     origin = f"https://localhost:{port}"
     with (

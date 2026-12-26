@@ -126,3 +126,12 @@ with disposable identities. Capture observes only event UUIDs. The script checks
 synthetic token markers in service output, replies and a data export. The provider
 suite separately checks loopback TLS requests. Neither check establishes cloud
 delivery, signed mobile installation, hardware key protection or OS snapshot safety.
+
+For the database failure drill, add `--recovery-check` and install a matching
+`psql`. The script restores the pre-unlink snapshot into a different database
+inside its throwaway cluster. It verifies that the previous destination really
+exists there, disables connections to the copy, disconnects the live fixture
+and expects a 503 from the operator API. It restores connections only to the
+live database and checks that the revoked device still cannot authenticate.
+The restored database never serves the API or runs workers. The exercise does
+not simulate a production failover or verify off-site backup and CA custody.
