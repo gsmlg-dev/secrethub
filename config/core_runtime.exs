@@ -14,6 +14,12 @@ human_enabled = SecretHub.Human.RuntimeRole.human_enabled?(secrethub_role)
 
 config :secrethub_human, enabled: human_enabled
 
+config :secrethub_core, :external_pki, %{
+  enabled: System.get_env("SECRET_HUB_EXTERNAL_PKI_ENABLED") in ["1", "true"],
+  environment_id: System.get_env("SECRET_HUB_EXTERNAL_PKI_ENVIRONMENT"),
+  directory: System.get_env("SECRET_HUB_EXTERNAL_PKI_STATE_DIR")
+}
+
 # ## Using releases
 #
 # If you use `mix release`, you need to explicitly enable the server

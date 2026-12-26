@@ -10,7 +10,7 @@ defmodule SecretHub.Core.PKI.AppCertificates do
   require Logger
 
   alias SecretHub.Core.{Apps, Audit, Repo}
-  alias SecretHub.Core.PKI.{CA, CertificateIdentity, CSR}
+  alias SecretHub.Core.PKI.{CA, CertificateIdentity, CSR, IssuancePolicy}
 
   alias SecretHub.Shared.Schemas.{
     Agent,
@@ -25,10 +25,6 @@ defmodule SecretHub.Core.PKI.AppCertificates do
 
   @runtime_agent_statuses [:active, :trusted_connected]
   @renewal_domain "secrethub-app-cert-renewal-v1"
-  @supported_ec_curves [
-    {1, 2, 840, 10_045, 3, 1, 7},
-    {1, 3, 132, 0, 34}
-  ]
   @proof_algorithms ~w(rsa-pss-sha256 ecdsa-sha256)
   @revocation_reasons ~w(superseded compromised operator_revoked app_suspended)
   @renewal_request_keys ~w(app_id current_fingerprint csr request_id signature_algorithm proof)
@@ -642,7 +638,7 @@ defmodule SecretHub.Core.PKI.AppCertificates do
            validate_current_certificate(current_certificate, association, request, now),
          :ok <- verify_renewal_proof(request, current_public_key),
          {:ok, csr} <- parse_csr(request.csr),
-         {:ok, replacement_public_key} <- supported_public_key(csr),
+         {:ok, replacement_public_key} <- CSR.supported_public_key(csr),
          {:ok, signed} <-
            CA.issue_canonical_app_certificate(replacement_public_key, request.app_id),
          {:ok, certificate_attrs} <- persisted_certificate_attrs(signed, request.app_id),
@@ -735,6 +731,7 @@ defmodule SecretHub.Core.PKI.AppCertificates do
          true <- association.revocation_reason == nil,
          :gt <- DateTime.compare(association.expires_at, now),
          false <- certificate.revoked,
+         true <- IssuancePolicy.trusted_leaf?(certificate),
          true <- certificate.revoked_at == nil,
          true <- certificate.revocation_reason == nil,
          true <- certificate.cert_type == :app_client,
@@ -1017,7 +1014,7 @@ defmodule SecretHub.Core.PKI.AppCertificates do
   defp issue_new_locked(token, app, agent, csr_pem, request_id, now) do
     with :ok <- validate_active_assignment(app, agent),
          {:ok, csr} <- parse_csr(csr_pem),
-         {:ok, public_key} <- supported_public_key(csr),
+         {:ok, public_key} <- CSR.supported_public_key(csr),
          {:ok, signed} <- CA.issue_canonical_app_certificate(public_key, app.id),
          {:ok, certificate_attrs} <- persisted_certificate_attrs(signed, app.id),
          :ok <- maybe_inject_fault(:before_certificate_insert),
@@ -1058,55 +1055,6 @@ defmodule SecretHub.Core.PKI.AppCertificates do
       {:error, _reason} -> {:error, :invalid_csr}
     end
   end
-
-  defp supported_public_key(csr) do
-    csr
-    |> X509.CSR.public_key()
-    |> validate_public_key()
-  rescue
-    _error -> {:error, :invalid_csr}
-  end
-
-  defp validate_public_key({:RSAPublicKey, modulus, exponent} = public_key)
-       when is_integer(modulus) and modulus > 0 and is_integer(exponent) do
-    if rsa_modulus_bits(modulus) >= 2048 and exponent >= 3 and exponent < modulus and
-         rem(exponent, 2) == 1,
-       do: {:ok, public_key},
-       else: {:error, :unsupported_key}
-  end
-
-  defp validate_public_key({{:ECPoint, point}, {:namedCurve, curve}} = public_key)
-       when is_binary(point) do
-    if curve in @supported_ec_curves,
-      do: {:ok, public_key},
-      else: {:error, :unsupported_key}
-  end
-
-  defp validate_public_key({point, {:namedCurve, curve}} = public_key)
-       when is_binary(point) do
-    if curve in @supported_ec_curves,
-      do: {:ok, public_key},
-      else: {:error, :unsupported_key}
-  end
-
-  defp validate_public_key(_public_key), do: {:error, :unsupported_key}
-
-  defp rsa_modulus_bits(modulus) do
-    modulus
-    |> :binary.encode_unsigned()
-    |> then(fn <<first, _rest::binary>> = bytes ->
-      byte_size(bytes) * 8 - leading_zero_bits(first)
-    end)
-  end
-
-  defp leading_zero_bits(byte) when byte >= 128, do: 0
-  defp leading_zero_bits(byte) when byte >= 64, do: 1
-  defp leading_zero_bits(byte) when byte >= 32, do: 2
-  defp leading_zero_bits(byte) when byte >= 16, do: 3
-  defp leading_zero_bits(byte) when byte >= 8, do: 4
-  defp leading_zero_bits(byte) when byte >= 4, do: 5
-  defp leading_zero_bits(byte) when byte >= 2, do: 6
-  defp leading_zero_bits(1), do: 7
 
   defp persisted_certificate_attrs(signed, app_id) do
     with {:ok, parsed} <- Certificate.from_pem(signed.certificate),

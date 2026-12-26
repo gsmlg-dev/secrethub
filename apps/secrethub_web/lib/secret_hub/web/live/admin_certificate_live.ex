@@ -97,7 +97,7 @@ defmodule SecretHub.Web.AdminCertificateLive do
 
   @impl true
   def handle_event("view_details", %{"id" => cert_id}, socket) do
-    cert = Repo.get(Certificate, cert_id)
+    cert = admin_certificate(cert_id)
     {:noreply, assign(socket, :selected_cert, cert)}
   end
 
@@ -451,16 +451,27 @@ defmodule SecretHub.Web.AdminCertificateLive do
     |> DateTime.truncate(:second)
   end
 
-  defp revoke_certificate(cert_id) do
-    cert = Repo.get!(Certificate, cert_id)
+  defp admin_certificate(cert_id) do
+    case Ecto.UUID.cast(cert_id) do
+      {:ok, id} -> Repo.get_by(Certificate, id: id, cert_type: :admin_client)
+      :error -> nil
+    end
+  end
 
-    cert
-    |> Certificate.changeset(%{
-      revoked: true,
-      revoked_at: DateTime.utc_now() |> DateTime.truncate(:second),
-      revocation_reason: "Revoked by administrator"
-    })
-    |> Repo.update()
+  defp revoke_certificate(cert_id) do
+    case admin_certificate(cert_id) do
+      %Certificate{} = cert ->
+        cert
+        |> Certificate.changeset(%{
+          revoked: true,
+          revoked_at: DateTime.utc_now() |> DateTime.truncate(:second),
+          revocation_reason: "Revoked by administrator"
+        })
+        |> Repo.update()
+
+      nil ->
+        {:error, :not_found}
+    end
   end
 
   defp format_datetime(nil), do: "N/A"

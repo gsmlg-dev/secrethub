@@ -84,6 +84,14 @@ defmodule SecretHub.Web.PKIController do
               valid_until: DateTime.to_iso8601(cert_record.valid_until)
             })
 
+          {:error, reason}
+          when reason in [
+                 :issuer_not_allowed,
+                 :invalid_leaf_request,
+                 :external_issuer_unavailable
+               ] ->
+            issuance_error(conn, reason)
+
           {:error, reason} ->
             Logger.error("Root CA generation failed: #{inspect(reason)}")
 
@@ -161,6 +169,10 @@ defmodule SecretHub.Web.PKIController do
           valid_from: DateTime.to_iso8601(cert_record.valid_from),
           valid_until: DateTime.to_iso8601(cert_record.valid_until)
         })
+
+      {:error, reason}
+      when reason in [:issuer_not_allowed, :invalid_leaf_request, :external_issuer_unavailable] ->
+        issuance_error(conn, reason)
 
       {:error, reason} ->
         Logger.error("Intermediate CA generation failed: #{inspect(reason)}")
@@ -240,6 +252,14 @@ defmodule SecretHub.Web.PKIController do
               valid_from: DateTime.to_iso8601(cert_record.valid_from),
               valid_until: DateTime.to_iso8601(cert_record.valid_until)
             })
+
+          {:error, reason}
+          when reason in [
+                 :issuer_not_allowed,
+                 :invalid_leaf_request,
+                 :external_issuer_unavailable
+               ] ->
+            issuance_error(conn, reason)
 
           {:error, reason} ->
             Logger.error("CSR signing failed: #{inspect(reason)}")
@@ -461,6 +481,9 @@ defmodule SecretHub.Web.PKIController do
   defp check_not_revoked(%{revoked: true}), do: {:error, :already_revoked}
   defp check_not_revoked(_cert), do: :ok
 
+  defp allow_generic_certificate_revocation(%Certificate{metadata: %{"external_pki" => true}}),
+    do: {:error, :forbidden}
+
   defp allow_generic_certificate_revocation(%Certificate{cert_type: cert_type})
        when cert_type in [:client_auth_client, :client_auth_ca],
        do: {:error, :client_auth_forbidden}
@@ -473,6 +496,17 @@ defmodule SecretHub.Web.PKIController do
   defp do_revoke_certificate(cert, reason), do: CA.revoke_certificate(cert.id, reason)
 
   # Private helper functions
+
+  defp issuance_error(conn, reason) do
+    status =
+      case reason do
+        :issuer_not_allowed -> :forbidden
+        :invalid_leaf_request -> :unprocessable_entity
+        :external_issuer_unavailable -> :service_unavailable
+      end
+
+    conn |> put_status(status) |> json(%{error: reason})
+  end
 
   defp build_ca_opts(params) do
     opts = []

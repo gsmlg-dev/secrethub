@@ -3,6 +3,7 @@ defmodule SecretHub.Core.PKI.Verifier do
   Verification for Core-issued Agent certificates.
   """
 
+  alias SecretHub.Core.PKI.IssuancePolicy
   alias SecretHub.Core.Repo
   alias SecretHub.Shared.Schemas.{Agent, Certificate}
 
@@ -14,6 +15,7 @@ defmodule SecretHub.Core.PKI.Verifier do
          :ok <- verify_not_revoked(stored),
          :ok <- verify_not_expired(stored),
          :ok <- verify_certificate_type(stored),
+         true <- IssuancePolicy.trusted_leaf?(stored),
          :ok <- verify_client_auth(stored),
          %Agent{} = agent <- Repo.get_by(Agent, agent_id: stored.entity_id),
          :ok <- verify_agent_active(agent),
@@ -27,6 +29,7 @@ defmodule SecretHub.Core.PKI.Verifier do
          certificate_fingerprint: stored.fingerprint
        }}
     else
+      false -> {:error, :revoked}
       nil -> {:error, :certificate_not_found}
       {:error, reason} -> {:error, reason}
     end

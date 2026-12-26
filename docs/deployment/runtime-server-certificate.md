@@ -14,9 +14,10 @@ wildcards, paths, or whitespace. The certificate always has `serverAuth` EKU;
 request fields cannot select client EKUs.
 
 Each successful request generates a fresh RSA keypair and leaf certificate with
-the existing issuer's 365-day lifetime. Renewal uses the same operation. The
+a requested 365-day lifetime, capped at the external intermediate's expiration
+when applicable. Renewal uses the same operation. The
 response's `data` contains `certificate_pem`, `private_key_pem`,
-`ca_certificate_pem` (the active signing CA), and `ca_fingerprint`. The response is
+`ca_certificate_pem` (issuer trust material), and `ca_fingerprint`. The response is
 marked `Cache-Control: no-store`. The leaf key is returned once and is not stored
 in the certificate database. The audit event records only the advertised host,
 SANs, leaf serial, and CA fingerprint. If audit logging fails, material is not
@@ -32,6 +33,21 @@ certificate and client CA must match the internal signing CA used for Agent
 runtime issuance. Distribute its public CA certificate out of band for initial
 enrollment trust via `enrollment_ca_path` or system trust. TLS server hostname
 verification remains enabled. See the [Agent deployment guide](agent-deployment-guide.md#configure-the-core-agent-listener).
+
+## External intermediate and trust overlap
+
+With `external_required`, install all of `certificate_pem` in order, leaf
+followed by intermediate. `ca_certificate_pem` contains the active intermediate
+followed by its public root. `ca_fingerprint` identifies the signing
+intermediate. The private key belongs to the server leaf. Legacy and staging
+retain the previous single-certificate response format.
+
+The returned CA bundle covers the new issuer only. During
+[issuer migration](../operator/issuance-paths.md), include any still-required
+legacy or superseded public chains in the listener's client trust file.
+Check the deployed leaf and full chain after restart with the advertised
+hostname and the independently verified root trust. Verify reconnects from
+each Agent cohort before removing old trust.
 
 ## Protected operator request
 

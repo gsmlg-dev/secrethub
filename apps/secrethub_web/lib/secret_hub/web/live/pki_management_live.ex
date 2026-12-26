@@ -7,7 +7,7 @@ defmodule SecretHub.Web.PKIManagementLive do
 
   require Logger
 
-  alias SecretHub.Core.PKI.{CA, Events, ManagedCertificates}
+  alias SecretHub.Core.PKI.{CA, Events, IssuancePolicy, ManagedCertificates}
   alias SecretHub.Core.Vault.SealState
 
   @remove_confirmation_text "I know remove certificate will break everything, I'm sure I want remove it"
@@ -1516,6 +1516,7 @@ defmodule SecretHub.Web.PKIManagementLive do
 
     certificates
     |> Enum.filter(&active_ca?(&1, now))
+    |> IssuancePolicy.signing_candidates()
     |> Enum.sort_by(&(&1.inserted_at || &1.valid_from), {:desc, DateTime})
   end
 

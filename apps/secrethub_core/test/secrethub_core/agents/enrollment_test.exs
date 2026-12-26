@@ -1,7 +1,8 @@
 defmodule SecretHub.Core.Agents.EnrollmentTest do
   use SecretHub.Core.DataCase, async: false
 
-  alias SecretHub.Core.Agents.{ConnectionManager, Enrollment}
+  alias SecretHub.Core.Agents.{CertificateRenewal, ConnectionManager, Enrollment}
+  alias SecretHub.Core.ExternalFixtures
   alias SecretHub.Core.PKI.{CA, CSR, Issuer, Verifier}
   alias SecretHub.Core.Repo
   alias SecretHub.Shared.Crypto.AgentCSRProof
@@ -1014,13 +1015,123 @@ defmodule SecretHub.Core.Agents.EnrollmentTest do
     end
   end
 
-  defp issue_valid_agent_certificate! do
+  @tag :tmp_dir
+  @tag :external_issuance
+  test "external issuer handles host-proved enrollment and renewal, while rotation requires re-enrollment",
+       ctx do
+    fixture = ExternalFixtures.setup_external(ctx)
+    generate_active_ca!()
+    req = ExternalFixtures.candidate(fixture)
+    issuer = ExternalFixtures.activate!(req)
+
+    %{certificate: leaf, cert_der: der, approved: approved} =
+      issue_valid_agent_certificate!(Repo.get!(Certificate, issuer))
+
+    assert leaf.issuer_id == issuer
+    assert {:ok, %{certificate_id: id}} = Verifier.verify_agent_certificate(der)
+    assert id == leaf.id
+
+    agent_id = approved.agent_id
+    Repo.get_by!(Agent, agent_id: agent_id) |> change(status: :active) |> Repo.update!()
+    csr = X509.PrivateKey.new_ec(:secp256r1) |> X509.CSR.new("/CN=renewal") |> X509.CSR.to_pem()
+    assert {:ok, %{issuer_id: ^issuer, id: renewed}} = CertificateRenewal.issue(agent_id, id, csr)
+    assert {:ok, %{id: ^renewed}} = CertificateRenewal.issue(agent_id, id, csr)
+
+    assert {:ok, :ok} =
+             Repo.transaction(fn -> CertificateRenewal.activate_for_join(agent_id, renewed) end)
+
+    next = ExternalFixtures.activate!(ExternalFixtures.candidate(fixture))
+    refute issuer == next
+    assert {:ok, [_, _]} = CA.get_ca_chain_pems(issuer)
+
+    after_rotation =
+      X509.PrivateKey.new_ec(:secp256r1) |> X509.CSR.new("/CN=next") |> X509.CSR.to_pem()
+
+    assert {:error, :issuer_changed} = CertificateRenewal.issue(agent_id, renewed, after_rotation)
+    assert {:error, :issuer_not_allowed} = CA.sign_csr(after_rotation, issuer, :agent_client)
+    assert Repo.get_by!(Agent, agent_id: agent_id).certificate_id == renewed
+    refute Repo.get!(Certificate, renewed).revoked
+  end
+
+  @tag :csr_snapshot
+  test "a stale invalid CSR cannot overwrite completion, reset, or a later approval" do
+    generate_active_ca!()
+    {approved, token, payload} = prepared_submission!(X509.PrivateKey.new_ec(:secp256r1))
+    invalid = Map.put(payload, "csr_pem", "tampered")
+
+    for attrs <- [
+          [status: :certificate_issued],
+          [status: :pending_registered, agent_id: nil],
+          [decision_revision: approved.decision_revision + 1]
+        ] do
+      after_authorization(approved, attrs)
+      assert {:error, :invalid_status} = Enrollment.submit_csr(approved.id, token, invalid)
+      assert_received {:changed, current}
+      assert Repo.get!(AgentEnrollment, approved.id) == current
+      Repo.update!(change(current, Map.take(approved, Keyword.keys(attrs))))
+    end
+  end
+
+  @tag :csr_snapshot
+  test "expiry at the locked check prevents both valid and invalid CSR writes" do
+    generate_active_ca!()
+    {approved, token, payload} = prepared_submission!(X509.PrivateKey.new_ec(:secp256r1))
+
+    for submission <- [payload, Map.put(payload, "csr_pem", "tampered")] do
+      after_authorization(approved, expires_at: DateTime.add(DateTime.utc_now(:second), -1))
+      assert {:error, :expired} = Enrollment.submit_csr(approved.id, token, submission)
+      assert_received {:changed, current}
+      assert Repo.get!(AgentEnrollment, approved.id) == current
+      refute Repo.get_by(Certificate, enrollment_id: approved.id)
+      Repo.update!(change(current, expires_at: approved.expires_at))
+    end
+  end
+
+  @tag :csr_snapshot
+  test "the Agent key profile retains P-521 without broadening App keys" do
+    csr = X509.PrivateKey.new_ec(:secp521r1) |> X509.CSR.new("/CN=agent")
+    assert {:ok, _} = CSR.supported_agent_public_key(csr)
+    assert {:error, :unsupported_key} = CSR.supported_public_key(csr)
+  end
+
+  @tag :csr_snapshot
+  @tag :tmp_dir
+  test "external enrollment rejects a weak TLS key after a valid host proof", ctx do
+    fixture = ExternalFixtures.setup_external(ctx)
+    ExternalFixtures.activate!(ExternalFixtures.candidate(fixture))
+    {approved, token, payload} = prepared_submission!(X509.PrivateKey.new_rsa(1024))
+
+    assert {:error, :csr_invalid} = Enrollment.submit_csr(approved.id, token, payload)
+    assert Repo.get!(AgentEnrollment, approved.id).last_error["reason"] =~ "unsupported_key"
+    refute Repo.get_by(Certificate, enrollment_id: approved.id)
+  end
+
+  # Change the stored decision after the authorization SELECT has returned
+  # its snapshot but before the submission takes its row lock.
+  defp after_authorization(approved, attrs) do
+    handler = make_ref()
+    owner = self()
+
+    :ok =
+      :telemetry.attach(
+        handler,
+        [:secret_hub, :core, :repo, :query],
+        fn _, _, meta, _ ->
+          if self() == owner and meta.query =~ "FROM \"agent_enrollments\"" do
+            :telemetry.detach(handler)
+            send(owner, {:changed, Repo.update!(change(approved, attrs))})
+          end
+        end,
+        nil
+      )
+
+    on_exit(fn -> :telemetry.detach(handler) end)
+  end
+
+  defp prepared_submission!(tls_private_key) do
     ssh_private_key = :public_key.generate_key({:rsa, 2048, 65_537})
     ssh_public_key = public_key_from_private_key(ssh_private_key)
-    tls_private_key = :public_key.generate_key({:rsa, 2048, 65_537})
     fingerprint = CSR.ssh_fingerprint(ssh_public_key)
-
-    ca = generate_active_ca!()
 
     {:ok, %{enrollment: enrollment, pending_token: pending_token}} =
       @pending_attrs
@@ -1039,11 +1150,14 @@ defmodule SecretHub.Core.Agents.EnrollmentTest do
         csr_pem: csr_pem
       })
 
+    {approved, pending_token, %{"csr_pem" => csr_pem, "ssh_proof" => proof}}
+  end
+
+  defp issue_valid_agent_certificate!(ca \\ generate_active_ca!()) do
+    {approved, pending_token, payload} = prepared_submission!(tls_private_key())
+
     {:ok, %{certificate: certificate, enrollment: issued}} =
-      Enrollment.submit_csr(approved.id, pending_token, %{
-        "csr_pem" => csr_pem,
-        "ssh_proof" => proof
-      })
+      Enrollment.submit_csr(approved.id, pending_token, payload)
 
     [{:Certificate, cert_der, :not_encrypted}] =
       :public_key.pem_decode(certificate.certificate_pem)

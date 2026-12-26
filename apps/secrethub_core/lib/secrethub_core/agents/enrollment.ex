@@ -6,6 +6,7 @@ defmodule SecretHub.Core.Agents.Enrollment do
   import Ecto.Query
 
   alias SecretHub.Core.Agents.ConnectionManager
+  alias SecretHub.Core.AuthorizationVersions
   alias SecretHub.Core.Operator.Push.Outbox
   alias SecretHub.Core.PKI
   alias SecretHub.Core.Repo
@@ -80,6 +81,8 @@ defmodule SecretHub.Core.Agents.Enrollment do
   # Distinct registrations for a new fingerprint must also serialize before
   # there is an Agent row to lock.
   def lock_pending(id) do
+    AuthorizationVersions.lock_global()
+
     case Repo.one(from(e in AgentEnrollment, where: e.id == ^id, lock: "FOR UPDATE")) do
       %AgentEnrollment{status: :pending_registered} = enrollment ->
         fp = enrollment.ssh_host_key_fingerprint
@@ -157,8 +160,13 @@ defmodule SecretHub.Core.Agents.Enrollment do
   def submit_csr(enrollment_id, pending_token, payload) do
     with {:ok, enrollment} <- authorize(enrollment_id, pending_token),
          :ok <- verify_not_expired(enrollment),
-         :ok <- verify_status(enrollment, [:approved_waiting_for_csr, :csr_invalid]),
-         {:ok, csr_pem, proof} <- csr_submission(payload),
+         :ok <- verify_status(enrollment, [:approved_waiting_for_csr, :csr_invalid]) do
+      submit_authorized_csr(enrollment, payload)
+    end
+  end
+
+  defp submit_authorized_csr(enrollment, payload) do
+    with {:ok, csr_pem, proof} <- csr_submission(payload),
          {:ok, ssh_host_public_key} <- decode_enrollment_ssh_public_key(enrollment),
          :ok <- verify_enrollment_host_fingerprint(enrollment, ssh_host_public_key),
          :ok <- verify_csr_proof(enrollment, ssh_host_public_key, csr_pem, proof),
@@ -183,7 +191,7 @@ defmodule SecretHub.Core.Agents.Enrollment do
         {:error, reason}
 
       {:error, reason} ->
-        mark_csr_invalid(enrollment_id, reason)
+        mark_csr_invalid(enrollment, reason)
     end
   end
 
@@ -199,12 +207,14 @@ defmodule SecretHub.Core.Agents.Enrollment do
       |> Repo.update()
       |> case do
         {:ok, _} ->
+          chain = ca_chain_pem()
+
           {:ok,
            %{
              trusted_websocket_endpoint: endpoint,
              expected_core_server_name: server_name,
-             core_ca_cert_pem: ca_chain_pem(),
-             core_ca_fingerprint: ca_fingerprint(),
+             core_ca_cert_pem: chain,
+             core_ca_fingerprint: ca_fingerprint(chain),
              heartbeat_interval_ms: 30_000,
              connect_timeout_ms: 10_000
            }}
@@ -338,8 +348,9 @@ defmodule SecretHub.Core.Agents.Enrollment do
         entity_id: ^agent_id,
         revoked: false,
         valid_until: valid_until
-      } ->
-        if DateTime.compare(valid_until, now()) == :gt do
+      } = certificate ->
+        if DateTime.compare(valid_until, now()) == :gt and
+             PKI.IssuancePolicy.trusted_leaf?(certificate) do
           :ok
         else
           {:error, :runtime_not_connected}
@@ -393,31 +404,62 @@ defmodule SecretHub.Core.Agents.Enrollment do
   end
 
   defp issue_certificate(enrollment, csr_pem, csr) do
+    # Keep the activation lock through both certificate insertion and Agent
+    # binding. A concurrent reset or second submission must not issue a leaf.
+    Repo.transact(fn ->
+      AuthorizationVersions.lock_global()
+
+      with {:ok, current} <- lock_submission(enrollment),
+           {:ok, submitted} <- record_csr(current, csr_pem),
+           {:ok, certificate} <- PKI.Issuer.issue_agent_certificate_from_csr(submitted, csr),
+           {:ok, _agent} <- bind_agent_certificate(current.agent_id, certificate.id, current.id) do
+        mark_certificate_issued(submitted, certificate)
+      end
+    end)
+    |> case do
+      {:ok, _} = ok -> ok
+      {:error, reason} = error when reason in [:invalid_status, :expired] -> error
+      {:error, :unsupported_key} -> mark_csr_invalid(enrollment, :unsupported_key)
+      {:error, reason} -> mark_certificate_issue_failed(enrollment, csr_pem, reason)
+    end
+  end
+
+  defp lock_submission(enrollment) do
+    case Repo.one(from(e in AgentEnrollment, where: e.id == ^enrollment.id, lock: "FOR UPDATE")) do
+      %AgentEnrollment{status: status} = current
+      when status in [:approved_waiting_for_csr, :csr_invalid] ->
+        with :ok <- verify_not_expired(current),
+             :ok <- verify_submission_snapshot(current, enrollment) do
+          {:ok, current}
+        end
+
+      _ ->
+        {:error, :invalid_status}
+    end
+  end
+
+  # Bind both the signed challenge and the authorization decision. A presence
+  # heartbeat may change updated_at without invalidating the submission.
+  defp verify_submission_snapshot(current, authorized) do
+    fields = [
+      :agent_id,
+      :decision_revision,
+      :pending_token_hash,
+      :required_csr_fields,
+      :ssh_host_key_fingerprint,
+      :ssh_host_public_key,
+      :expires_at
+    ]
+
+    if Map.take(current, fields) == Map.take(authorized, fields),
+      do: :ok,
+      else: {:error, :invalid_status}
+  end
+
+  defp record_csr(enrollment, csr_pem) do
     enrollment
     |> AgentEnrollment.changeset(%{status: :csr_submitted, csr_pem: csr_pem, last_error: nil})
     |> Repo.update()
-    |> case do
-      {:ok, updated} -> issue_and_bind_certificate(updated, csr)
-      error -> error
-    end
-  end
-
-  defp issue_and_bind_certificate(enrollment, csr) do
-    case PKI.Issuer.issue_agent_certificate_from_csr(enrollment, csr) do
-      {:ok, certificate} -> bind_issued_certificate(enrollment, certificate)
-      {:error, reason} -> mark_certificate_issue_failed(enrollment, reason)
-    end
-  end
-
-  defp bind_issued_certificate(enrollment, certificate) do
-    case bind_agent_certificate(enrollment.agent_id, certificate.id, enrollment.id) do
-      {:ok, _agent} ->
-        mark_certificate_issued(enrollment, certificate)
-
-      {:error, reason} ->
-        Repo.delete(certificate)
-        mark_certificate_issue_failed(enrollment, reason)
-    end
   end
 
   defp mark_certificate_issued(enrollment, certificate) do
@@ -466,32 +508,35 @@ defmodule SecretHub.Core.Agents.Enrollment do
     end
   end
 
-  defp mark_certificate_issue_failed(enrollment, reason) do
-    enrollment
-    |> AgentEnrollment.changeset(%{
+  defp mark_certificate_issue_failed(enrollment, csr_pem, reason) do
+    attrs = %{
       status: :certificate_issue_failed,
+      csr_pem: csr_pem,
       last_error: %{"reason" => inspect(reason)}
-    })
-    |> Repo.update()
+    }
 
-    {:error, {:certificate_issue_failed, reason}}
+    record_submission_failure(enrollment, attrs, {:certificate_issue_failed, reason})
   end
 
-  defp mark_csr_invalid(enrollment_id, reason) do
-    case Repo.get(AgentEnrollment, enrollment_id) do
-      %AgentEnrollment{} = enrollment ->
-        enrollment
-        |> AgentEnrollment.changeset(%{
-          status: :csr_invalid,
-          last_error: %{"reason" => "CSR invalid: #{inspect(reason)}"}
-        })
-        |> Repo.update()
+  defp mark_csr_invalid(enrollment, reason) do
+    attrs = %{
+      status: :csr_invalid,
+      last_error: %{"reason" => "CSR invalid: #{inspect(reason)}"}
+    }
 
-      nil ->
-        :ok
+    record_submission_failure(enrollment, attrs, :csr_invalid)
+  end
+
+  defp record_submission_failure(enrollment, attrs, reason) do
+    Repo.transact(fn ->
+      with {:ok, current} <- lock_submission(enrollment) do
+        current |> AgentEnrollment.changeset(attrs) |> Repo.update()
+      end
+    end)
+    |> case do
+      {:ok, _} -> {:error, reason}
+      {:error, _} = error -> error
     end
-
-    {:error, :csr_invalid}
   end
 
   defp csr_submission(%{"csr_pem" => csr_pem, "ssh_proof" => proof}) when is_map(proof),
@@ -942,10 +987,6 @@ defmodule SecretHub.Core.Agents.Enrollment do
     end
   end
 
-  defp ca_fingerprint do
-    case ca_chain_pem() do
-      nil -> nil
-      pem -> :crypto.hash(:sha256, pem) |> Base.encode16(case: :lower)
-    end
-  end
+  defp ca_fingerprint(nil), do: nil
+  defp ca_fingerprint(pem), do: :crypto.hash(:sha256, pem) |> Base.encode16(case: :lower)
 end

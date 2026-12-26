@@ -5,19 +5,11 @@ defmodule SecretHub.Core.Agents.CertificateRenewal do
 
   import Ecto.Query
 
-  alias SecretHub.Core.{Audit, Repo}
-  alias SecretHub.Core.PKI.{CSR, Issuer}
+  alias SecretHub.Core.{Audit, AuthorizationVersions, Repo}
+  alias SecretHub.Core.PKI.{CSR, IssuancePolicy, Issuer}
   alias SecretHub.Shared.Schemas.{Agent, AgentEnrollment, Certificate}
 
   @max_csr_bytes 16_384
-  @min_rsa_modulus Integer.pow(2, 2_047)
-  @max_rsa_modulus Integer.pow(2, 4_096) - 1
-  @curves [
-    {1, 2, 840, 10_045, 3, 1, 7},
-    {1, 3, 132, 0, 34},
-    {1, 3, 132, 0, 35}
-  ]
-
   @doc "Issues or replays a replacement certificate for the authenticated current leaf."
   def issue(agent_id, certificate_id, csr_pem)
       when is_binary(csr_pem) and byte_size(csr_pem) <= @max_csr_bytes do
@@ -29,6 +21,8 @@ defmodule SecretHub.Core.Agents.CertificateRenewal do
   def issue(_agent_id, _certificate_id, _csr_pem), do: {:error, :invalid_csr}
 
   defp issue_transaction(agent_id, certificate_id, csr) do
+    AuthorizationVersions.lock_global()
+
     with {:ok, %Agent{status: status} = agent} <- lock_agent(agent_id),
          true <- status in [:active, :trusted_connected],
          {:ok, previous, enrollment} <- current_binding(agent, certificate_id),
@@ -45,6 +39,8 @@ defmodule SecretHub.Core.Agents.CertificateRenewal do
   @doc "Activates a staged leaf inside the transaction that admits its mTLS runtime join."
   def activate_for_join(agent_id, certificate_id) do
     unless Repo.in_transaction?(), do: raise(ArgumentError, "caller-owned transaction required")
+
+    AuthorizationVersions.lock_global()
 
     with {:ok, agent} <- lock_agent(agent_id) do
       if agent.certificate_id == certificate_id do
@@ -139,7 +135,12 @@ defmodule SecretHub.Core.Agents.CertificateRenewal do
          replacement.enrollment_id == enrollment.id and
          replacement.issuer_id == previous.issuer_id and
          replacement.ssh_host_key_fingerprint == enrollment.ssh_host_key_fingerprint do
-      verify_valid_leaf(replacement)
+      with :ok <- verify_valid_leaf(replacement),
+           {:ok, _} <- IssuancePolicy.with_issuer(:renewal, previous.issuer_id, &{:ok, &1}) do
+        :ok
+      else
+        _ -> {:error, :runtime_not_authorized}
+      end
     else
       {:error, :runtime_not_authorized}
     end
@@ -149,7 +150,8 @@ defmodule SecretHub.Core.Agents.CertificateRenewal do
     now = DateTime.utc_now()
 
     if DateTime.compare(certificate.valid_from, now) != :gt and
-         DateTime.compare(certificate.valid_until, now) == :gt do
+         DateTime.compare(certificate.valid_until, now) == :gt and
+         IssuancePolicy.trusted_leaf?(certificate) do
       :ok
     else
       {:error, :runtime_not_authorized}
@@ -171,18 +173,12 @@ defmodule SecretHub.Core.Agents.CertificateRenewal do
 
   defp parse_csr(pem) do
     with {:ok, csr} <- CSR.parse(pem),
-         true <- supported_key?(X509.CSR.public_key(csr)) do
+         {:ok, _} <- CSR.supported_agent_public_key(csr) do
       {:ok, csr}
     else
       _ -> {:error, :invalid_csr}
     end
   end
-
-  defp supported_key?({:RSAPublicKey, modulus, _exponent}),
-    do: modulus in @min_rsa_modulus..@max_rsa_modulus
-
-  defp supported_key?({{:ECPoint, _}, {:namedCurve, curve}}), do: curve in @curves
-  defp supported_key?(_key), do: false
 
   defp verify_new_key(key, previous, enrollment) do
     if key == public_key(previous) or

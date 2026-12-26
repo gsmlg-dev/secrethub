@@ -3,7 +3,7 @@ defmodule SecretHub.Core.PKI.Issuer do
   Agent certificate issuance from approved CSRs.
   """
 
-  alias SecretHub.Core.PKI.RootCA
+  alias SecretHub.Core.PKI.{CA, CSR, IssuancePolicy, RootCA}
   alias SecretHub.Core.Repo
   alias SecretHub.Core.Vault.SealState
   alias SecretHub.Shared.Crypto.Encryption
@@ -14,13 +14,11 @@ defmodule SecretHub.Core.PKI.Issuer do
   @default_agent_certificate_max_ttl_seconds 90 * 24 * 60 * 60
 
   def active_signing_ca do
-    with {:ok, ca, _ca_key} <- active_signing_ca_with_key() do
-      {:ok, ca}
-    end
+    with_signing_ca(:lookup, nil, fn ca, _ -> {:ok, ca} end)
   end
 
   def issue_server_certificate(common_name, dns_names) do
-    with {:ok, ca, ca_key} <- active_signing_ca_with_key() do
+    with_signing_ca(:server, nil, fn ca, ca_key ->
       private_key = X509.PrivateKey.new_rsa(2048)
 
       cert =
@@ -33,24 +31,52 @@ defmodule SecretHub.Core.PKI.Issuer do
             subject_alt_name: Extension.subject_alt_name(server_subject_alt_names(dns_names)),
             ext_key_usage: Extension.ext_key_usage([:serverAuth])
           ],
-          validity: 365
+          validity: IssuancePolicy.validity(ca, 365)
         )
 
-      {:ok,
-       %{
-         certificate_pem: X509.Certificate.to_pem(cert),
-         private_key_pem: X509.PrivateKey.to_pem(private_key),
-         ca_certificate_pem: ca.certificate_pem,
-         ca_fingerprint: ca.fingerprint
-       }}
+      with {:ok, leaf, trust} <- server_chain(cert, ca) do
+        {:ok,
+         %{
+           certificate_pem: leaf,
+           private_key_pem: X509.PrivateKey.to_pem(private_key),
+           ca_certificate_pem: trust,
+           ca_fingerprint: ca.fingerprint
+         }}
+      end
+    end)
+  end
+
+  defp server_chain(cert, %Certificate{metadata: %{"external_pki" => true}} = ca) do
+    case CA.get_ca_chain_pems(ca) do
+      {:ok, [intermediate, root]} ->
+        {:ok, X509.Certificate.to_pem(cert) <> intermediate, intermediate <> root}
+
+      _ ->
+        {:error, :no_active_ca}
     end
   end
 
+  defp server_chain(cert, ca) do
+    {:ok, X509.Certificate.to_pem(cert), ca.certificate_pem}
+  end
+
   def issue_agent_certificate_from_csr(enrollment, csr, previous_certificate \\ nil) do
-    with {:ok, ca, ca_key} <- active_signing_ca_with_key(previous_certificate),
-         cert <- build_certificate(enrollment, csr, ca, ca_key),
-         cert_pem <- X509.Certificate.to_pem(cert),
-         {:ok, attrs} <- Certificate.from_pem(cert_pem) do
+    with_signing_ca(:agent, previous_certificate, fn ca, ca_key ->
+      with {:ok, public_key} <- agent_public_key(ca, csr) do
+        cert = build_certificate(enrollment, public_key, ca, ca_key)
+        cert_pem = X509.Certificate.to_pem(cert)
+        insert_certificate(cert_pem, ca, enrollment, previous_certificate)
+      end
+    end)
+  end
+
+  defp agent_public_key(%Certificate{metadata: %{"external_pki" => true}}, csr),
+    do: CSR.supported_agent_public_key(csr)
+
+  defp agent_public_key(_legacy, csr), do: {:ok, X509.CSR.public_key(csr)}
+
+  defp insert_certificate(cert_pem, ca, enrollment, previous_certificate) do
+    with {:ok, attrs} <- Certificate.from_pem(cert_pem) do
       %Certificate{}
       |> Certificate.changeset(%{
         serial_number: attrs.serial_number,
@@ -89,15 +115,31 @@ defmodule SecretHub.Core.PKI.Issuer do
     end
   end
 
-  defp active_signing_ca_with_key(previous_certificate \\ nil) do
-    with {:ok, ca} <- RootCA.active_ca(),
-         :ok <- verify_renewal_issuer(ca, previous_certificate),
-         {:ok, ca_key} <- decrypt_private_key(ca.private_key_encrypted) do
-      {:ok, ca, ca_key}
-    else
-      {:error, :no_active_ca} -> {:error, :no_active_ca}
-      {:error, :issuer_changed} -> {:error, :issuer_changed}
-      {:error, _reason} -> {:error, :ca_private_key_unavailable}
+  defp with_signing_ca(purpose, previous, sign) do
+    result =
+      IssuancePolicy.with_signer(purpose, nil, fn selected, key ->
+        with {:ok, ca} <- selected_ca(selected),
+             :ok <- verify_renewal_issuer(ca, previous),
+             {:ok, ca_key} <- signing_key(ca, key) do
+          sign.(ca, ca_key)
+        end
+      end)
+
+    case result do
+      {:error, :external_issuer_unavailable} -> {:error, :no_active_ca}
+      other -> other
+    end
+  end
+
+  defp selected_ca(nil), do: RootCA.active_ca()
+  defp selected_ca(ca), do: {:ok, ca}
+
+  defp signing_key(_ca, key) when not is_nil(key), do: {:ok, key}
+
+  defp signing_key(ca, nil) do
+    case decrypt_private_key(ca.private_key_encrypted) do
+      {:ok, key} -> {:ok, key}
+      _ -> {:error, :ca_private_key_unavailable}
     end
   end
 
@@ -106,7 +148,7 @@ defmodule SecretHub.Core.PKI.Issuer do
   defp verify_renewal_issuer(%Certificate{id: id}, %Certificate{issuer_id: id}), do: :ok
   defp verify_renewal_issuer(_ca, _previous_certificate), do: {:error, :issuer_changed}
 
-  defp build_certificate(enrollment, csr, ca, ca_key) do
+  defp build_certificate(enrollment, public_key, ca, ca_key) do
     san_uri =
       enrollment.required_csr_fields
       |> get_in(["san", "uri"])
@@ -127,12 +169,12 @@ defmodule SecretHub.Core.PKI.Issuer do
     ]
 
     X509.Certificate.new(
-      X509.CSR.public_key(csr),
+      public_key,
       "/O=SecretHub Agents/CN=#{enrollment.agent_id}",
       X509.Certificate.from_pem!(ca.certificate_pem),
       ca_key,
       extensions: extensions,
-      validity: validity_days()
+      validity: IssuancePolicy.validity(ca, validity_days())
     )
   end
 

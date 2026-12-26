@@ -40,8 +40,7 @@ defmodule SecretHub.Agent.CertVerifier do
     certificates = for {:Certificate, der, :not_encrypted} <- entries, do: der
 
     if certificates != [] and length(certificates) == length(entries) do
-      Enum.each(certificates, &X509.Certificate.from_der!/1)
-      {:ok, certificates}
+      {:ok, certificates |> Enum.uniq() |> Enum.map(&X509.Certificate.from_der!/1)}
     else
       {:error, "CA_UNAVAILABLE"}
     end
@@ -66,12 +65,7 @@ defmodule SecretHub.Agent.CertVerifier do
              :ext_key_usage,
              :ExtKeyUsageSyntax
            ),
-         {:ok, _} <-
-           :public_key.pkix_path_validation(
-             List.last(chain),
-             Enum.reverse(Enum.drop(chain, -1)) ++ [der],
-             []
-           ),
+         true <- trusted_path?(certificate, chain, []),
          public_key = X509.Certificate.public_key(certificate),
          {:ok, _} <- UDSAuth.algorithm(public_key) do
       {:ok,
@@ -85,6 +79,50 @@ defmodule SecretHub.Agent.CertVerifier do
     end
   rescue
     _ -> {:error, "INVALID_CERTIFICATE"}
+  end
+
+  # Enrollment can contain several roots and successive intermediates with
+  # identical subjects. Follow only signed links from the configured bundle.
+  # Removing each candidate from its branch also terminates cyclic chains.
+  defp trusted_path?(certificate, bundle, path) do
+    Enum.any?(bundle, fn issuer ->
+      signed_by?(certificate, issuer) and
+        validate_path(issuer, bundle, [certificate | path])
+    end)
+  end
+
+  defp signed_by?(certificate, issuer) do
+    :public_key.pkix_is_issuer(certificate, issuer) and
+      :public_key.pkix_verify(
+        X509.Certificate.to_der(certificate),
+        X509.Certificate.public_key(issuer)
+      )
+  rescue
+    _ -> false
+  end
+
+  defp validate_path(issuer, bundle, path) do
+    if :public_key.pkix_is_self_signed(issuer) and signed_by?(issuer, issuer) do
+      valid_anchor?(issuer) and
+        match?({:ok, _}, :public_key.pkix_path_validation(issuer, path, []))
+    else
+      trusted_path?(issuer, List.delete(bundle, issuer), path)
+    end
+  rescue
+    _ -> false
+  end
+
+  # OTP treats the anchor as trusted input, outside the validated path.
+  defp valid_anchor?(issuer) do
+    {:Validity, first, last} = X509.Certificate.validity(issuer)
+    now = DateTime.utc_now()
+
+    match?(
+      {:Extension, _, true, {:BasicConstraints, true, _}},
+      X509.Certificate.extension(issuer, :basic_constraints)
+    ) and :keyCertSign in extension_values(issuer, :key_usage, :KeyUsage) and
+      DateTime.compare(now, X509.DateTime.to_datetime(first)) != :lt and
+      DateTime.compare(now, X509.DateTime.to_datetime(last)) == :lt
   end
 
   defp extension_values(certificate, type, der_type) do
