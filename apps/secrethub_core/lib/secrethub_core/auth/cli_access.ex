@@ -1,6 +1,6 @@
 defmodule SecretHub.Core.Auth.CliAccess do
   @moduledoc """
-  Browser-approved CLI login flow.
+  Operator-approved CLI login flow.
 
   The CLI creates a pending request and shows the short user code to the
   operator. An admin approves the request with an AppRole, and the CLI polling
@@ -10,7 +10,7 @@ defmodule SecretHub.Core.Auth.CliAccess do
   import Ecto.Query
 
   alias SecretHub.Core.{Audit, Repo}
-  alias SecretHub.Core.Auth.AppRole
+  alias SecretHub.Core.Auth.{AppRole, CliGrant}
   alias SecretHub.Shared.Schemas.{CliAccessRequest, Role}
 
   @ttl_seconds 10 * 60
@@ -69,94 +69,135 @@ defmodule SecretHub.Core.Auth.CliAccess do
   @spec approve_request(String.t(), String.t(), String.t()) ::
           {:ok, CliAccessRequest.t()} | {:error, atom()}
   def approve_request(id, role_id, approved_by) do
-    with {:ok, request} <- get_request(id),
-         :ok <- ensure_pending(request),
-         :ok <- ensure_not_expired(request),
-         {:ok, role} <- get_approle(role_id) do
+    mutate(id, fn request ->
+      with :ok <- ensure_pending(request),
+           {:ok, role} <- get_approle(role_id) do
+        approve(request, role, approved_by, nil)
+      end
+    end)
+  end
+
+  @doc false
+  def approve_mobile(id, role_ref, actor) do
+    mutate(id, fn request ->
+      with :ok <- ensure_pending(request),
+           {:ok, grant} <- CliGrant.by_ref(role_ref, true) do
+        approve(request, grant.role, actor, grant.digest)
+      end
+    end)
+  end
+
+  defp approve(request, role, actor, digest) do
+    with :ok <- ensure_not_expired(request) do
       request
       |> CliAccessRequest.changeset(%{
         status: :approved,
         role_id: role.role_id,
-        approved_by: approved_by,
+        approved_by: actor,
         approved_at: now()
       })
+      |> Ecto.Changeset.put_change(:approval_digest, digest)
       |> Repo.update()
     end
   end
 
-  @doc """
-  Rejects a pending CLI access request.
-  """
+  @doc "Rejects an unexpired pending CLI request."
   @spec reject_request(String.t(), String.t()) :: {:ok, CliAccessRequest.t()} | {:error, atom()}
   def reject_request(id, rejected_by) do
-    with {:ok, request} <- get_request(id),
-         :ok <- ensure_pending(request) do
-      request
-      |> CliAccessRequest.changeset(%{
-        status: :rejected,
-        rejected_by: rejected_by,
-        rejected_at: now()
-      })
-      |> Repo.update()
-    end
+    mutate(id, fn request ->
+      with :ok <- ensure_pending(request),
+           :ok <- ensure_not_expired(request) do
+        request
+        |> CliAccessRequest.changeset(%{
+          status: :rejected,
+          rejected_by: rejected_by,
+          rejected_at: now()
+        })
+        |> Repo.update()
+      end
+    end)
   end
 
-  @doc """
-  Revokes a visible CLI access request and invalidates tokens issued from it.
-  """
+  @doc "Revokes a visible request and invalidates tokens issued from it."
   @spec revoke_request(String.t(), String.t()) :: {:ok, CliAccessRequest.t()} | {:error, term()}
   def revoke_request(id, revoked_by) do
-    with {:ok, request} <- get_request(id),
-         :ok <- ensure_revokeable(request) do
-      request
-      |> CliAccessRequest.changeset(%{
-        status: :revoked,
-        revoked_by: revoked_by,
-        revoked_at: now()
-      })
-      |> Repo.update()
-      |> case do
-        {:ok, revoked} ->
-          audit_revocation(revoked, revoked_by)
-          {:ok, revoked}
+    mutate(id, &revoke_locked(&1, revoked_by))
+  end
 
-        error ->
-          error
+  defp revoke_locked(request, revoked_by) do
+    changes = %{status: :revoked, revoked_by: revoked_by, revoked_at: now()}
+
+    with :ok <- ensure_revokeable(request),
+         {:ok, revoked} <- Repo.update(CliAccessRequest.changeset(request, changes)) do
+      case audit_revocation(revoked, revoked_by) do
+        {:ok, _} -> {:ok, revoked}
+        _ -> Repo.rollback(:audit_unavailable)
       end
     end
   end
 
-  @doc """
-  Polls a CLI request by request id.
-  """
+  # All changes including Web actions and expiry-on-poll take this same row
+  # lock before checking the current state and the clock.
+  defp mutate(id, action) do
+    case Ecto.UUID.cast(id) do
+      {:ok, ^id} -> transact(fn -> mutate_locked(id, action) end)
+      _ -> {:error, :not_found}
+    end
+  end
+
+  defp mutate_locked(id, action) do
+    case Repo.one(from(r in CliAccessRequest, where: r.id == ^id, lock: "FOR UPDATE")) do
+      nil -> {:error, :not_found}
+      request -> action.(request)
+    end
+  end
+
+  defp transact(action) do
+    case Repo.transaction(action) do
+      {:ok, result} -> result
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @doc "Polls using the private claim identifier."
   @spec poll_request(String.t()) ::
           {:pending, CliAccessRequest.t()}
           | {:approved, map()}
           | {:error, atom()}
   def poll_request(request_id) do
-    case Repo.get_by(CliAccessRequest, request_id: request_id) do
-      nil ->
+    case Ecto.UUID.cast(request_id) do
+      {:ok, ^request_id} ->
+        transact(fn ->
+          from(r in CliAccessRequest, where: r.request_id == ^request_id, lock: "FOR UPDATE")
+          |> Repo.one(log: false)
+          |> poll_locked()
+        end)
+
+      _ ->
         {:error, :not_found}
-
-      %{status: :pending} = request ->
-        pending_response(request)
-
-      %{status: :approved} = request ->
-        approved_response(request)
-
-      %{status: :rejected} ->
-        {:error, :rejected}
-
-      %{status: :consumed} ->
-        {:error, :already_consumed}
-
-      %{status: :expired} ->
-        {:error, :expired}
-
-      %{status: :revoked} ->
-        {:error, :revoked}
     end
   end
+
+  defp poll_locked(nil), do: {:error, :not_found}
+  defp poll_locked(%{status: :revoked}), do: {:error, :revoked}
+  defp poll_locked(%{status: :consumed}), do: {:error, :already_consumed}
+  defp poll_locked(%{consumed_at: t}) when not is_nil(t), do: {:error, :already_consumed}
+
+  defp poll_locked(%{status: status} = request) when status in [:pending, :approved] do
+    cond do
+      expired?(request) ->
+        expire_request(request)
+        {:error, :expired}
+
+      status == :pending ->
+        {:pending, request}
+
+      true ->
+        issue_and_consume(request)
+    end
+  end
+
+  defp poll_locked(request), do: {:error, request.status}
 
   defp create_request(_metadata, _source_ip, 0), do: {:error, :user_code_collision}
 
@@ -172,7 +213,7 @@ defmodule SecretHub.Core.Auth.CliAccess do
 
     %CliAccessRequest{}
     |> CliAccessRequest.changeset(attrs)
-    |> Repo.insert()
+    |> Repo.insert(log: false)
     |> case do
       {:ok, request} ->
         {:ok, request}
@@ -186,73 +227,29 @@ defmodule SecretHub.Core.Auth.CliAccess do
     end
   end
 
-  defp pending_response(request) do
-    if expired?(request) do
-      expire_request(request)
-      {:error, :expired}
-    else
-      {:pending, request}
-    end
-  end
-
-  defp approved_response(%{consumed_at: consumed_at}) when not is_nil(consumed_at) do
-    {:error, :already_consumed}
-  end
-
-  defp approved_response(request) do
-    if expired?(request) do
-      expire_request(request)
-      {:error, :expired}
-    else
-      case Repo.transaction(fn -> approved_response_locked(request.id) end) do
-        {:ok, {:approved, token_response}} -> {:approved, token_response}
-        {:ok, {:error, reason}} -> {:error, reason}
-        {:error, reason} -> {:error, reason}
-      end
-    end
-  end
-
-  defp approved_response_locked(id) do
-    request =
-      from(r in CliAccessRequest, where: r.id == ^id, lock: "FOR UPDATE")
-      |> Repo.one()
-
-    cond do
-      is_nil(request) ->
-        {:error, :not_found}
-
-      request.status == :consumed ->
-        {:error, :already_consumed}
-
-      not is_nil(request.consumed_at) ->
-        {:error, :already_consumed}
-
-      request.status == :revoked ->
-        {:error, :revoked}
-
-      expired?(request) ->
-        expire_request(request)
-        {:error, :expired}
-
-      request.status != :approved ->
-        {:error, request.status}
-
-      true ->
-        issue_and_consume(request)
-    end
-  end
-
   defp issue_and_consume(request) do
-    with {:ok, token_response} <-
-           AppRole.issue_token_for_role(request.role_id, "cli_access", %{
-             cli_access_request_id: request.id
-           }),
+    with {:ok, metadata} <- token_metadata(request),
+         :ok <- ensure_not_expired(request),
+         {:ok, token_response} <-
+           AppRole.issue_token_for_role(request.role_id, "cli_access", metadata),
+         :ok <- ensure_not_expired(request),
          {:ok, _request} <- consume_request(request) do
       {:approved, token_response}
     else
       {:error, "Role not found"} -> {:error, :role_not_found}
       {:error, "Role disabled"} -> {:error, :role_disabled}
+      {:error, :grant_changed} -> {:error, :grant_changed}
+      {:error, :expired} -> Repo.rollback(:expired)
       {:error, _changeset} -> Repo.rollback(:consume_failed)
+    end
+  end
+
+  defp token_metadata(%{approval_digest: nil} = request),
+    do: {:ok, %{cli_access_request_id: request.id}}
+
+  defp token_metadata(request) do
+    with {:ok, grant} <- CliGrant.current(request) do
+      {:ok, %{cli_access_request_id: request.id, cli_approval_digest: grant.digest}}
     end
   end
 
@@ -266,13 +263,6 @@ defmodule SecretHub.Core.Auth.CliAccess do
     request
     |> CliAccessRequest.changeset(%{status: :expired})
     |> Repo.update()
-  end
-
-  defp get_request(id) do
-    case Repo.get(CliAccessRequest, id) do
-      nil -> {:error, :not_found}
-      request -> {:ok, request}
-    end
   end
 
   defp ensure_pending(%{status: :pending}), do: :ok
@@ -298,7 +288,12 @@ defmodule SecretHub.Core.Auth.CliAccess do
   end
 
   defp get_approle(role_id) do
-    case Repo.get_by(Role, role_id: role_id, auth_type: "approle", enabled: true) do
+    case Repo.one(
+           from(r in Role,
+             where: r.role_id == ^role_id and r.auth_type == "approle" and r.enabled,
+             lock: "FOR SHARE"
+           )
+         ) do
       nil -> {:error, :role_not_found}
       role -> {:ok, role}
     end

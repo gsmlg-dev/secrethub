@@ -24,6 +24,7 @@ defmodule SecretHub.Core.Auth.AppRole do
   import Ecto.Query
 
   alias SecretHub.Core.{Audit, Repo}
+  alias SecretHub.Core.Auth.CliGrant
   alias SecretHub.Shared.Schemas.{CliAccessRequest, Role}
 
   # 10 minutes in seconds
@@ -374,6 +375,7 @@ defmodule SecretHub.Core.Auth.AppRole do
           role_name: role.role_name,
           source_ip: source_ip
         })
+        |> require_mobile_audit(token_metadata)
 
         {:ok,
          %{
@@ -432,7 +434,8 @@ defmodule SecretHub.Core.Auth.AppRole do
     |> Enum.uniq()
   end
 
-  defp role_policies(role) do
+  @doc false
+  def role_policies(role) do
     metadata_policies = Map.get(role.metadata || %{}, "policies")
 
     cond do
@@ -659,6 +662,12 @@ defmodule SecretHub.Core.Auth.AppRole do
       String.ends_with?(event_type, "issued")
   end
 
+  # The claim and renewal both run inside the request lock transaction.
+  # A failed audit must not consume the claim or release a replacement token.
+  defp require_mobile_audit({:ok, _}, _), do: :ok
+  defp require_mobile_audit(_, %{cli_approval_digest: _}), do: Repo.rollback(:audit_unavailable)
+  defp require_mobile_audit(_, _), do: :ok
+
   @doc """
   Generate a new secret ID for a role.
 
@@ -677,11 +686,23 @@ defmodule SecretHub.Core.Auth.AppRole do
   """
   @spec verify_token(String.t()) :: {:ok, map()} | {:error, String.t()}
   def verify_token(token) do
+    verified(token, fn payload, _ -> {:ok, payload} end)
+  end
+
+  @doc "Authenticates and returns exactly the policy rows checked against a mobile grant."
+  def verify_for_access(token) do
+    verified(token, fn payload, grant ->
+      rows = if grant, do: grant.policies, else: CliGrant.resolve(payload[:policies])
+      {:ok, payload, rows}
+    end)
+  end
+
+  defp verified(token, action) do
     case Phoenix.Token.verify(SecretHub.Web.Endpoint, "approle_auth", token,
            max_age: @token_ttl_seconds
          ) do
       {:ok, payload} ->
-        verify_cli_access_payload(payload)
+        verify_cli_access_payload(payload, action)
 
       {:error, :expired} ->
         {:error, "Token has expired"}
@@ -698,14 +719,20 @@ defmodule SecretHub.Core.Auth.AppRole do
           {:ok, %{token: String.t(), policies: list(), role_name: String.t(), ttl: pos_integer()}}
           | {:error, String.t()}
   def renew_token(token) do
-    with {:ok, payload} <- verify_token(token),
-         {:ok, role} <- get_token_role(payload) do
+    verified(token, &renew_verified/2)
+  end
+
+  defp renew_verified(payload, grant) do
+    current = if grant, do: {:ok, grant.role}, else: get_token_role(payload)
+
+    with {:ok, role} <- current do
       policies = role_policies(role)
       renewed_token = generate_auth_token(role, renewal_token_metadata(payload))
 
       audit_event("approle_token_renewed", role.role_id, %{
         role_name: role.role_name
       })
+      |> require_mobile_audit(payload)
 
       {:ok,
        %{
@@ -727,24 +754,55 @@ defmodule SecretHub.Core.Auth.AppRole do
     end
   end
 
-  defp verify_cli_access_payload(payload) do
+  defp verify_cli_access_payload(payload, action) do
     case cli_access_request_id(payload) do
-      nil ->
-        {:ok, payload}
+      nil -> action.(payload, nil)
+      id -> locked_cli_access(id, payload, action)
+    end
+  end
 
-      request_id ->
-        case Repo.get(CliAccessRequest, request_id) do
-          nil -> {:error, "CLI access not found"}
-          %{status: :revoked} -> {:error, "CLI access has been revoked"}
-          _request -> {:ok, payload}
-        end
+  # A revoke and a renewal share the request lock. For a pinned grant
+  # keep the epoch and role locks until the replacement token is signed.
+  defp locked_cli_access(id, payload, action) do
+    Repo.transaction(fn ->
+      request = Repo.one(from(r in CliAccessRequest, where: r.id == ^id, lock: "FOR SHARE"))
+
+      with {:ok, grant} <- verified_grant(request, payload) do
+        action.(payload, grant)
+      end
+    end)
+    |> case do
+      {:ok, result} -> result
+      {:error, _} -> {:error, "Invalid token"}
+    end
+  end
+
+  defp verified_grant(nil, _), do: {:error, "CLI access not found"}
+  defp verified_grant(%{status: :revoked}, _), do: {:error, "CLI access has been revoked"}
+
+  defp verified_grant(%{approval_digest: nil}, payload)
+       when not is_map_key(payload, :cli_approval_digest),
+       do: {:ok, nil}
+
+  defp verified_grant(request, payload) do
+    with %{status: :approved, consumed_at: time, approval_digest: digest}
+         when not is_nil(time) and is_binary(digest) <- request,
+         true <- payload[:cli_approval_digest] == digest and payload[:role_id] == request.role_id,
+         {:ok, grant} <- CliGrant.current(request),
+         true <- payload[:policies] == role_policies(grant.role) do
+      {:ok, grant}
+    else
+      _ -> {:error, "CLI access changed; request new approval"}
     end
   end
 
   defp renewal_token_metadata(payload) do
     case cli_access_request_id(payload) do
-      nil -> %{}
-      request_id -> %{cli_access_request_id: request_id}
+      nil ->
+        %{}
+
+      request_id ->
+        payload |> Map.take([:cli_approval_digest]) |> Map.put(:cli_access_request_id, request_id)
     end
   end
 
@@ -753,6 +811,7 @@ defmodule SecretHub.Core.Auth.AppRole do
     |> Enum.reduce(%{}, fn {key, value}, acc ->
       case normalize_token_metadata_key(key) do
         :cli_access_request_id -> Map.put(acc, :cli_access_request_id, value)
+        :cli_approval_digest -> Map.put(acc, :cli_approval_digest, value)
         nil -> acc
       end
     end)
@@ -762,6 +821,7 @@ defmodule SecretHub.Core.Auth.AppRole do
 
   defp normalize_token_metadata_key(:cli_access_request_id), do: :cli_access_request_id
   defp normalize_token_metadata_key("cli_access_request_id"), do: :cli_access_request_id
+  defp normalize_token_metadata_key(:cli_approval_digest), do: :cli_approval_digest
   defp normalize_token_metadata_key(_key), do: nil
 
   defp cli_access_request_id(payload) do

@@ -72,9 +72,41 @@ defmodule SecretHub.Core.Agents.Enrollment do
   end
 
   def approve(enrollment_id, operator_id) do
-    with %AgentEnrollment{} = enrollment <- Repo.get(AgentEnrollment, enrollment_id),
-         :ok <- verify_not_expired(enrollment),
-         :ok <- verify_status(enrollment, [:pending_registered]),
+    decide(enrollment_id, &approve_locked(&1, operator_id))
+  end
+
+  # Same row and host lock order for Web decisions and signed mobile previews.
+  # Distinct registrations for a new fingerprint must also serialize before
+  # there is an Agent row to lock.
+  def lock_pending(id) do
+    case Repo.one(from(e in AgentEnrollment, where: e.id == ^id, lock: "FOR UPDATE")) do
+      %AgentEnrollment{status: :pending_registered} = enrollment ->
+        fp = enrollment.ssh_host_key_fingerprint
+        Repo.query!("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))", [fp])
+        Repo.one(from(a in Agent, where: a.ssh_host_key_fingerprint == ^fp, lock: "FOR UPDATE"))
+        {:ok, enrollment}
+
+      nil ->
+        {:error, :not_found}
+
+      _ ->
+        {:error, :invalid_status}
+    end
+  end
+
+  defp decide(id, fun) do
+    Repo.transaction(fn ->
+      with {:ok, enrollment} <- lock_pending(id),
+           {:ok, saved} <- fun.(enrollment) do
+        saved
+      else
+        {:error, reason} -> Repo.rollback(reason)
+      end
+    end)
+  end
+
+  defp approve_locked(enrollment, operator_id) do
+    with :ok <- verify_not_expired(enrollment),
          {:ok, _ca} <- PKI.Issuer.active_signing_ca(),
          {:ok, agent} <- create_or_reuse_agent(enrollment),
          required_fields <- required_csr_fields(enrollment, agent.agent_id) do
@@ -674,15 +706,23 @@ defmodule SecretHub.Core.Agents.Enrollment do
   end
 
   defp update_decision(enrollment_id, attrs) do
-    case Repo.get(AgentEnrollment, enrollment_id) do
-      %AgentEnrollment{} = enrollment ->
-        enrollment
-        |> AgentEnrollment.changeset(attrs)
-        |> Repo.update()
+    decide(enrollment_id, fn enrollment ->
+      enrollment
+      |> AgentEnrollment.changeset(attrs)
+      |> Ecto.Changeset.put_change(:decision_revision, enrollment.decision_revision + 1)
+      |> Repo.update()
+    end)
+  end
 
-      nil ->
-        {:error, :not_found}
-    end
+  def presence_cutoff do
+    ms =
+      Application.get_env(
+        :secrethub_core,
+        :agent_pending_presence_timeout_ms,
+        @default_presence_timeout_ms
+      )
+
+    DateTime.utc_now() |> DateTime.add(-ms, :millisecond) |> DateTime.truncate(:second)
   end
 
   defp cleanup_stale_pending(opts) do
@@ -734,7 +774,7 @@ defmodule SecretHub.Core.Agents.Enrollment do
   defp verify_token(_, _), do: {:error, :invalid_pending_token}
 
   defp verify_not_expired(enrollment) do
-    if DateTime.compare(now(), enrollment.expires_at) == :gt do
+    if not DateTime.before?(now(), enrollment.expires_at) do
       {:error, :expired}
     else
       :ok

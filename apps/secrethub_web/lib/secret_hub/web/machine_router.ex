@@ -99,7 +99,7 @@ defmodule SecretHub.Web.MachineRouter do
   scope "/v1/auth", SecretHub.Web do
     pipe_through :cli_access_poll_api
 
-    get "/cli-access/:request_id", CliAccessController, :poll
+    get "/cli-access/:request_id", CliAccessController, :poll, log: false
   end
 
   scope "/v1/secret", SecretHub.Web do

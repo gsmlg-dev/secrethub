@@ -1,0 +1,85 @@
+# Mobile authorization review
+
+This extension requires the [managed operator listener and pairing](operator-pairing.md).
+File-backed clients keep their original two reads. The extension is off by default.
+Keep the Web Admin recovery path available.
+
+## Enable in a test environment
+
+1. Upgrade all Core and Web nodes together. Run the release migration or
+   `mix ecto.migrate -r SecretHub.Core.Repo` before serving traffic. The two
+   20261226 migrations add CLI grant digests, role and policy version triggers,
+   an Agent decision counter and an index. No devices receive new rights.
+2. Apply the GET allowlist in [Caddyfile.operator](../../infrastructure/caddy/Caddyfile.operator)
+   on the dedicated mTLS host. Keep Admin, Agent and machine APIs on their own
+   hosts. Suppress access logs for the machine CLI claim URL at every proxy.
+   The existing polling URL contains a bearer credential.
+3. Set `SECRET_HUB_OPERATOR_AUTHORIZATIONS=true` alongside pairing, then restart.
+   Business reads and decisions require an active managed device and an
+   unsealed Vault. The separate Vault contribution grant is optional.
+4. Issue a new invitation under `/admin/operator-devices`. Verify both key
+   fingerprints and select the smallest useful set of rights during registration.
+   Complete activation on a compatible phone. Changing rights requires new
+   enrollment. Revoke the superseded device and retire its client certificate.
+
+| Grant | Scope | Required read grant |
+| --- | --- | --- |
+| `inbox.read` | Pending CLI, Agent and SSH requests | — |
+| `access.read` | CLI grants, enrollment history and SSH identity state | — |
+| `cli.decide` | List CLI roles, approve with an explicit role or reject | `inbox.read` |
+| `cli.revoke` | Revoke an approved or consumed grant and its renewal chain | `access.read` |
+| `agent.decide` | Approve a live registration for CSR submission or reject it | `inbox.read` |
+| `ssh.approve` | Approve a pending SSH identity | `inbox.read` |
+| `ssh.retire` | Retire an approved SSH identity | `access.read` |
+
+Each read grant spans all three domains. A CLI decider can choose any eligible
+AppRole. Reserve this grant for trusted administrators. Agent approval leaves
+CSR verification and certificate issuance in the existing enrollment flow.
+SSH actions manage identities, not individual login attempts. Retirement
+changes subsequent authorization decisions and does not terminate active sessions.
+
+## Review and sign
+
+Under `/operator/v1`, GET `requests?kind=cli`, `access?kind=agent` or
+`roles?kind=cli`. Requests and access accept `cli`, `agent` or `ssh`. Roles only
+accept `cli`. Pages contain up to 20 items ordered by ID. Append `&cursor=`
+and the previous page's opaque next cursor. Cursors expire after ten minutes.
+Use GET `{section}/{kind}/{id}` to re-read a record. Records are projections,
+not full database rows. Unsafe, incomplete or oversized previews require Web Admin.
+
+Compare the CLI user code with the requesting terminal. Treat all client names
+and host metadata as untrusted. The public record ID is distinct from the CLI
+polling credential. A role reference is a database UUID, never the login RoleID.
+Verify the policy preview, TTL and source before approving. For Agent and SSH,
+compare host and key fingerprints independently and inspect any affected access.
+
+POST `challenges` and `decisions` use the existing managed session, CSRF and
+device signature protocol. A signature binds the reviewed record, revision,
+operation and options including the selected CLI role revision. State changes,
+resets or a new seal epoch invalidate an outstanding review. Refresh and
+review again. If a reply is lost, GET `operations/{client_operation_id}` from
+the original device. Never automatically resubmit a decision.
+
+## CLI scope and rollback
+
+Mobile-approved CLI tokens support policy-checked Secret data and metadata
+paths and renewal. Supported conditions are UTC time of day and IPv4 ranges
+based on the connection peer, which can be a proxy. Use Web Admin for other
+workflows. Changes to the selected role or bound policy invalidate the mobile
+grant, including after values are changed back. Existing Web approvals retain
+their original semantics.
+
+To stop new mobile decisions, turn the flag off, restart and remove the extra
+GET routes. This does not undo decisions or revoke existing grants. Revoke
+outstanding mobile CLI grants, including unclaimed approvals and renewals,
+before downgrading to software that lacks these restrictions. Keep the
+additive schema in place until every upgraded process has stopped.
+
+## Verification
+
+Run `MIX_ENV=test python3 scripts/test_operator_mtls.py` with the prerequisites
+in the pairing guide. It uses temporary identities and exercises the real
+Caddy, Bandit and PostgreSQL boundary, including CLI approval, one claim,
+renewal and revocation. The Operator HTTP tests cover Agent reset and heartbeat
+behavior and verify SSH activation and retirement against runtime authorization.
+Run separate Android and iOS device checks before rollout.

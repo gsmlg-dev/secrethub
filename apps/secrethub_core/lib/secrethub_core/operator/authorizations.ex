@@ -1,0 +1,220 @@
+defmodule SecretHub.Core.Operator.Authorizations do
+  @moduledoc """
+  Closed projection and command set for mobile access management. Business
+  state and locking remain in the original CLI, Agent and SSH contexts.
+  """
+  alias SecretHub.Core.Operator.{Agent, CLI, Proof, SSH}
+  alias SecretHub.Core.Repo
+  alias SecretHub.Core.Vault.SealState
+
+  @rights ~w(inbox.read access.read cli.decide cli.revoke agent.decide ssh.approve ssh.retire)
+  @actions %{
+    "cli.approve" => {"requests", "cli", "cli.decide", "approved"},
+    "cli.reject" => {"requests", "cli", "cli.decide", "rejected"},
+    "cli.revoke" => {"access", "cli", "cli.revoke", "revoked"},
+    "agent.approve" => {"requests", "agent", "agent.decide", "approved_waiting_for_csr"},
+    "agent.reject" => {"requests", "agent", "agent.decide", "rejected"},
+    "ssh.approve" => {"requests", "ssh", "ssh.approve", "approved"},
+    "ssh.retire" => {"access", "ssh", "ssh.retire", "retired"}
+  }
+  @sources %{"agent" => Agent, "cli" => CLI, "ssh" => SSH}
+  @page 20
+  @unsafe ~r/[\x00-\x1f\x7f-\x9f\x{061c}\x{200b}-\x{200f}\x{feff}\x{2028}-\x{202e}\x{2066}-\x{2069}]/u
+  def rights, do: @rights
+  def action?(action), do: Map.has_key?(@actions, action)
+
+  def grants(config, supplied) do
+    if is_list(supplied) and Enum.all?(supplied, &(&1 in @rights)) and
+         (supplied == [] or Map.get(config, :authorizations, false)) and
+         Enum.all?(@actions, fn {_, {section, _, right, _}} ->
+           right not in supplied or read?(supplied, section)
+         end) do
+      {:ok, Enum.filter(@rights, &(&1 in supplied))}
+    else
+      {:error, :forbidden}
+    end
+  end
+
+  defp read?(caps, "requests"), do: "inbox.read" in caps
+  defp read?(caps, "access"), do: "access.read" in caps
+  defp read?(caps, "roles"), do: "inbox.read" in caps and "cli.decide" in caps
+  defp read?(_, _), do: false
+
+  defp allowed?(d, section, kind, action) do
+    case @actions[action] do
+      {^section, ^kind, right, _} -> read?(d.capabilities, section) and right in d.capabilities
+      _ -> false
+    end
+  end
+
+  defp enabled?(%{authorizations: true}, %{state: "active"}), do: true
+  defp enabled?(_, _), do: false
+
+  def snapshot do
+    case SealState.operator_status() do
+      %{state: :unsealed, epoch: epoch} when is_binary(epoch) -> epoch
+      _ -> nil
+    end
+  end
+
+  def read(config, device, {section, kind, id, cursor}) do
+    source = @sources[kind]
+
+    cond do
+      not enabled?(config, device) or not read?(device.capabilities, section) ->
+        {:error, :forbidden}
+
+      source == nil or (section == "roles" and kind != "cli") ->
+        {:error, :not_found}
+
+      is_nil(snapshot()) ->
+        {:error, :vault_sealed}
+
+      id != nil ->
+        with {:ok, row} <- source.fetch(section, id, false) do
+          {:ok, project(row, section, kind, device)}
+        end
+
+      true ->
+        scope =
+          {config.origin, device.environment_id, device.id, device.device_version, section, kind}
+
+        page(config, device, {section, kind}, source, scope, cursor)
+    end
+  end
+
+  defp page(c, d, {section, kind}, source, scope, cursor) do
+    with {:ok, after_id} <- decode(c, scope, cursor),
+         {:ok, results} <- source.list(section, after_id, @page + 1) do
+      {rows, more} = Enum.split(results, @page)
+
+      next =
+        if more != [] do
+          Plug.Crypto.sign(c.session_key, "operator/page/v1", {scope, List.last(rows).id})
+          |> Proof.url()
+        end
+
+      {:ok, %{items: Enum.map(rows, &project(&1, section, kind, d)), next_cursor: next}}
+    end
+  end
+
+  defp decode(_, _, nil), do: {:ok, nil}
+
+  defp decode(c, scope, token) do
+    with {:ok, signed} <- Proof.unurl(token),
+         {:ok, {^scope, id}} <-
+           Plug.Crypto.verify(c.session_key, "operator/page/v1", signed, max_age: 600) do
+      {:ok, id}
+    else
+      _ -> {:error, :invalid_request}
+    end
+  end
+
+  defp project(row, section, kind, d) do
+    result = %{
+      kind: if(section == "roles", do: "role", else: kind),
+      id: row.id,
+      state: row.state,
+      title: row.title,
+      revision: Proof.hex(:erlang.term_to_binary({1, section, kind, row}, [:deterministic])),
+      facts: row.facts,
+      allowed_actions: Enum.filter(row.actions, &allowed?(d, section, kind, &1))
+    }
+
+    if displayable?(result) do
+      result
+    else
+      %{
+        result
+        | state: "unavailable",
+          title: row.id,
+          facts: [["Review", "Web Admin"]],
+          allowed_actions: []
+      }
+    end
+  end
+
+  defp displayable?(row) do
+    safe?(row.title, 256) and length(row.facts) in 1..64 and
+      Enum.all?(row.facts, fn [k, v] -> safe?(k, 64) and safe?(v, 1024) end) and
+      byte_size(Jason.encode!(row)) <= 5400
+  end
+
+  defp safe?(value, max) do
+    is_binary(value) and byte_size(value) in 1..max and
+      String.trim(value) != "" and not Regex.match?(@unsafe, value)
+  end
+
+  # Called under the device lock for both challenge creation and acceptance.
+  # The digest includes the private seal epoch without exposing it in the preview.
+  def intent!(config, d, action, params, epoch) do
+    {section, kind, _, _} = Map.fetch!(@actions, action)
+    ensure!(enabled?(config, d) and allowed?(d, section, kind, action), :forbidden)
+    ensure!(is_binary(epoch), :vault_sealed)
+    target = params["target"]
+
+    ensure!(
+      is_map(target) and target["kind"] == kind and valid_id?(target["id"]),
+      :invalid_request
+    )
+
+    id = target["id"]
+    source = @sources[kind]
+    record = fetch!(source, section, id)
+    public = project(record, section, kind, d)
+    ensure!(action in public.allowed_actions, :stale_revision)
+    {role, options} = role!(action, params["options"], d)
+
+    intent = %{
+      action: action,
+      target: %{id: id, kind: kind},
+      expected_revision: %{revision: public.revision},
+      options: options,
+      preview: %{record: public, role: role}
+    }
+
+    %{intent: intent, epoch: epoch, binding: record.binding, expires_at: record.expires_at}
+  end
+
+  defp role!("cli.approve", %{"role_ref" => id, "role_revision" => rev} = opts, d)
+       when map_size(opts) == 2 do
+    ensure!(valid_id?(id), :invalid_request)
+    role = fetch!(CLI, "roles", id) |> project("roles", "cli", d)
+    ensure!(role.state == "enabled" and rev == role.revision, :stale_revision)
+    {role, %{role_ref: id, role_revision: rev}}
+  end
+
+  defp role!(a, opts, _) when a != "cli.approve" and opts === %{}, do: {nil, %{}}
+  defp role!(_, _, _), do: Repo.rollback(:invalid_request)
+
+  defp valid_id?(id),
+    do: is_binary(id) and Regex.match?(~r/\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z/, id)
+
+  defp fetch!(source, section, id) do
+    case source.fetch(section, id, true) do
+      {:ok, row} -> row
+      {:error, _} -> Repo.rollback(:stale_revision)
+    end
+  end
+
+  def apply!(%{intent: intent, epoch: epoch, binding: binding}, actor) do
+    ensure!(snapshot() == epoch, :vault_sealed)
+    {_, kind, _, result} = @actions[intent.action]
+    args = [intent.action, intent.target.id, intent.options[:role_ref], actor]
+
+    outcome =
+      case kind do
+        "ssh" -> apply(SSH, :apply_action, args ++ [binding])
+        _ -> apply(@sources[kind], :apply_action, args)
+      end
+
+    case outcome do
+      :ok -> {result, nil}
+      {:ok, notify} when is_function(notify, 0) -> {result, notify}
+      {:error, _} -> Repo.rollback(:stale_revision)
+    end
+  end
+
+  defp ensure!(true, _), do: :ok
+  defp ensure!(false, code), do: Repo.rollback(code)
+end

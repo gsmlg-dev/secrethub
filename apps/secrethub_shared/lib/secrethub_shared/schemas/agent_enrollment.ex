@@ -31,6 +31,7 @@ defmodule SecretHub.Shared.Schemas.AgentEnrollment do
 
   schema "agent_enrollments" do
     field(:agent_id, :string)
+    field(:decision_revision, :integer, default: 1)
     field(:status, Ecto.Enum, values: @statuses, default: :pending_registered)
 
     field(:hostname, :string)

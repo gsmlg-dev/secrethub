@@ -42,7 +42,9 @@ disables Caddy's admin API and automatic HTTP redirects. Use a dedicated
 instance to keep its settings independent of the Web and Agent sites. It
 requires and verifies a client certificate, forwards only the fixed operator routes
 and overwrites both internal request headers. The two POST routes and receipt
-route require managed devices. Omit those proxy routes for a read-only site. It assumes that leaf revocation
+route require managed devices. The [authorization routes](operator-authorizations.md)
+for requests, access and roles require additional grants. For a read-only site
+allow only the bootstrap and status GET routes. It assumes that leaf revocation
 is enforced via the registry below. Configure your CA's handshake revocation
 policy separately as needed. Replace the test hostname and TLS paths and
 check the site's SNI separation with your Caddy distribution before use.

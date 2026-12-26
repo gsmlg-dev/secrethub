@@ -287,7 +287,7 @@ defmodule SecretHub.Web.Router do
   scope "/v1/auth", SecretHub.Web do
     pipe_through :cli_access_poll_api
 
-    get "/cli-access/:request_id", CliAccessController, :poll
+    get "/cli-access/:request_id", CliAccessController, :poll, log: false
   end
 
   # Token-authenticated pipeline for Vault-style API

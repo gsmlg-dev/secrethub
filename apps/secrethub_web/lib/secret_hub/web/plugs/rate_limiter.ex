@@ -54,10 +54,15 @@ defmodule SecretHub.Web.Plugs.RateLimiter do
         conn
 
       {:error, :rate_limited, retry_after} ->
+        path =
+          if opts.scope == :cli_access_poll,
+            do: "/v1/auth/cli-access/:request_id",
+            else: conn.request_path
+
         Logger.warning("Rate limit exceeded",
           scope: opts.scope,
           ip: client_ip,
-          path: conn.request_path,
+          path: path,
           retry_after: retry_after
         )
 
@@ -71,7 +76,7 @@ defmodule SecretHub.Web.Plugs.RateLimiter do
           source_ip: client_ip,
           event_data: %{
             scope: opts.scope,
-            path: conn.request_path,
+            path: path,
             retry_after: retry_after
           }
         })

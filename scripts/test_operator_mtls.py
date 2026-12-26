@@ -231,6 +231,7 @@ def cert(d, name, issuer=None, server=False):
 # All test control runs on stdin/stdout in the local child, never via a listener.
 driver = r"""
 alias SecretHub.Core.{Repo, Audit}
+alias SecretHub.Core.Auth.{AppRole, CliAccess}
 alias SecretHub.Core.Operator.{Enrollment, Operation}
 alias SecretHub.Core.Vault.SealState
 alias SecretHub.Shared.Crypto.Shamir
@@ -285,6 +286,7 @@ IO.stream(:stdio, :line)
           Enrollment.register(conf, m["id"], m["proof"], m["leaf"], %{
             ka: m["ka"],
             kt: m["kt"],
+            grants: m["grants"],
             allow: true
           })
         end
@@ -300,6 +302,27 @@ IO.stream(:stdio, :line)
 
       "mobile-c" ->
         {:ok, Shamir.encode_share(c)}
+
+      "cli" ->
+        {:ok, _} = AppRole.create_role("smoke-test", policies: [])
+        {:ok, pending} = CliAccess.create_request(%{"client_name" => "test-cli"}, "192.0.2.1")
+        Process.put(:pending_cli, pending.request_id)
+        {:ok, %{id: pending.id, code: pending.user_code}}
+
+      "claim" ->
+        id = Process.get(:pending_cli)
+        {:approved, %{token: token}} = CliAccess.poll_request(id)
+        {:error, :already_consumed} = CliAccess.poll_request(id)
+        {:ok, %{token: renewed}} = AppRole.renew_token(token)
+        Process.put(:cli_tokens, [token, renewed])
+        {:ok, true}
+
+      "revoked" ->
+        for token <- Process.get(:cli_tokens) do
+          {:error, _} = AppRole.verify_token(token)
+          {:error, _} = AppRole.renew_token(token)
+        end
+        {:ok, true}
 
       "check" ->
         {:ok, :valid} = Audit.verify_chain()
@@ -439,6 +462,10 @@ def enroll(d, admin, name, pair, root_hash):
         ka_spki_der=b64(spki(ka)), kt_csr_der=b64(csr.public_bytes(der)), proof=proof
     )
     client_leaf = b64(leaf.public_bytes(der))
+    grants = (
+        ["inbox.read", "access.read", "cli.decide", "cli.revoke"]
+        if name == "mobile-a" else []
+    )
     enrolled = admin(
         "register",
         id=info["pair_id"],
@@ -446,6 +473,7 @@ def enroll(d, admin, name, pair, root_hash):
         kt=sha(spki(kt)),
         ka=sha(spki(ka)),
         leaf=client_leaf,
+        grants=grants,
     )
     assert enrolled["leaf_sha256"] == sha(leaf.public_bytes(der)) and enrolled[
         "key_id"
@@ -455,7 +483,7 @@ def enroll(d, admin, name, pair, root_hash):
         and enrolled["pair_id"] == info["pair_id"]
     )
     assert (
-        enrolled["capabilities"] == ["status.read", "vault.contribute"]
+        enrolled["capabilities"] == ["status.read", "vault.contribute"] + grants
         and enrolled["client_leaf_der"] == client_leaf
     )
     return client(d, name), ka, enrolled
@@ -592,6 +620,32 @@ def challenge(phone, share=None):
     return csrf, decision, opid, action
 
 
+def access_decision(phone, row, action, result, role=None):
+    conn, ka, reg = phone
+    _, csrf = boot(phone, "active")
+    assert action in row["allowed_actions"]
+    opts = {"role_ref": role["id"], "role_revision": role["revision"]} if role else {}
+    op = str(uuid.uuid4())
+    payload = {
+        "action": action,
+        "client_operation_id": op,
+        "target": {"kind": row["kind"], "id": row["id"]},
+        "expected_revision": {"revision": row["revision"]},
+        "options": opts,
+    }
+    challenge = request(conn, api + "/challenges", 200, "POST", payload, csrf)[0]
+    h, p = challenge["protected_b64"], challenge["payload_b64"]
+    assert json.loads(dec(h)) == {
+        "alg": "ES256", "typ": "sh-operator-v1+jws", "kid": reg["key_id"],
+    }
+    claims = json.loads(dec(p))
+    assert all(claims[k] == v for k, v in payload.items())
+    assert claims["aud"] == origin + api and claims["device_id"] == reg["device_id"]
+    assert claims["preview"] == {"record": row, "role": role}
+    decision = {"challenge_id": challenge["challenge_id"], "compact_jws": sign(ka, h, p)}
+    confirm(phone, (csrf, decision, op, action), result)
+
+
 def confirm(phone, prepared, expected, state="applied"):
     csrf, decision, opid, action = prepared
     c = phone[0]
@@ -641,6 +695,7 @@ def run(d, directory, env):
         "DEVICES_FILE": registry,
         "PAIRING": "1",
         "VAULT": "1",
+        "AUTHORIZATIONS": "1",
         "SINGLE_CORE": "true",
         "CLIENT_CA": d["operator-client-ca.crt"],
         "ROOT_SHA256": root_hash,
@@ -749,6 +804,7 @@ def run(d, directory, env):
                 "PASS: signed activation, pending-device restrictions, CSRF checks, invalid signatures and idempotent receipts",
                 flush=True,
             )
+            assert request(c, api + "/requests?kind=cli", 423) == "vault_sealed"
             first = admin("mobile-a")
             last = admin("mobile-c")
             initial = request(c, api + "/status")[0]
@@ -782,6 +838,21 @@ def run(d, directory, env):
                 and not status["sealed"]
                 and status["share_generation"] is None
             )
+            assert request(mobile_b[0], api + "/requests?kind=cli", 403) == "forbidden"
+            cli = admin("cli")
+            pending = request(c, api + "/requests?kind=cli")[0]["items"][0]
+            assert pending == request(c, api + "/requests/cli/" + cli["id"])[0]
+            assert ["Verification code", cli["code"]] in pending["facts"]
+            role = request(c, api + "/roles?kind=cli")[0]["items"][0]
+            assert role == request(c, api + "/roles/cli/" + role["id"])[0]
+            access_decision(mobile_a, pending, "cli.approve", "approved", role)
+            assert admin("claim")
+            grant = request(c, api + "/access?kind=cli")[0]["items"][0]
+            assert grant["state"] == "claimed"
+            assert grant == request(c, api + "/access/cli/" + cli["id"])[0]
+            access_decision(mobile_a, grant, "cli.revoke", "revoked")
+            assert admin("revoked")
+            print("PASS: mTLS CLI review, signed approval, one claim, renewal and revocation", flush=True)
             rows = admin("check")
             assert sum(row["result"] == "unsealed" for row in rows) == 1
             print(

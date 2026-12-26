@@ -21,6 +21,7 @@ defmodule SecretHub.Shared.Schemas.Role do
   @foreign_key_type :binary_id
 
   schema "roles" do
+    field(:cli_revision, :integer, default: 0)
     # Role identification
     field(:role_id, :binary_id)
     field(:role_name, :string)

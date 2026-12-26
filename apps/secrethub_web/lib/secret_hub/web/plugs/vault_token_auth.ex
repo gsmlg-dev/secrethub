@@ -6,12 +6,11 @@ defmodule SecretHub.Web.Plugs.VaultTokenAuth do
   """
 
   import Plug.Conn
-  import Ecto.Query
   require Logger
 
   alias SecretHub.Core.Auth.AppRole
   alias SecretHub.Core.Repo
-  alias SecretHub.Shared.Schemas.{Agent, Policy}
+  alias SecretHub.Shared.Schemas.Agent
 
   def init(opts), do: opts
 
@@ -69,10 +68,19 @@ defmodule SecretHub.Web.Plugs.VaultTokenAuth do
   end
 
   defp verify_approle_token(conn, token) do
-    case AppRole.verify_token(token) do
-      {:ok, payload} ->
-        policies = load_approle_policies(Map.get(payload, :policies, []))
+    secret_route =
+      match?(["v1", "secret", type | _] when type in ["data", "metadata"], conn.path_info)
 
+    case AppRole.verify_for_access(token) do
+      # Other Vault token routes do not evaluate the AppRole's path rules.
+      # They are outside the approved CLI scope, even for a wildcard policy.
+      {:ok, %{cli_approval_digest: _}, _} when not secret_route ->
+        conn
+        |> put_status(:forbidden)
+        |> Phoenix.Controller.json(%{error: "permission denied"})
+        |> halt()
+
+      {:ok, payload, policies} ->
         conn
         |> assign(:current_policies, policies)
         |> assign(:current_approle, payload)
@@ -92,27 +100,6 @@ defmodule SecretHub.Web.Plugs.VaultTokenAuth do
         unauthorized(conn, "Invalid token")
     end
   end
-
-  defp load_approle_policies([]), do: []
-
-  defp load_approle_policies(policy_refs) when is_list(policy_refs) do
-    policy_names = Enum.map(policy_refs, &to_string/1)
-    policy_ids = Enum.filter(policy_names, &canonical_uuid?/1)
-
-    from(p in Policy, where: p.name in ^policy_names or p.id in ^policy_ids)
-    |> Repo.all()
-  end
-
-  defp load_approle_policies(_policy_refs), do: []
-
-  defp canonical_uuid?(value) when is_binary(value) do
-    String.match?(
-      value,
-      ~r/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/
-    )
-  end
-
-  defp canonical_uuid?(_value), do: false
 
   defp unauthorized(conn, message) do
     conn

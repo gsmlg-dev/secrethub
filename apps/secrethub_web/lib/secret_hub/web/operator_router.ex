@@ -12,7 +12,7 @@ defmodule SecretHub.Web.OperatorRouter do
   import Plug.Conn
 
   alias SecretHub.Core.Audit
-  alias SecretHub.Core.Operator.{Device, Devices, Enrollment}
+  alias SecretHub.Core.Operator.{Authorizations, Device, Devices, Enrollment}
   alias SecretHub.Core.Vault.SealState
   alias SecretHub.Web.{OperatorEndpoint, OperatorTransactions}
   alias SecretHub.Web.Plugs.RateLimiter
@@ -78,6 +78,8 @@ defmodule SecretHub.Web.OperatorRouter do
 
   defp status(:not_found), do: 404
   defp status(:too_large), do: 413
+  defp status(:preview_unavailable), do: 422
+  defp status(:vault_sealed), do: 423
   defp status(:expired), do: 410
   defp status(:invalid_request), do: 400
   defp status(code) when code in [:forbidden, :invalid_proof, :csrf_invalid], do: 403
@@ -110,7 +112,33 @@ defmodule SecretHub.Web.OperatorRouter do
     end
   end
 
+  defp route(%{method: "GET", request_path: "/operator/v1/" <> path, query_string: q} = conn) do
+    if get_req_header(conn, "transfer-encoding") == [] and
+         get_req_header(conn, "content-length") in [[], ["0"]] do
+      access_route(String.split(path, "/"), q)
+    else
+      {:error, :not_found}
+    end
+  end
+
   defp route(_), do: {:error, :not_found}
+
+  defp access_route([section], query) when section in ~w(requests access roles) do
+    case Regex.run(~r/\Akind=(cli|agent|ssh)(?:&cursor=([A-Za-z0-9_-]{1,2048}))?\z/, query) do
+      [_, kind] -> {:ok, {:business, {section, kind, nil, nil}}}
+      [_, kind, cursor] -> {:ok, {:business, {section, kind, nil, cursor}}}
+      _ -> {:error, :not_found}
+    end
+  end
+
+  defp access_route([section, kind, id], "")
+       when section in ~w(requests access roles) and kind in ~w(cli agent ssh) do
+    if Regex.match?(~r/\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z/, id),
+      do: {:ok, {:business, {section, kind, id, nil}}},
+      else: {:error, :not_found}
+  end
+
+  defp access_route(_, _), do: {:error, :not_found}
 
   defp trusted_proxy(%{remote_ip: {127, 0, 0, 1}} = conn) do
     with %{origin: origin, proxy_token_hash: expected} = config <-
@@ -142,6 +170,13 @@ defmodule SecretHub.Web.OperatorRouter do
 
   defp lookup(config, leaf, now),
     do: Devices.lookup(config.devices_file, config.environment_id, leaf, now)
+
+  defp dispatch({:business, {section, _, _, _} = spec}, conn, %Device{} = d, config, meta) do
+    with {:ok, data} <- Authorizations.read(config, d, spec),
+         :ok <- audit(section, d.id, meta.request_trace_id) do
+      {:ok, conn, data}
+    end
+  end
 
   defp dispatch(:status, _, %Device{state: "pending"}, _, _), do: {:error, :forbidden}
 

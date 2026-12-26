@@ -18,7 +18,7 @@ https://operator.example.test {
 
 	@operator {
 		method GET
-		path /operator/v1/bootstrap /operator/v1/status /operator/v1/operations/*
+		path /operator/v1/bootstrap /operator/v1/status /operator/v1/operations/* /operator/v1/requests /operator/v1/requests/* /operator/v1/access /operator/v1/access/* /operator/v1/roles /operator/v1/roles/*
 	}
 	@write {
 		method POST

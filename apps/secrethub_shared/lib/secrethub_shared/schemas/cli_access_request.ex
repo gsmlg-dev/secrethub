@@ -14,13 +14,14 @@ defmodule SecretHub.Shared.Schemas.CliAccessRequest do
   @type t :: %__MODULE__{}
 
   schema "cli_access_requests" do
-    field(:request_id, :binary_id)
+    field(:request_id, :binary_id, redact: true)
     field(:user_code, :string)
     field(:status, Ecto.Enum, values: @statuses, default: :pending)
     field(:role_id, :binary_id)
+    field(:approval_digest, :string)
 
     field(:source_ip, :string)
-    field(:metadata, :map, default: %{})
+    field(:metadata, :map, default: %{}, redact: true)
 
     field(:approved_by, :string)
     field(:approved_at, :utc_datetime)

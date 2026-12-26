@@ -34,6 +34,7 @@ key or administer other devices.
 | `SECRET_HUB_OPERATOR_CLIENT_CA` | Absolute path to the **public PEM** of the dedicated mobile client issuer used by Caddy. It signs client leaves directly. |
 | `SECRET_HUB_OPERATOR_ROOT_SHA256` | Lowercase SHA-256 hex of the **server TLS root certificate DER**. Confirm on a separate trusted channel. |
 | `SECRET_HUB_OPERATOR_SESSION_KEY_FILE` | Protected file containing 32 fresh random bytes encoded as 64 lowercase hex characters. Alternatively set `SECRET_HUB_OPERATOR_SESSION_KEY` alone. Keep separate from the proxy token and every other key. |
+| `SECRET_HUB_OPERATOR_AUTHORIZATIONS=true` | Enable [mobile authorization review](operator-authorizations.md) for separately granted managed devices. Requires pairing and an unsealed Vault for use. |
 | `SECRET_HUB_OPERATOR_VAULT=true` | Permit explicit grants of `vault.contribute` and signed contributions. Pairing must also be enabled. |
 | `SECRET_HUB_OPERATOR_SINGLE_CORE=true` | Explicit deployment assertion required for Vault writes. This flag cannot detect a second process. Route all Web and operator submissions to one SealState. |
 

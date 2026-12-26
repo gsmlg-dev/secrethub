@@ -20,10 +20,10 @@ defmodule SecretHub.Web.CliAccessController do
           expires_at: DateTime.to_iso8601(request.expires_at)
         })
 
-      {:error, reason} ->
+      {:error, _} ->
         conn
         |> put_status(:bad_request)
-        |> json(%{error: inspect(reason)})
+        |> json(%{error: "CLI access request failed"})
     end
   end
 
@@ -57,15 +57,20 @@ defmodule SecretHub.Web.CliAccessController do
         |> put_status(:forbidden)
         |> json(%{error: "CLI access request rejected"})
 
+      {:error, reason} when reason in [:grant_changed, :revoked] ->
+        conn
+        |> put_status(:forbidden)
+        |> json(%{error: "CLI access no longer authorized"})
+
       {:error, :already_consumed} ->
         conn
         |> put_status(:gone)
         |> json(%{error: "CLI access token already delivered"})
 
-      {:error, reason} ->
+      {:error, _} ->
         conn
         |> put_status(:bad_request)
-        |> json(%{error: inspect(reason)})
+        |> json(%{error: "CLI access request unavailable"})
     end
   end
 
@@ -88,17 +93,6 @@ defmodule SecretHub.Web.CliAccessController do
     })
   end
 
-  defp get_client_ip(conn) do
-    case get_req_header(conn, "x-forwarded-for") do
-      [ip | _] ->
-        ip |> String.split(",") |> List.first() |> String.trim()
-
-      _ ->
-        conn.remote_ip
-        |> :inet.ntoa()
-        |> to_string()
-    end
-  rescue
-    _ -> "unknown"
-  end
+  # The public endpoint cannot trust client-supplied forwarding headers.
+  defp get_client_ip(conn), do: conn.remote_ip |> :inet.ntoa() |> to_string()
 end
