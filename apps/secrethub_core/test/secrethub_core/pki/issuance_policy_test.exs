@@ -73,6 +73,15 @@ defmodule SecretHub.Core.PKI.IssuancePolicyTest do
     assert {:error, :invalid_leaf_request} =
              CA.sign_csr(client_csr([Extension.basic_constraints(true)]), id, :agent_client)
 
+    for subject <- ["/O=Test", "/CN=client/CN=other"] do
+      ambiguous =
+        X509.PrivateKey.new_ec(:secp256r1)
+        |> X509.CSR.new(subject)
+        |> X509.CSR.to_pem()
+
+      assert {:error, :invalid_leaf_request} = CA.sign_csr(ambiguous, id, :agent_client)
+    end
+
     assert {:error, :invalid_leaf_request} = CA.sign_csr(csr <> csr, id, :agent_client)
 
     assert {:error, :invalid_leaf_request} =

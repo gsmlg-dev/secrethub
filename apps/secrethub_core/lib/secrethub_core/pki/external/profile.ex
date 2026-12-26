@@ -46,7 +46,7 @@ defmodule SecretHub.Core.PKI.External.Profile do
       key = Certificate.public_key(cert)
 
     {:rdnSequence, [[{:AttributeTypeAndValue, {2, 5, 4, 3}, _}]]} = Certificate.subject(cert)
-    [^expected_cn] = Certificate.subject(cert, :commonName)
+    [^expected_cn] = Certificate.subject(cert, "CN")
     serial = Certificate.serial(cert)
     true = serial > 0 and bit_size(:binary.encode_unsigned(serial)) <= 160
     {:Validity, a, b} = Certificate.validity(cert)

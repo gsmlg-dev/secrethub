@@ -163,7 +163,7 @@ defmodule X509.CSR do
   @doc """
   Returns the certificate extensions from the `extensionRequest` attribute.
   """
-  @spec extension_request(t()) :: X509.RDNSequence.t()
+  @spec extension_request(t()) :: [Extension.t()]
   def extension_request(certification_request(certificationRequestInfo: info)) do
     attribute =
       info

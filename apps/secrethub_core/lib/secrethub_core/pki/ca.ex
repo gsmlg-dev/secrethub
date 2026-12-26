@@ -244,7 +244,7 @@ defmodule SecretHub.Core.PKI.CA do
          {:ok, csr} <- CSR.parse(csr_pem),
          [] <- X509.CSR.extension_request(csr),
          {:ok, public_key} <- CSR.supported_public_key(csr),
-         {:ok, cn} <- extract_cn_from_csr(csr),
+         [cn] <- X509.RDNSequence.get_attr(X509.CSR.subject(csr), "CN"),
          :ok <- validate_cn(cn),
          {:ok, cert} <- external_leaf(public_key, cn, ca, key, cert_type, days),
          :ok <- record_certificate_issued_event(cert, ca, days, opts) do
