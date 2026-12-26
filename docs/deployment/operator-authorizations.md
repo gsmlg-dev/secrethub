@@ -2,12 +2,13 @@
 
 This extension requires the [managed operator listener and pairing](operator-pairing.md).
 File-backed clients keep their original two reads. The extension is off by default.
-Keep the Web Admin recovery path available.
+Keep the Web Admin recovery path available. For opt-in reminders, see the
+[notification rollout and recovery guide](operator-notifications.md).
 
 ## Enable in a test environment
 
 1. Upgrade all Core and Web nodes together. Run the release migration or
-   `mix ecto.migrate -r SecretHub.Core.Repo` before serving traffic. The two
+   `mix ecto.migrate -r SecretHub.Core.Repo` before serving traffic. The first two
    20261226 migrations add CLI grant digests, role and policy version triggers,
    an Agent decision counter and an index. No devices receive new rights.
 2. Apply the GET allowlist in [Caddyfile.operator](../../infrastructure/caddy/Caddyfile.operator)
@@ -25,6 +26,7 @@ Keep the Web Admin recovery path available.
 | Grant | Scope | Required read grant |
 | --- | --- | --- |
 | `inbox.read` | Pending CLI, Agent and SSH requests | — |
+| `push.self` | Sign this device’s optional notification binding or removal | `inbox.read` |
 | `access.read` | CLI grants, enrollment history and SSH identity state | — |
 | `cli.decide` | List CLI roles, approve with an explicit role or reject | `inbox.read` |
 | `cli.revoke` | Revoke an approved or consumed grant and its renewal chain | `access.read` |

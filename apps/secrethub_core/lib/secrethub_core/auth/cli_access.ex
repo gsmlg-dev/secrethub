@@ -11,6 +11,7 @@ defmodule SecretHub.Core.Auth.CliAccess do
 
   alias SecretHub.Core.{Audit, Repo}
   alias SecretHub.Core.Auth.{AppRole, CliGrant}
+  alias SecretHub.Core.Operator.Push.Outbox
   alias SecretHub.Shared.Schemas.{CliAccessRequest, Role}
 
   @ttl_seconds 10 * 60
@@ -213,7 +214,7 @@ defmodule SecretHub.Core.Auth.CliAccess do
 
     %CliAccessRequest{}
     |> CliAccessRequest.changeset(attrs)
-    |> Repo.insert(log: false)
+    |> Outbox.insert("cli")
     |> case do
       {:ok, request} ->
         {:ok, request}
@@ -338,9 +339,7 @@ defmodule SecretHub.Core.Auth.CliAccess do
       actor_type: "admin",
       actor_id: revoked_by,
       event_data: %{
-        cli_access_request_id: request.id,
-        role_id: request.role_id,
-        user_code: request.user_code
+        cli_access_request_id: request.id
       },
       access_granted: true,
       response_time_ms: 0

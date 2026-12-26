@@ -46,6 +46,22 @@ defmodule SecretHub.Web.OperatorConfig do
     ]
   end
 
+  @doc "The optional provider config stays outside the public endpoint profile."
+  def push_config(%{transactions: true, authorizations: true} = config) do
+    if enabled?("SECRET_HUB_OPERATOR_PUSH_ENABLED") do
+      providers = SecretHub.Core.Operator.Push.Provider.load!()
+      if map_size(providers) == 0, do: raise(ArgumentError, "missing notification providers")
+      Map.put(Map.take(config, [:environment_id, :issuer_sha256]), :providers, providers)
+    end
+  rescue
+    _ ->
+      require Logger
+      Logger.warning("operator: invalid notification configuration, push disabled")
+      nil
+  end
+
+  def push_config(_), do: nil
+
   defp transaction_config! do
     if enabled?("SECRET_HUB_OPERATOR_PAIRING") do
       ca_path = System.fetch_env!("SECRET_HUB_OPERATOR_CLIENT_CA")

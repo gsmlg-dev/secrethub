@@ -3,7 +3,7 @@
 
 Run from the umbrella root on Linux with /proc and memfd support as non-root.
 Requires Python 3.11+, cryptography (tested with 50), Caddy 2.10+, Elixir,
-and PostgreSQL 16 initdb and pg_ctl in PATH.
+and PostgreSQL 16 initdb, pg_ctl and pg_dump in PATH. Add psql for --recovery-check.
 
     MIX_ENV=test mix deps.get
     MIX_ENV=test mix compile
@@ -79,6 +79,17 @@ def spki(key):
     )
 
 
+# Unique synthetic markers, never printed even on failure.
+push_markers = [secrets.token_hex(48) for _ in range(2)]
+privacy_failures = set()
+
+
+def scan_private(data, location):
+    for marker in push_markers:
+        if marker.encode() in data or marker.encode().hex().encode() in data:
+            privacy_failures.add(location)
+
+
 def keygen():
     return ec.generate_private_key(ec.SECP256R1())
 
@@ -134,12 +145,13 @@ def database(directory, resources, pgport):
         "--auth=scram-sha-256",
         "--pwfile=" + memory_file(resources, (password + "\n").encode()),
     )
+    pg_log = memory_file(resources, b"")
     pg = ["pg_ctl", "-D", str(data), "-w"]
     try:
         quiet(
             *pg,
             "-l",
-            os.devnull,
+            pg_log,
             "-o",
             f"-c listen_addresses='127.0.0.1' -p {pgport} -k ''",
             "start",
@@ -160,6 +172,7 @@ def database(directory, resources, pgport):
     finally:
         if (data / "postmaster.pid").exists():
             quiet(*pg, "stop", "-m", "fast")
+            scan_private(Path(pg_log).read_bytes(), "database-log")
 
 
 def common_name(value):
@@ -172,7 +185,7 @@ def sign(key, header, payload):
     return data.decode() + "." + url(r.to_bytes(32, "big") + s.to_bytes(32, "big"))
 
 
-def cert(d, name, issuer=None, server=False):
+def cert(d, name, issuer=None, server=False, expired=False):
     now = datetime.datetime.now(datetime.UTC)
     key = keygen()
     ident = common_name("localhost" if server else name)
@@ -186,7 +199,11 @@ def cert(d, name, issuer=None, server=False):
         .public_key(key.public_key())
         .serial_number(x509.random_serial_number())
         .not_valid_before(now - datetime.timedelta(minutes=5))
-        .not_valid_after(now + datetime.timedelta(days=2 if ca else 1))
+        .not_valid_after(
+            now - datetime.timedelta(minutes=1)
+            if expired
+            else now + datetime.timedelta(days=2 if ca else 1)
+        )
         .add_extension(
             x509.BasicConstraints(ca=ca, path_length=0 if ca else None), critical=True
         )
@@ -239,7 +256,7 @@ def cert(d, name, issuer=None, server=False):
 driver = r"""
 alias SecretHub.Core.{Repo, Audit}
 alias SecretHub.Core.Auth.{AppRole, CliAccess}
-alias SecretHub.Core.Operator.{Enrollment, Operation}
+alias SecretHub.Core.Operator.{Enrollment, Operation, Push}
 alias SecretHub.Core.Vault.SealState
 alias SecretHub.Shared.Crypto.Shamir
 alias SecretHub.Web.OperatorEndpoint
@@ -268,6 +285,11 @@ GenServer.stop(probe)
 Ecto.Migrator.run(Repo, :up, all: true, log: false)
 {:ok, _} = SealState.start_link()
 conf = OperatorEndpoint.config(:operator)
+true = conf.push_enabled
+%{providers: %{"ios" => %{mode: :apns, environment: "sandbox"}}} = settings = Push.config()
+# Override only in this throwaway process, before any enrollment or domain writes.
+Application.put_env(:secrethub_core, :operator_push,
+  %{settings | providers: %{"ios" => %{environment: "sandbox", mode: :capture, pid: self()}}})
 
 Stream.repeatedly(fn -> SealState.status().state end)
 |> Enum.find(fn state ->
@@ -336,6 +358,23 @@ IO.stream(:stdio, :line)
           })
         end
         {:ok, true}
+
+      "check_delivery" ->
+        :ok = Push.Outbox.drain()
+        [row] = Repo.all(Push.Delivery)
+        true = row.state == "sent"
+        id = row.id
+        receive do
+          {:operator_push, ^id} -> :ok
+        after
+          1_000 -> raise "missing notification"
+        end
+        :ok = Push.Outbox.drain()
+        receive do
+          {:operator_push, _} -> raise "duplicate notification"
+        after
+          0 -> {:ok, true}
+        end
 
       "check_claim" ->
         [request] = CliAccess.list_visible()
@@ -410,6 +449,7 @@ def child(args, cwd, env):
 
     def listen():
         for line in proc.stdout:
+            scan_private(line.encode(), Path(args[0]).name + "-output")
             if re.fullmatch(r"CLI Access Code: [A-Z2-7]{6}", line.rstrip()):
                 inbox.put(line.split()[-1])
             elif line.startswith("@"):
@@ -459,10 +499,12 @@ def request(conn, path, status=200, method="GET", body=None, headers=None):
     )
     resp = conn.getresponse()
     raw = resp.read()
+    scan_private(raw, "http-response")
     try:
         parsed = json.loads(raw)
     except ValueError:
         parsed = {}
+    scan_private(encode(parsed), "http-response")
     if resp.status != status:
         raise AssertionError(
             (method, path, status, resp.status, parsed.get("error", {}).get("code"))
@@ -507,7 +549,7 @@ def enroll(d, admin, name, pair, root_hash):
     grants = (
         [
             "inbox.read", "access.read", "cli.decide", "cli.revoke",
-            "device.read", "pki.read", "audit.read",
+            "device.read", "pki.read", "audit.read", "push.self",
         ]
         if name == "mobile-a"
         else []
@@ -666,6 +708,101 @@ def challenge(phone, share=None):
     return csrf, decision, opid, action
 
 
+def push_decision(phone, token=None):
+    c, ka, reg = phone
+    _, csrf = boot(phone, "active")
+    status = request(c, api + "/push")[0]
+    assert status["ios"] == "sandbox" and status["android"] is None
+    destination = {"platform": "ios", "app_id": "app.gsmlg.secrethub", "environment": "sandbox"}
+    action = "push.bind" if token else "push.unbind"
+    op = str(uuid.uuid4())
+    payload = {
+        "action": action, "client_operation_id": op,
+        "target": {"kind": "device", "id": reg["device_id"]},
+        "expected_revision": {"revision": status["revision"]},
+        "options": dict(destination, token_sha256=sha(token.encode())) if token else {},
+    }
+    challenge = request(c, api + "/challenges", 200, "POST", payload, csrf)[0]
+    h, p = challenge["protected_b64"], challenge["payload_b64"]
+    claims = json.loads(dec(p))
+    assert all(claims[k] == v for k, v in payload.items())
+    assert claims["preview"] == dict(destination, state=status["state"])
+    assert claims["aud"] == origin + api and claims["device_id"] == reg["device_id"]
+    scan_private(dec(p), "challenge")
+    decision = {"challenge_id": challenge["challenge_id"], "compact_jws": sign(ka, h, p)}
+    if token:
+        wrong = dict(decision, push_token=secrets.token_hex(48))
+        assert request(c, api + "/decisions", 403, "POST", wrong, csrf) == "invalid_proof"
+        decision["push_token"] = token
+    confirm(phone, (csrf, decision, op, action), "bound" if token else "unbound")
+    new = request(c, api + "/push")[0]
+    assert new["revision"] != status["revision"]
+    assert new["token_sha256"] == (sha(token.encode()) if token else None)
+
+
+def scan_db(env):
+    cmd = ["pg_dump", "--no-owner", "--host=127.0.0.1",
+           "--port", env["DATABASE_PORT"], "--no-password",
+           "secrethub_test" + env["MIX_TEST_PARTITION"]]
+    dump = subprocess.run(cmd, env=env, check=True, timeout=60,
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    assert b"operator_push_endpoints" in dump.stdout
+    scan_private(dump.stdout, "database-export")
+    return dump.stdout
+
+
+def check_recovery(env, snapshot, revoked, active):
+    # Use only the disposable cluster created by database(). Compare its
+    # actual data directory again before altering connection settings.
+    live = "secrethub_test" + env["MIX_TEST_PARTITION"]
+    assert re.fullmatch(r"secrethub_test_mtls_[0-9a-f]{12}", live)
+    old = live + "_quarantine"
+
+    def sql(db, query):
+        cmd = ["psql", "-X", "-qAtw", "--set=ON_ERROR_STOP=1",
+               "--host=127.0.0.1", "--port", env["DATABASE_PORT"], "--dbname", db]
+        result = subprocess.run(
+            cmd, input=query if isinstance(query, bytes) else query.encode(),
+            env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            check=True, timeout=90,
+        )
+        scan_private(result.stdout, "restore-output")
+        return result.stdout.strip()
+
+    assert sql("postgres", "SHOW data_directory") == env["PG_TEST_DIR"].encode()
+    sql("postgres", f"CREATE DATABASE {old}")
+    # pg_dump 17 emits this preamble even for a PostgreSQL 16 source.
+    # Remove just the unsupported SET on older servers, never a COPY row.
+    if int(sql("postgres", "SHOW server_version_num")) < 170000:
+        preamble, separator, rows = snapshot.partition(b"\nCOPY ")
+        preamble = preamble.replace(b"\nSET transaction_timeout = 0;\n", b"\n", 1)
+        snapshot = preamble + separator + rows
+    sql(old, snapshot)
+    count = "SELECT count(*) FROM operator_push_endpoints WHERE disabled_at IS NULL"
+    assert sql(old, count) == b"1" and sql(live, count) == b"0"
+    sql("postgres", f"ALTER DATABASE {old} ALLOW_CONNECTIONS false")
+    assert sql("postgres", f"SELECT datallowconn FROM pg_database WHERE datname='{old}'") == b"f"
+    # The listener has no fallback to the restored identity during or after
+    # an outage of the live fixture. Never start a worker against the copy.
+    sql("postgres", f"ALTER DATABASE {live} ALLOW_CONNECTIONS false")
+    try:
+        sql("postgres", f"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='{live}'")
+        assert request(active, api + "/status", 503) == "core_unavailable"
+    finally:
+        sql("postgres", f"ALTER DATABASE {live} ALLOW_CONNECTIONS true")
+    for _ in range(12):
+        try:
+            assert request(active, api + "/status")[0]["state"] == "unsealed"
+            break
+        except AssertionError:
+            time.sleep(0.5)
+    else:
+        raise RuntimeError("fixture did not reconnect")
+    assert request(revoked, api + "/bootstrap", 403) == "forbidden"
+    assert sql(live, count) == b"0"
+    print("PASS: isolated pre-revocation restore, database outage and live recovery", flush=True)
+
+
 def access_decision(phone, row, action, result, role=None):
     conn, ka, reg = phone
     _, csrf = boot(phone, "active")
@@ -778,7 +915,9 @@ def check_real_cli(cli, admin, core, phone):
         return result.stdout
 
     with child([exe, "login", "--server", server], home, env) as (login, inbox):
-        row_id = approve_cli(phone, receive(inbox))
+        code = receive(inbox)
+        assert admin("check_delivery")
+        row_id = approve_cli(phone, code)
         assert login.wait(timeout=25) == 0
     assert admin("check_claim")
     print("PASS: CLI login, matching code, signed mTLS approval and one HTTP claim", flush=True)
@@ -815,6 +954,8 @@ def run(d, directory, env, cli):
     cert(d, "server", sroot, server=True)
     cert(d, "unrelated", foreign)
     cert(d, "unlisted", client_root)
+    cert(d, "server-only", client_root, server=True)
+    cert(d, "expired", client_root, expired=True)
     a = cert(d, "mobile-a", client_root)
     b = cert(d, "mobile-b", client_root)
     root_hash = sha(sroot[1].public_bytes(der))
@@ -843,6 +984,15 @@ def run(d, directory, env, cli):
         "PAIRING": "1",
         "VAULT": "1",
         "AUTHORIZATIONS": "1",
+        "PUSH_ENABLED": "1",
+        "APNS_ENVIRONMENT": "sandbox",
+        "APNS_TEAM_ID": "TESTTEAM01",
+        "APNS_KEY_ID": "TESTKEY001",
+        "APNS_KEY_FILE": memory_file(
+            d["resources"], keygen().private_bytes(
+                pem, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+            )
+        ),
         "SINGLE_CORE": "true",
         "CLIENT_CA": d["operator-client-ca.crt"],
         "ROOT_SHA256": root_hash,
@@ -913,7 +1063,7 @@ def run(d, directory, env, cli):
                 )
                 == "forbidden"
             )
-            for name in [None, "unrelated"]:
+            for name in [None, "unrelated", "server-only", "expired"]:
                 try:
                     request(client(d, name), path)
                 except (
@@ -923,7 +1073,7 @@ def run(d, directory, env, cli):
                 ):
                     pass
                 else:
-                    raise AssertionError("missing or non-trusted client accepted")
+                    raise AssertionError(("unexpected TLS acceptance", name))
             assert (
                 request(client(d, "unlisted"), path, 403, headers=fake) == "forbidden"
             )
@@ -942,7 +1092,7 @@ def run(d, directory, env, cli):
                 request(c, blocked, 404)
             request(c, path, 404, "POST")
             print(
-                "PASS: mTLS, unknown leaf, direct access, spoofed headers, admin/agent/machine isolation",
+                "PASS: mTLS, wrong CA/EKU, expired and unknown leaf, direct access, spoofed headers, site isolation",
                 flush=True,
             )
             confirm(mobile_a, challenge(mobile_a), "activated")
@@ -954,6 +1104,7 @@ def run(d, directory, env, cli):
             assert request(c, api + "/requests?kind=cli", 423) == "vault_sealed"
             first = admin("mobile-a")
             last = admin("mobile-c")
+            assert request(c, api + "/push", 423) == "vault_sealed"
             initial = request(c, api + "/status")[0]
             assert (
                 initial["threshold"] == 3
@@ -996,15 +1147,25 @@ def run(d, directory, env, cli):
             for section in ("devices", "certificates", "audit"):
                 assert request(mobile_b[0], api + "/" + section, 403) == "forbidden"
             print("PASS: scoped device, CA and audit views through Caddy", flush=True)
+            assert request(mobile_b[0], api + "/push", 403) == "forbidden"
+            # The complete scenario spans more than one device quota window.
+            # Keep the production limits and start CLI login after this pause.
+            time.sleep(61)
+            for marker in push_markers:
+                push_decision(mobile_a, marker)
+            snapshot = scan_db(env)
             if cli:
                 check_real_cli(cli, admin, core, mobile_a)
             else:
                 pending = admin("cli")
+                assert admin("check_delivery")
                 assert approve_cli(mobile_a, pending["code"]) == pending["id"]
                 assert admin("claim")
                 revoke_cli(mobile_a, pending["id"])
                 assert admin("revoked")
                 print("PASS: mTLS CLI approval, one claim, renewal and revocation", flush=True)
+            push_decision(mobile_a)
+            print("PASS: signed bind, rotation, one captured reminder and signed unlink", flush=True)
             rows = admin("check")
             assert sum(row["result"] == "unsealed" for row in rows) == 1
             print(
@@ -1015,6 +1176,8 @@ def run(d, directory, env, cli):
             assert request(c, path, 403) == "forbidden"
             assert request(c, api + "/operations/" + op, 403) == "forbidden"
             assert request(mobile_b[0], api + "/status")[0]["state"] == "unsealed"
+            if args.recovery_check:
+                check_recovery(env, snapshot, c, mobile_b[0])
             print(
                 "PASS: immediate revocation on same TLS session with second phone unaffected",
                 flush=True,
@@ -1028,7 +1191,7 @@ if __name__ == "__main__":
         )
     if not hasattr(os, "memfd_create") or not Path("/proc/self/fd").exists():
         raise SystemExit("Linux with memfd and /proc is required")
-    for exe in ("caddy", "initdb", "pg_ctl", "mix"):
+    for exe in ("caddy", "initdb", "pg_ctl", "pg_dump", "mix"):
         if not shutil.which(exe):
             raise SystemExit("Missing executable: " + exe)
     if not all(
@@ -1040,7 +1203,11 @@ if __name__ == "__main__":
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     parser = argparse.ArgumentParser()
     parser.add_argument("--real-cli", action="store_true", help="build and run the CLI escript")
+    parser.add_argument("--recovery-check", action="store_true",
+                        help="exercise the isolated pre-revocation restore and database outage")
     args = parser.parse_args()
+    if args.recovery_check and not shutil.which("psql"):
+        raise SystemExit("Missing executable: psql")
     private, port, pgport, machine_port = free_ports()
     origin = f"https://localhost:{port}"
     with (
@@ -1051,3 +1218,6 @@ if __name__ == "__main__":
         cli = build_cli(directory) if args.real_cli else None
         with database(directory, resources, pgport) as env:
             run({"resources": resources}, directory, env, cli)
+    if privacy_failures:
+        raise RuntimeError("synthetic push marker in " + ", ".join(sorted(privacy_failures)))
+    print("PASS: no raw notification token marker in service logs, HTTP responses or database export")

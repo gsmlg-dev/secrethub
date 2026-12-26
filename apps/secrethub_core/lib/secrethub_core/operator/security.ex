@@ -9,7 +9,7 @@ defmodule SecretHub.Core.Operator.Security do
   alias SecretHub.Core.Repo
   alias SecretHub.Shared.Schemas.{AuditLog, Certificate}
 
-  @events ~w(operator.registered operator.activated operator.revoked operator.contribution
+  @events ~w(operator.registered operator.activated operator.revoked operator.contribution operator.push.bind operator.push.unbind
     operator.agent.approve operator.agent.reject operator.cli.approve operator.cli.reject
     operator.cli.revoke operator.ssh.approve operator.ssh.retire)
   @device_fields ~w(id label state not_before not_after issuer_sha256 leaf_sha256 capabilities)a

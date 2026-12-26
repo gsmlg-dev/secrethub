@@ -6,6 +6,7 @@ defmodule SecretHub.Core.Agents.Enrollment do
   import Ecto.Query
 
   alias SecretHub.Core.Agents.ConnectionManager
+  alias SecretHub.Core.Operator.Push.Outbox
   alias SecretHub.Core.PKI
   alias SecretHub.Core.Repo
   alias SecretHub.Shared.Crypto.AgentCSRProof
@@ -46,7 +47,7 @@ defmodule SecretHub.Core.Agents.Enrollment do
          {:ok, enrollment} <-
            %AgentEnrollment{}
            |> AgentEnrollment.pending_changeset(attrs)
-           |> Repo.insert() do
+           |> Outbox.insert("agent") do
       {:ok, %{enrollment: enrollment, pending_token: pending_token}}
     else
       {:error, %Ecto.Changeset{} = changeset} -> {:error, changeset}

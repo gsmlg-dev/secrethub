@@ -7,7 +7,7 @@ defmodule SecretHub.Core.Operator.Authorizations do
   alias SecretHub.Core.Repo
   alias SecretHub.Core.Vault.SealState
 
-  @rights ~w(inbox.read access.read cli.decide cli.revoke agent.decide ssh.approve ssh.retire device.read pki.read audit.read)
+  @rights ~w(inbox.read access.read cli.decide cli.revoke agent.decide ssh.approve ssh.retire device.read pki.read audit.read push.self)
   @actions %{
     "cli.approve" => {"requests", "cli", "cli.decide", "approved"},
     "cli.reject" => {"requests", "cli", "cli.decide", "rejected"},
@@ -27,6 +27,8 @@ defmodule SecretHub.Core.Operator.Authorizations do
   def grants(config, supplied) do
     if is_list(supplied) and Enum.all?(supplied, &(&1 in @rights)) and
          (supplied == [] or Map.get(config, :authorizations, false)) and
+         ("push.self" not in supplied or
+            (Map.get(config, :push_enabled, false) and "inbox.read" in supplied)) and
          Enum.all?(@actions, fn {_, {section, _, right, _}} ->
            right not in supplied or read?(supplied, section)
          end) do

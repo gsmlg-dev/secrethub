@@ -256,7 +256,14 @@ case System.get_env("SECRET_HUB_OPERATOR_ENABLED") do
 
   value when value in ["true", "1"] ->
     operator_config = SecretHub.Web.OperatorConfig.load!(secrethub_role)
-    config :secrethub_web, SecretHub.Web.OperatorEndpoint, operator_config
+    push = SecretHub.Web.OperatorConfig.push_config(operator_config[:operator])
+    profile = Map.put(operator_config[:operator], :push_enabled, not is_nil(push))
+    config :secrethub_core, :operator_push, push
+
+    config :secrethub_web,
+           SecretHub.Web.OperatorEndpoint,
+           Keyword.put(operator_config, :operator, profile)
+
     config :secrethub_core, operator_node_ref: operator_config[:operator].node_ref
 
   _ ->

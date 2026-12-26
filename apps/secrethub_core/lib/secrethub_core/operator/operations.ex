@@ -2,7 +2,7 @@ defmodule SecretHub.Core.Operator.Operations do
   @moduledoc "Bound, short-lived ES256 challenges and device-scoped operation receipts."
   import Ecto.Query
   alias Ecto.Changeset
-  alias SecretHub.Core.Operator.{Authorizations, Enrollment, Operation, Proof}
+  alias SecretHub.Core.Operator.{Authorizations, Enrollment, Operation, Proof, Push}
   alias SecretHub.Core.Repo
   alias SecretHub.Core.Vault.SealState
   alias SecretHub.Shared.Crypto.Shamir
@@ -84,7 +84,8 @@ defmodule SecretHub.Core.Operator.Operations do
          {:ok, claims, hash} <- Proof.verify(jws, d.ka_spki, header(d)),
          ^op <- claims["challenge_id"],
          true <- is_binary(claims["action"]),
-         {:ok, share} <- input(claims, body) do
+         {:ok, share} <- input(claims, body),
+         {:ok, destination} <- Push.prepare(claims, share, d) do
       status = snapshot(claims["action"])
 
       result =
@@ -105,11 +106,12 @@ defmodule SecretHub.Core.Operator.Operations do
             :invalid_proof
           )
 
-          accept!(config, locked, operation, claims, status)
+          accept!(config, locked, operation, claims, status, destination)
         end)
 
       deliver(result, share, config, d)
     else
+      {:error, :vault_sealed} -> {:error, :vault_sealed}
       _ -> {:error, :invalid_proof}
     end
   end
@@ -117,9 +119,9 @@ defmodule SecretHub.Core.Operator.Operations do
   def decide(_, _, _), do: {:error, :invalid_request}
 
   # Exact retries return the previous receipt. Only the first commit dispatches.
-  defp accept!(_, _, %{state: state} = o, _, _) when state != "pending", do: receipt(o)
+  defp accept!(_, _, %{state: state} = o, _, _, _) when state != "pending", do: receipt(o)
 
-  defp accept!(config, d, o, claims, status) do
+  defp accept!(config, d, o, claims, status, destination) do
     now = System.system_time(:second)
 
     check!(
@@ -147,6 +149,11 @@ defmodule SecretHub.Core.Operator.Operations do
         Repo.update!(Changeset.change(o, state: "accepted"))
         binding = Map.take(status, [:node_ref, :epoch, :revision, :share_generation])
         {:dispatch, o, Map.merge(binding, %{operation_id: o.id, device_id: d.id})}
+
+      action when action in ["push.bind", "push.unbind"] ->
+        result = Push.apply!(plan, d, destination)
+        Enrollment.audit!("operator." <> action, d.id, o.id)
+        finish!(o, "applied", result)
 
       action ->
         {result, notify} = Authorizations.apply!(plan, d.id)
@@ -235,7 +242,12 @@ defmodule SecretHub.Core.Operator.Operations do
     }
 
   defp snapshot("vault.contribute"), do: SealState.operator_status()
-  defp snapshot(action), do: if(Authorizations.action?(action), do: Authorizations.snapshot())
+
+  defp snapshot(action),
+    do: if(Authorizations.action?(action) or Push.action?(action), do: Authorizations.snapshot())
+
+  defp plan!(config, device, action, params, epoch) when action in ["push.bind", "push.unbind"],
+    do: Push.plan!(config, device, action, params, epoch)
 
   defp plan!(config, device, action, params, status) do
     if Authorizations.action?(action) do
@@ -302,6 +314,12 @@ defmodule SecretHub.Core.Operator.Operations do
   end
 
   defp commitment!(_, _), do: %{}
+
+  defp input(%{"action" => "push.bind"}, %{"push_token" => token} = body)
+       when map_size(body) == 3 and is_binary(token) and byte_size(token) in 16..4096,
+       do: {:ok, token}
+
+  defp input(%{"action" => "push.unbind"}, body) when map_size(body) == 2, do: {:ok, nil}
 
   defp input(%{"action" => action}, body) when map_size(body) == 2 do
     if action == "device.activate" or Authorizations.action?(action), do: {:ok, nil}, else: :error

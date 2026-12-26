@@ -2,7 +2,7 @@ defmodule SecretHub.Web.OperatorPairingTest do
   use SecretHub.Web.ConnCase, async: false
   alias SecretHub.Core.Agents.Enrollment, as: AgentEnrollment
   alias SecretHub.Core.Auth.{AppRole, CliAccess}
-  alias SecretHub.Core.Operator.{Authorizations, Enrollment, Operation, Proof}
+  alias SecretHub.Core.Operator.{Authorizations, Enrollment, Operation, Proof, Push}
   alias SecretHub.Core.PKI.{CA, CSR}
   alias SecretHub.Core.Repo
   alias SecretHub.Core.Vault.SealState
@@ -12,7 +12,7 @@ defmodule SecretHub.Web.OperatorPairingTest do
   alias X509.Certificate.Extension
   @moduletag :tmp_dir
 
-  setup %{tmp_dir: dir} do
+  setup %{tmp_dir: dir} = ctx do
     issuer = PrivateKey.new_ec(:secp256r1)
     ca = Certificate.self_signed(issuer, "/CN=Test Operator CA", template: :root_ca)
     path = Path.join(dir, "devices.json")
@@ -24,6 +24,7 @@ defmodule SecretHub.Web.OperatorPairingTest do
       environment_id: "lab",
       transactions: true,
       authorizations: true,
+      push_enabled: ctx[:push] == true,
       vault_enabled: true,
       node_ref: "node1",
       vault_ref: "main",
@@ -34,6 +35,22 @@ defmodule SecretHub.Web.OperatorPairingTest do
       devices_file: path,
       proxy_token_hash: Proof.sha(proxy)
     }
+
+    if config.push_enabled do
+      previous = Push.config()
+
+      on_exit(fn ->
+        if previous,
+          do: Application.put_env(:secrethub_core, :operator_push, previous),
+          else: Application.delete_env(:secrethub_core, :operator_push)
+      end)
+
+      Application.put_env(:secrethub_core, :operator_push, %{
+        environment_id: "lab",
+        issuer_sha256: config.issuer_sha256,
+        providers: %{"ios" => %{mode: :capture, environment: "sandbox", pid: self()}}
+      })
+    end
 
     start_supervised!({OperatorEndpoint, server: false, operator: config})
     start_supervised!({SealState, operator_node_ref: "node1"})
@@ -265,6 +282,167 @@ defmodule SecretHub.Web.OperatorPairingTest do
 
     assert %{"items" => [%{"title" => "operator.registered"}], "next_cursor" => nil} =
              data(get_api(c, "audit?cursor=" <> cursor))
+  end
+
+  test "push is opt-in, device-specific and requires an unsealed Vault", c do
+    assert {:error, :forbidden} = Authorizations.grants(c.config, ["push.self"])
+
+    assert {:error, :forbidden} =
+             Authorizations.grants(%{c.config | push_enabled: false}, ~w(inbox.read push.self))
+
+    c = c |> register(false, ["inbox.read"]) |> activate()
+    unseal!()
+    assert get_api(c, "push").status == 403
+    assert get_api(c, "push?device_id=" <> c.id).status == 404
+    assert get_api(c, "push/" <> c.id).status == 404
+  end
+
+  def capture_decision(_name, measurements, metadata, pid) do
+    send(pid, {:decision_metric, measurements, metadata})
+  end
+
+  @tag :push
+  test "signed binding is atomic, rejects token and environment substitution, and stores only ciphertext",
+       c do
+    c = c |> register(false, ~w(inbox.read push.self)) |> activate()
+    assert get_api(c, "push").status == 423
+    unseal!()
+    status = data(get_api(c, "push"))
+    assert status["state"] == "unbound"
+    assert status["ios"] == "sandbox"
+    token = Proof.hex(Ecto.UUID.generate())
+    req = push_request(c.id, status, token)
+    invalid = put_in(req, [:options, :environment], "production")
+    assert post_api(c, "challenges", invalid).status == 403
+    other = put_in(req, [:target, :id], Ecto.UUID.generate())
+    assert post_api(c, "challenges", other).status == 409
+    assert post_api(c, "challenges", Map.put(req, :push_token, token)).status == 409
+    challenge = data(post_api(c, "challenges", req))
+    {:ok, bytes} = Proof.unurl(challenge["payload_b64"])
+    refute bytes =~ token
+
+    assert Jason.decode!(bytes)["preview"] == %{
+             "platform" => "ios",
+             "environment" => "sandbox",
+             "app_id" => "app.gsmlg.secrethub",
+             "state" => "unbound"
+           }
+
+    proof = signed(challenge, c.ka)
+    assert post_api(c, "decisions", proof).status == 403
+    assert post_api(c, "decisions", Map.put(proof, :push_token, Proof.hex("other"))).status == 403
+    assert Repo.all(Push.Endpoint) == []
+    ref = make_ref()
+
+    :ok =
+      :telemetry.attach(
+        ref,
+        [:secrethub, :operator, :decision],
+        &__MODULE__.capture_decision/4,
+        self()
+      )
+
+    on_exit(fn -> :telemetry.detach(ref) end)
+    decision = Map.put(proof, :push_token, token)
+    assert %{"result" => "bound"} = receipt = data(post_api(c, "decisions", decision))
+    assert_received {:decision_metric, %{count: 1, duration: elapsed} = measurements, meta}
+    assert map_size(measurements) == 2 and elapsed >= 0
+    assert meta == %{status: 200}
+    assert data(post_api(c, "decisions", decision)) == receipt
+    assert data(get_api(c, "operations/" <> req.client_operation_id)) == receipt
+    new_status = data(get_api(c, "push"))
+    assert new_status["state"] == "bound"
+    assert new_status["token_sha256"] == Proof.hex(token)
+    assert new_status["revision"] != status["revision"]
+    [endpoint] = Repo.all(Push.Endpoint)
+    assert endpoint.token_sha256 == Proof.hex(token)
+    refute String.contains?(endpoint.token_ciphertext, token)
+    refute inspect(endpoint) =~ endpoint.token_sha256
+    refute Jason.encode!([receipt, new_status]) =~ token
+    event = Ecto.UUID.generate()
+    assert Push.deliver(%{endpoint | token_ciphertext: <<0>>}, event) == :permanent
+    refute_received {:operator_push, _}
+    assert Push.deliver(endpoint, event) == :ok
+    assert_received {:operator_push, ^event}
+    assert {:ok, _} = Enrollment.revoke(c.config, c.id)
+    assert Repo.all(Push.Endpoint) == []
+    assert Push.deliver(endpoint, event) == :permanent
+    refute_received {:operator_push, _}
+  end
+
+  @tag :push
+  test "refresh and removal invalidate old proofs and never redirect queued work", c do
+    unseal!()
+    c = c |> register(false, ~w(inbox.read push.self)) |> activate()
+    s = data(get_api(c, "push"))
+    old = push_proof(c, s, Proof.hex("old"))
+    first = push_proof(c, s, Proof.hex("first"))
+    assert data(post_api(c, "decisions", first))["result"] == "bound"
+    [before] = Repo.all(Push.Endpoint)
+    s = data(get_api(c, "push"))
+    unbind = push_proof(c, s, nil)
+    fresh = push_proof(c, s, Proof.hex("fresh"))
+    assert data(post_api(c, "decisions", fresh))["result"] == "bound"
+    [after_update] = Repo.all(Push.Endpoint)
+    assert after_update.id == before.id
+    refute after_update.revision == before.revision
+    assert Push.deliver(before, Ecto.UUID.generate()) == :permanent
+    assert post_api(c, "decisions", unbind).status == 409
+    actual = push_proof(c, data(get_api(c, "push")), nil)
+    assert data(post_api(c, "decisions", actual))["result"] == "unbound"
+    assert data(get_api(c, "push"))["state"] == "unbound"
+    assert post_api(c, "decisions", old).status == 409
+    assert Repo.all(Push.Endpoint) == []
+    refute_received {:operator_push, _}
+  end
+
+  @tag :push
+  test "an approved device receives one opaque reminder for a fresh CLI request", c do
+    unseal!()
+    c = c |> register(false, ~w(inbox.read push.self)) |> activate()
+    token = Proof.hex("capture")
+    proof = push_proof(c, data(get_api(c, "push")), token)
+    assert data(post_api(c, "decisions", proof))["result"] == "bound"
+    {:ok, req} = CliAccess.create_request(%{"client_name" => "marker_private"}, "127.0.0.1")
+    [delivery] = Repo.all(Push.Delivery)
+    refute_received {:operator_push, _}
+
+    for marker <- [token, req.request_id, req.user_code, "marker_private"] do
+      refute inspect(delivery) =~ marker
+    end
+
+    assert :ok = Push.Outbox.drain()
+    assert_received {:operator_push, id}
+    assert id == delivery.id
+    assert :ok = Push.Outbox.drain()
+    refute_received {:operator_push, _}
+  end
+
+  defp push_request(id, status, token) do
+    options =
+      if token do
+        %{
+          platform: "ios",
+          app_id: "app.gsmlg.secrethub",
+          environment: "sandbox",
+          token_sha256: Proof.hex(token)
+        }
+      else
+        %{}
+      end
+
+    %{
+      action: if(token, do: "push.bind", else: "push.unbind"),
+      target: %{kind: "device", id: id},
+      expected_revision: %{revision: status["revision"]},
+      options: options,
+      client_operation_id: Ecto.UUID.generate()
+    }
+  end
+
+  defp push_proof(c, status, token) do
+    proof = post_api(c, "challenges", push_request(c.id, status, token)) |> data() |> signed(c.ka)
+    if token, do: Map.put(proof, :push_token, token), else: proof
   end
 
   test "signed CLI approval, one claim, renewal and revocation with no credential in projections",
