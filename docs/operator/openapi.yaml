@@ -1,0 +1,566 @@
+openapi: 3.1.0
+info:
+  title: SecretHub V2 external business PKI
+  version: 1.0.0
+  description: |
+    Management origin only. Caddy authenticates the operator over mTLS.
+    Send no query string. For POST, first GET /v1/sys/csrf-token, preserve
+    its session cookie and send csrf_token in X-CSRF-Token. The management
+    pipeline also accepts _csrf_token and removes it before body validation.
+    Responses use Cache-Control no-store. Exclude bodies from access logs.
+
+    Exchange only the public UTF-8 JSON files defined below. Reject duplicate
+    fields. Bundle inputs are JSON strings containing the exact file bytes.
+    Length limits apply to UTF-8 bytes before JSON string escaping. Validate
+    the embedded contentSchema separately when a client treats it as annotation.
+    Never send an archive, password, recovery share or private key.
+servers:
+  - url: /admin/api/pki/external
+security:
+  - OperatorMTLS: []
+paths:
+  /roots:
+    get:
+      operationId: getExternalStatus
+      summary: List the policy, registered roots and request summaries.
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/Status'}}
+        '400': {$ref: '#/components/responses/BadQuery'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/Invalid'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+    post:
+      operationId: registerExternalRoot
+      summary: Stage a public root with its CRL and separately verified fingerprint.
+      security: [{OperatorMTLS: [], Session: [], CSRF: []}]
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/RegisterRoot'}}
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/RegisteredRoot'}}
+        '400': {$ref: '#/components/responses/BadQuery'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '422': {$ref: '#/components/responses/Invalid'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /roots/{id}/crls:
+    parameters: [{$ref: '#/components/parameters/RootId'}]
+    post:
+      operationId: replaceExternalCRL
+      summary: Update the signed cumulative CRL. Revoking the active issuer halts issuance.
+      security: [{OperatorMTLS: [], Session: [], CSRF: []}]
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/ReplaceCRL'}}
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/CRLResult'}}
+        '400': {$ref: '#/components/responses/BadQuery'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '422': {$ref: '#/components/responses/Invalid'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /intermediate-requests:
+    post:
+      operationId: createIntermediateRequest
+      summary: Generate and seal a fresh P-384 intermediate key.
+      security: [{OperatorMTLS: [], Session: [], CSRF: []}]
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/NewRequest'}}
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/ExportedRequest'}}
+        '400': {$ref: '#/components/responses/BadQuery'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '422': {$ref: '#/components/responses/Invalid'}
+        '423': {$ref: '#/components/responses/Sealed'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /intermediate-requests/{id}/bundle:
+    parameters: [{$ref: '#/components/parameters/RequestId'}]
+    get:
+      operationId: downloadIntermediateRequest
+      summary: Download the frozen request without reserializing it.
+      responses:
+        '200':
+          description: Exact request bytes, also available as a JSON attachment.
+          headers:
+            x-sh-bundle-sha256:
+              required: true
+              description: SHA-256 of the exact file bytes. Confirm out of band before signing.
+              schema: {$ref: '#/components/schemas/SHA256'}
+            Content-Disposition: {schema: {type: string}, description: 'Attachment named intermediate-{id}.json'}
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/OfflineRequest'}}
+        '400': {$ref: '#/components/responses/BadQuery'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '410': {$ref: '#/components/responses/Expired'}
+        '422': {$ref: '#/components/responses/Invalid'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /intermediate-requests/{id}/import:
+    parameters: [{$ref: '#/components/parameters/RequestId'}]
+    post:
+      operationId: importIntermediateResponse
+      summary: Import a candidate. Only byte-identical reimports are idempotent.
+      security: [{OperatorMTLS: [], Session: [], CSRF: []}]
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/ImportResponse'}}
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/RequestResult'}}
+        '400': {$ref: '#/components/responses/BadQuery'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '410': {$ref: '#/components/responses/Expired'}
+        '422': {$ref: '#/components/responses/Invalid'}
+        '423': {$ref: '#/components/responses/Sealed'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /intermediate-requests/{id}/cancel:
+    parameters: [{$ref: '#/components/parameters/RequestId'}]
+    post:
+      operationId: cancelIntermediateRequest
+      summary: Discard the pending key for an exported or imported request.
+      security: [{OperatorMTLS: [], Session: [], CSRF: []}]
+      requestBody:
+        required: false
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/Empty'}}
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/RequestResult'}}
+        '400': {$ref: '#/components/responses/BadQuery'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '410': {$ref: '#/components/responses/Expired'}
+        '422': {$ref: '#/components/responses/Invalid'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /intermediate-requests/{id}/impact:
+    parameters: [{$ref: '#/components/parameters/RequestId'}]
+    get:
+      operationId: previewIntermediateImpact
+      summary: Review the proposed chain and persisted certificate inventory.
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/Impact'}}
+        '400': {$ref: '#/components/responses/BadQuery'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '410': {$ref: '#/components/responses/Expired'}
+        '422': {$ref: '#/components/responses/Invalid'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /intermediate-requests/{id}/activate:
+    parameters: [{$ref: '#/components/parameters/RequestId'}]
+    post:
+      operationId: activateIntermediate
+      summary: Confirm the reviewed revision and impact to activate, rotate or resume.
+      security: [{OperatorMTLS: [], Session: [], CSRF: []}]
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/Activation'}}
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/RequestResult'}}
+        '400': {$ref: '#/components/responses/BadQuery'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '410': {$ref: '#/components/responses/Expired'}
+        '422': {$ref: '#/components/responses/Invalid'}
+        '423': {$ref: '#/components/responses/Sealed'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /halt:
+    post:
+      operationId: haltExternalIssuance
+      summary: Stop new business signatures while retaining valid verification chains.
+      security: [{OperatorMTLS: [], Session: [], CSRF: []}]
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/Halt'}}
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/HaltResult'}}
+        '400': {$ref: '#/components/responses/BadQuery'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '422': {$ref: '#/components/responses/Invalid'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+components:
+  securitySchemes:
+    OperatorMTLS: {type: mutualTLS}
+    Session: {type: apiKey, in: cookie, name: _secrethub_session}
+    CSRF: {type: apiKey, in: header, name: X-CSRF-Token}
+  parameters:
+    RootId:
+      name: id
+      in: path
+      required: true
+      description: Registered public root ID.
+      schema: {$ref: '#/components/schemas/Id'}
+    RequestId:
+      name: id
+      in: path
+      required: true
+      description: Intermediate request ID.
+      schema: {$ref: '#/components/schemas/RequestUUID'}
+  responses:
+    BadQuery:
+      description: Query strings are rejected with an empty body.
+    Forbidden:
+      description: Management ingress or CSRF verification failed before the controller.
+    NotFound:
+      description: Disabled feature (empty body) or unknown ID.
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [error]
+            properties:
+              error: {type: string, enum: [not_found]}
+    Conflict:
+      description: State, revision, impact, uniqueness, replay or CRL conflict.
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [error]
+            properties:
+              error: {type: string, enum: [conflict]}
+    Expired:
+      description: The pending request has expired.
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [error]
+            properties:
+              error: {type: string, enum: [expired]}
+    Invalid:
+      description: Invalid body, disabled operation or invalid public file.
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [error]
+            properties:
+              error: {type: string, enum: [invalid_request, invalid_package, disabled]}
+    Sealed:
+      description: Unseal Vault before retrying this private-key operation.
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [error]
+            properties:
+              error: {type: string, enum: [vault_sealed]}
+    Unavailable:
+      description: Storage, independent checkpoint or audit verification failed.
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [error]
+            properties:
+              error: {type: string, enum: [unavailable, witness_mismatch, audit_unavailable]}
+  schemas:
+    Id:
+      type: string
+      format: uuid
+      pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+    RequestUUID:
+      type: string
+      format: uuid
+      pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+    NullableId:
+      anyOf: [{$ref: '#/components/schemas/Id'}, {type: 'null'}]
+    SHA256: {type: string, minLength: 64, maxLength: 64, pattern: '^[0-9a-f]{64}$'}
+    Environment: {type: string, minLength: 1, maxLength: 24, pattern: '^[a-z][a-z0-9-]{0,23}$'}
+    Revision: {type: integer, minimum: 0, maximum: 9223372036854775807}
+    ExpectedRevision:
+      description: Use the returned revision. Decimal strings of up to 18 bytes are also accepted.
+      oneOf:
+        - {$ref: '#/components/schemas/Revision'}
+        - {type: string, maxLength: 18, pattern: '^[+]?[0-9]+$'}
+    CRLNumber: {type: integer, minimum: 1, maximum: 9223372036854775807}
+    Mode: {type: string, enum: [legacy, staging, external_required]}
+    State: {type: string, enum: [exported, imported, active, superseded, cancelled, expired, revoked]}
+    Serial: {type: [string, 'null'], pattern: '^[1-9][0-9]{0,48}$'}
+    Timestamp: {type: string, format: date-time}
+    DER:
+      type: string
+      contentEncoding: base64
+      description: Canonical padded standard Base64 of DER.
+      minLength: 4
+      pattern: '^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/][AQgw]==|[A-Za-z0-9+/]{2}[AEIMQUYcgkosw048]=)?$'
+    CertificateDER:
+      $ref: '#/components/schemas/DER'
+      minLength: 344
+      maxLength: 5464
+      anyOf: [{maxLength: 5460}, {pattern: '==$'}]
+      description: X.509 v3 CA, 256 to 4096 DER bytes, named P-384, ECDSA/SHA-384, critical CA and keyCertSign plus cRLSign, SKI and matching AKI only.
+    PublicRoot:
+      x-maxBytes: 140000
+      type: object
+      additionalProperties: false
+      description: |
+        At most 140000 bytes. Self-signed root with CN SecretHub <environment> Root
+        and path length 1. Pin SHA-256 of the root DER independently. The current
+        signed v2 CRL has a positive number, AKI, at most 2048 unique entries and
+        a lifetime of at most 30 days within root validity. Updates must increase
+        its number, preserve revocations and never move thisUpdate backwards.
+      required: [format_version, environment_id, root_fingerprint, root_der_b64, crl_der_b64]
+      properties:
+        format_version: {type: integer, const: 1}
+        environment_id: {$ref: '#/components/schemas/Environment'}
+        root_fingerprint: {$ref: '#/components/schemas/SHA256'}
+        root_der_b64: {$ref: '#/components/schemas/CertificateDER'}
+        crl_der_b64:
+          $ref: '#/components/schemas/DER'
+          description: Signed CRL of 64 to 98304 DER bytes.
+          minLength: 88
+          maxLength: 131072
+    OfflineRequest:
+      x-maxBytes: 8192
+      type: object
+      additionalProperties: false
+      description: |
+        Frozen compact ASCII JSON, at most 8192 bytes. Keep the listed field order,
+        with no BOM, whitespace or final newline. The CSR is an attribute-free
+        P-384 PKCS#10 request signed with SHA-384. Hash the CSR and SPKI DER.
+      required: [format_version, environment_id, request_id, root_fingerprint, profile, csr_der_b64, csr_sha256, spki_sha256, subject, validity_limit, expires_at]
+      properties:
+        format_version: {type: integer, const: 1}
+        environment_id: {$ref: '#/components/schemas/Environment'}
+        request_id: {$ref: '#/components/schemas/RequestUUID'}
+        root_fingerprint: {$ref: '#/components/schemas/SHA256'}
+        profile: {type: string, const: intermediate-p384-v1}
+        csr_der_b64:
+          $ref: '#/components/schemas/DER'
+          description: At most 4096 CSR DER bytes.
+          maxLength: 5464
+          anyOf: [{maxLength: 5460}, {pattern: '==$'}]
+        csr_sha256: {$ref: '#/components/schemas/SHA256'}
+        spki_sha256: {$ref: '#/components/schemas/SHA256'}
+        subject: {type: string, pattern: '^SecretHub [a-z][a-z0-9-]{0,23} Intermediate$'}
+        validity_limit: {type: integer, minimum: 1, description: 'Unix seconds, earlier of root expiry and creation plus 730 days.'}
+        expires_at: {type: integer, minimum: 1, description: 'Unix seconds, creation plus 24 hours.'}
+    OfflineResponse:
+      x-maxBytes: 16384
+      type: object
+      additionalProperties: false
+      description: |
+        At most 16384 bytes. Echo request identity and hashes unchanged. The
+        registered root DER must match exactly. The signed intermediate has
+        CN SecretHub <environment> Intermediate, path length 0, the requested
+        public key and validity within the reviewed limit and root validity.
+      required: [format_version, environment_id, request_id, root_fingerprint, csr_sha256, spki_sha256, certificate_der_b64, root_der_b64]
+      properties:
+        format_version: {type: integer, const: 1}
+        environment_id: {$ref: '#/components/schemas/Environment'}
+        request_id: {$ref: '#/components/schemas/RequestUUID'}
+        root_fingerprint: {$ref: '#/components/schemas/SHA256'}
+        csr_sha256: {$ref: '#/components/schemas/SHA256'}
+        spki_sha256: {$ref: '#/components/schemas/SHA256'}
+        certificate_der_b64: {$ref: '#/components/schemas/CertificateDER'}
+        root_der_b64: {$ref: '#/components/schemas/CertificateDER'}
+    PublicRootFile:
+      type: string
+      minLength: 1
+      maxLength: 140000
+      contentMediaType: application/json
+      contentSchema: {$ref: '#/components/schemas/PublicRoot'}
+    RegisterRoot:
+      type: object
+      additionalProperties: false
+      required: [fingerprint, bundle]
+      properties:
+        fingerprint: {$ref: '#/components/schemas/SHA256'}
+        bundle: {$ref: '#/components/schemas/PublicRootFile'}
+    ReplaceCRL:
+      type: object
+      additionalProperties: false
+      required: [bundle]
+      properties:
+        bundle: {$ref: '#/components/schemas/PublicRootFile'}
+    NewRequest:
+      type: object
+      additionalProperties: false
+      required: [root_id]
+      properties:
+        root_id: {$ref: '#/components/schemas/Id'}
+    ImportResponse:
+      type: object
+      additionalProperties: false
+      required: [bundle]
+      properties:
+        bundle: {type: string, minLength: 1, maxLength: 16384, contentMediaType: application/json, contentSchema: {$ref: '#/components/schemas/OfflineResponse'}}
+    Empty:
+      type: object
+      additionalProperties: false
+    Activation:
+      type: object
+      additionalProperties: false
+      required: [expected_revision, impact_sha256]
+      properties:
+        expected_revision: {$ref: '#/components/schemas/ExpectedRevision'}
+        impact_sha256: {$ref: '#/components/schemas/SHA256'}
+    Halt:
+      type: object
+      additionalProperties: false
+      required: [expected_revision]
+      properties:
+        expected_revision: {$ref: '#/components/schemas/ExpectedRevision'}
+    RegisteredRoot:
+      type: object
+      additionalProperties: false
+      required: [id, fingerprint, mode]
+      properties:
+        id: {$ref: '#/components/schemas/Id'}
+        fingerprint: {$ref: '#/components/schemas/SHA256'}
+        mode: {type: string, enum: [staging, external_required]}
+    CRLResult:
+      type: object
+      additionalProperties: false
+      required: [crl_number, next_update, halted]
+      properties:
+        crl_number: {$ref: '#/components/schemas/CRLNumber'}
+        next_update: {$ref: '#/components/schemas/Timestamp'}
+        halted: {type: boolean}
+    ExportedRequest:
+      type: object
+      additionalProperties: false
+      required: [id, state, digest, spki_sha256, expires_at]
+      properties:
+        id: {$ref: '#/components/schemas/RequestUUID'}
+        state: {type: string, const: exported}
+        digest: {$ref: '#/components/schemas/SHA256'}
+        spki_sha256: {$ref: '#/components/schemas/SHA256'}
+        expires_at: {$ref: '#/components/schemas/Timestamp'}
+    RequestResult:
+      type: object
+      additionalProperties: false
+      required: [id, state, serial, certificate_id]
+      properties:
+        id: {$ref: '#/components/schemas/RequestUUID'}
+        state: {$ref: '#/components/schemas/State'}
+        serial: {$ref: '#/components/schemas/Serial'}
+        certificate_id: {$ref: '#/components/schemas/NullableId'}
+    HaltResult:
+      type: object
+      additionalProperties: false
+      required: [halted, revision]
+      properties:
+        halted: {type: boolean, const: true}
+        revision: {$ref: '#/components/schemas/Revision'}
+    RootSummary:
+      type: object
+      additionalProperties: false
+      required: [id, environment_id, fingerprint, crl_number, next_update, valid_until, certificate_id]
+      properties:
+        id: {$ref: '#/components/schemas/Id'}
+        environment_id: {$ref: '#/components/schemas/Environment'}
+        fingerprint: {$ref: '#/components/schemas/SHA256'}
+        crl_number: {$ref: '#/components/schemas/CRLNumber'}
+        next_update: {$ref: '#/components/schemas/Timestamp'}
+        valid_until: {$ref: '#/components/schemas/Timestamp'}
+        certificate_id: {$ref: '#/components/schemas/NullableId'}
+    RequestSummary:
+      type: object
+      additionalProperties: false
+      required: [id, root_id, certificate_id, digest, spki_sha256, state, expires_at, serial, validity_limit]
+      properties:
+        id: {$ref: '#/components/schemas/RequestUUID'}
+        root_id: {$ref: '#/components/schemas/Id'}
+        certificate_id: {$ref: '#/components/schemas/NullableId'}
+        digest: {$ref: '#/components/schemas/SHA256'}
+        spki_sha256: {$ref: '#/components/schemas/SHA256'}
+        state: {$ref: '#/components/schemas/State'}
+        expires_at: {$ref: '#/components/schemas/Timestamp'}
+        serial: {$ref: '#/components/schemas/Serial'}
+        validity_limit: {$ref: '#/components/schemas/Timestamp'}
+    Status:
+      type: object
+      additionalProperties: false
+      required: [mode, revision, halted, active_request_id, environment_id, roots, requests]
+      properties:
+        mode: {$ref: '#/components/schemas/Mode'}
+        revision: {$ref: '#/components/schemas/Revision'}
+        halted: {type: boolean}
+        active_request_id: {$ref: '#/components/schemas/NullableId'}
+        environment_id: {$ref: '#/components/schemas/Environment'}
+        roots: {type: array, items: {$ref: '#/components/schemas/RootSummary'}}
+        requests: {type: array, items: {$ref: '#/components/schemas/RequestSummary'}}
+    ChainGroup:
+      type: object
+      additionalProperties: false
+      required: [type, issuer, count, earliest_expiry]
+      properties:
+        type: {type: string, enum: [root_ca, intermediate_ca, agent_client, app_client, admin_client]}
+        issuer: {$ref: '#/components/schemas/NullableId'}
+        count: {type: integer, minimum: 1}
+        earliest_expiry: {$ref: '#/components/schemas/Timestamp'}
+    Impact:
+      type: object
+      additionalProperties: false
+      required: [environment_id, request_id, revision, active_request_id, root_fingerprint, intermediate_fingerprint, spki_sha256, valid_until, crl_number, next_update, current_chains, mode, requires_manual_deployment, runtime_server_inventory, halted, impact_sha256, chain_pem]
+      properties:
+        environment_id: {$ref: '#/components/schemas/Environment'}
+        request_id: {$ref: '#/components/schemas/RequestUUID'}
+        revision: {$ref: '#/components/schemas/Revision'}
+        active_request_id: {$ref: '#/components/schemas/NullableId'}
+        root_fingerprint: {$ref: '#/components/schemas/SHA256'}
+        intermediate_fingerprint: {$ref: '#/components/schemas/SHA256'}
+        spki_sha256: {$ref: '#/components/schemas/SHA256'}
+        valid_until: {$ref: '#/components/schemas/Timestamp'}
+        crl_number: {$ref: '#/components/schemas/CRLNumber'}
+        next_update: {$ref: '#/components/schemas/Timestamp'}
+        current_chains: {type: array, items: {$ref: '#/components/schemas/ChainGroup'}}
+        mode: {$ref: '#/components/schemas/Mode'}
+        requires_manual_deployment: {type: boolean, const: true}
+        runtime_server_inventory: {type: string, const: manual_required}
+        halted: {type: boolean}
+        impact_sha256: {$ref: '#/components/schemas/SHA256', description: Opaque confirmation digest for this exact server preview.}
+        chain_pem: {type: string, description: Intermediate PEM followed by public root PEM.}

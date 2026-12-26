@@ -7,7 +7,7 @@ defmodule SecretHub.Web.RuntimeServerCertificateController do
 
   use SecretHub.Web, :controller
 
-  alias SecretHub.Core.Audit
+  alias SecretHub.Core.{Audit, Repo}
   alias SecretHub.Core.PKI.Issuer
   alias SecretHub.Shared.Schemas.Certificate
 
@@ -18,8 +18,7 @@ defmodule SecretHub.Web.RuntimeServerCertificateController do
       |> put_resp_header("pragma", "no-cache")
 
     with {:ok, host, names} <- server_names(params),
-         {:ok, material} <- Issuer.issue_server_certificate(host, names),
-         :ok <- audit_issuance(conn, host, names, material) do
+         {:ok, material} <- issue_and_audit(conn, host, names) do
       conn |> put_status(:created) |> json(%{data: material})
     else
       {:error, :invalid_server_names} ->
@@ -29,6 +28,16 @@ defmodule SecretHub.Web.RuntimeServerCertificateController do
       when reason in [:no_active_ca, :ca_private_key_unavailable, :audit_unavailable] ->
         conn |> put_status(:service_unavailable) |> json(%{error: to_string(reason)})
     end
+  end
+
+  # Hold the shared issuer lock through the durable record of this issuance.
+  defp issue_and_audit(conn, host, names) do
+    Repo.transact(fn ->
+      with {:ok, material} <- Issuer.issue_server_certificate(host, names),
+           :ok <- audit_issuance(conn, host, names, material) do
+        {:ok, material}
+      end
+    end)
   end
 
   defp server_names(params) do

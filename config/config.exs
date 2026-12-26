@@ -178,7 +178,8 @@ config :phoenix, :filter_parameters, [
   "masterPasswordHash",
   "encrypted_key",
   "encryptedPrivateKey",
-  "ciphertext"
+  "ciphertext",
+  "bundle"
 ]
 
 # Configures Elixir's Logger

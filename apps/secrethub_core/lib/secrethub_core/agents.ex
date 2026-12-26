@@ -16,6 +16,7 @@ defmodule SecretHub.Core.Agents do
 
   alias SecretHub.Core.Agents.ConnectionManager
   alias SecretHub.Core.{Audit, Repo}
+  alias SecretHub.Core.PKI.IssuancePolicy
   alias SecretHub.Shared.Schemas.{Agent, Certificate, Lease, Policy}
 
   @type result :: {:ok, term()} | {:error, term()}
@@ -36,13 +37,17 @@ defmodule SecretHub.Core.Agents do
     with :ok <- validate_bootstrap_credentials(role_id, secret_id) do
       agent_id = generate_agent_id(metadata)
 
-      case Repo.get_by(Agent, agent_id: agent_id) do
-        nil ->
-          bootstrap_new_agent(agent_id, role_id, secret_id, metadata)
+      Repo.transact(fn ->
+        SecretHub.Core.AuthorizationVersions.lock_global()
 
-        %Agent{} = existing_agent ->
-          bootstrap_existing_agent(existing_agent, agent_id)
-      end
+        case Repo.get_by(Agent, agent_id: agent_id) do
+          nil ->
+            bootstrap_new_agent(agent_id, role_id, secret_id, metadata)
+
+          %Agent{} = existing_agent ->
+            bootstrap_existing_agent(existing_agent, agent_id)
+        end
+      end)
     end
   end
 
@@ -117,7 +122,9 @@ defmodule SecretHub.Core.Agents do
   def mark_trusted_connected(agent_id), do: mark_trusted_connected(agent_id, nil)
 
   def mark_trusted_connected(agent_id, certificate_id) do
-    with {:ok, certificate_id} <- cast_certificate_id(certificate_id) do
+    with {:ok, certificate_id} <- cast_certificate_id(certificate_id),
+         :ok <-
+           runtime_authorization_error(agent_id, certificate_id, @runtime_connectable_statuses) do
       do_mark_trusted_connected(agent_id, certificate_id)
     end
   end
@@ -543,24 +550,24 @@ defmodule SecretHub.Core.Agents do
   # Private helper functions
 
   defp authenticate_agent_with_valid_approle(agent) do
-    # Issue certificate for the agent
-    case issue_agent_certificate(agent) do
-      {:ok, certificate} ->
-        # Update agent to active status
-        {:ok, updated_agent} =
-          Agent.authenticate_changeset(agent, certificate)
-          |> Ecto.Changeset.change(%{role_id: nil, secret_id: nil})
-          |> Repo.update()
+    Repo.transact(fn ->
+      SecretHub.Core.AuthorizationVersions.lock_global()
 
-        {:ok,
-         %{
-           certificate: certificate,
-           agent: updated_agent
-         }}
-
-      {:error, reason} ->
-        {:error, "Failed to issue certificate: #{inspect(reason)}"}
-    end
+      # A concurrent login may have consumed this bootstrap grant already.
+      with %Agent{status: :pending_bootstrap, role_id: role, secret_id: secret} = current
+           when role == agent.role_id and secret == agent.secret_id <- Repo.get(Agent, agent.id),
+           {:ok, certificate} <- issue_agent_certificate(current),
+           {:ok, updated} <-
+             current
+             |> Agent.authenticate_changeset(certificate)
+             |> Ecto.Changeset.change(%{role_id: nil, secret_id: nil})
+             |> Repo.update() do
+        {:ok, %{certificate: certificate, agent: updated}}
+      else
+        {:error, _} -> {:error, "Failed to issue certificate"}
+        _ -> {:error, "Invalid credentials"}
+      end
+    end)
   end
 
   defp is_valid_agent_secret_id?(%Agent{secret_id: stored_secret_id}, secret_id)
@@ -710,11 +717,16 @@ defmodule SecretHub.Core.Agents do
        when cert_type != :agent_client,
        do: {:error, :invalid_certificate_type}
 
-  defp verify_runtime_certificate(%Certificate{valid_until: valid_until}, _agent_id) do
-    if DateTime.compare(DateTime.utc_now(), valid_until) == :gt do
-      {:error, :certificate_expired}
-    else
-      :ok
+  defp verify_runtime_certificate(%Certificate{} = certificate, _agent_id) do
+    cond do
+      DateTime.compare(DateTime.utc_now(), certificate.valid_until) == :gt ->
+        {:error, :certificate_expired}
+
+      not IssuancePolicy.trusted_leaf?(certificate) ->
+        {:error, :certificate_revoked}
+
+      true ->
+        :ok
     end
   end
 

@@ -3,6 +3,7 @@ defmodule SecretHub.Web.RuntimeServerCertificateControllerTest do
 
   import ExUnit.CaptureLog
 
+  alias SecretHub.Core.ExternalFixtures
   alias SecretHub.Core.PKI.CA
   alias SecretHub.Core.Repo
   alias SecretHub.Shared.Schemas.Certificate
@@ -98,6 +99,33 @@ defmodule SecretHub.Web.RuntimeServerCertificateControllerTest do
 
       refute inspect(audit.event_data) =~ "PRIVATE KEY"
     end
+  end
+
+  @tag :tmp_dir
+  @tag :external_issuance
+  test "external runtime response delivers a full server chain and only the fresh leaf key",
+       ctx do
+    fixture = ExternalFixtures.setup_external(ctx)
+    issuer_id = ExternalFixtures.activate!(ExternalFixtures.candidate(fixture))
+    issuer = Repo.get!(Certificate, issuer_id)
+
+    conn = management_post(%{"advertised_host" => "runtime.example.test"})
+    assert ["no-store"] = get_resp_header(conn, "cache-control")
+    data = json_response(conn, 201)["data"]
+
+    assert [{:Certificate, leaf, _}, {:Certificate, intermediate, _}] =
+             :public_key.pem_decode(data["certificate_pem"])
+
+    assert [{:Certificate, ^intermediate, _}, {:Certificate, _, _}] =
+             :public_key.pem_decode(data["ca_certificate_pem"])
+
+    assert [{:Certificate, ^intermediate, _}] = :public_key.pem_decode(issuer.certificate_pem)
+    [key] = :public_key.pem_decode(data["private_key_pem"])
+
+    assert X509.PublicKey.derive(:public_key.pem_entry_decode(key)) ==
+             X509.Certificate.public_key(X509.Certificate.from_der!(leaf))
+
+    assert data["ca_fingerprint"] == issuer.fingerprint
   end
 
   test "defaults SANs to an advertised IPv6 address" do

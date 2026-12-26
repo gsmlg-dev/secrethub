@@ -656,6 +656,7 @@ journalctl -u secrethub-agent -f
 
 - [Architecture Overview](../architecture.md)
 - [Operator Manual](../operator-manual.md)
+- [Offline business root test runbook and external release guard](../operator/runbook.md)
 - [Troubleshooting Guide](../troubleshooting.md)
 - [High Availability](../ha-architecture.md)
 

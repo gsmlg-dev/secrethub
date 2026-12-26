@@ -109,6 +109,9 @@ defmodule SecretHub.Web.Router do
 
     get "/", AdminPageController, :index
     get "/operator-devices", OperatorDevicesController, :index
+    get "/pki/external", ExternalPKIController, :index
+    get "/pki/external/:id", ExternalPKIController, :review
+    post "/pki/external", ExternalPKIController, :submit
     post "/operator-devices", OperatorDevicesController, :update
     post "/openvpn/clients/:name/profile", OpenVPNController, :download_profile
     get "/pki/trust-stores/:id/pem", AcmeController, :trust_bundle
@@ -188,6 +191,20 @@ defmodule SecretHub.Web.Router do
 
     post "/openvpn/authority/import", OpenVPNController, :import_authority, log: false
     post "/openvpn/clients/import", OpenVPNController, :import_client, log: false
+
+    scope "/pki/external" do
+      get "/roots", ExternalPKIController, :roots
+      post "/roots", ExternalPKIController, :register
+      post "/roots/:id/crls", ExternalPKIController, :crl
+      post "/intermediate-requests", ExternalPKIController, :create
+      get "/intermediate-requests/:id/bundle", ExternalPKIController, :bundle
+      post "/intermediate-requests/:id/import", ExternalPKIController, :accept
+      post "/intermediate-requests/:id/cancel", ExternalPKIController, :cancel
+      get "/intermediate-requests/:id/impact", ExternalPKIController, :impact
+      post "/intermediate-requests/:id/activate", ExternalPKIController, :activate
+      post "/halt", ExternalPKIController, :halt_issuance
+    end
+
     post "/pki/runtime-server-certificate", RuntimeServerCertificateController, :create
     get "/pki/trust-stores", AcmeController, :trust_stores
     get "/pki/trust-stores/:id", AcmeController, :trust_store

@@ -1,5 +1,7 @@
 defmodule SecretHub.Agent.Kubernetes.ClientTest do
-  use ExUnit.Case, async: true
+  # Real TLS handshakes and cancellation deadlines share the VM's transport
+  # workers. Run these checks without competing network fixtures.
+  use ExUnit.Case, async: false
 
   alias SecretHub.Agent.Kubernetes.{Client, Profile}
   alias X509.Certificate.Extension
@@ -68,7 +70,7 @@ defmodule SecretHub.Agent.Kubernetes.ClientTest do
   test "redacts authorization failures, refuses redirects and bounds API response size", %{
     tmp_dir: dir
   } do
-    {server, files, _} = credentials(dir, ["localhost"])
+    {server, files, _} = loopback_credentials(dir)
 
     for {wire, expected} <- [
           {response(401, "undesired error body"), :reviewer_unauthorized},
@@ -82,7 +84,7 @@ defmodule SecretHub.Agent.Kubernetes.ClientTest do
           {response(200, ~s({"kind":"TokenReview","kind":"other"})), :kubernetes_unavailable}
         ] do
       {port, server_task} = start_server(server, wire)
-      {:ok, profile} = Profile.new(config("localhost", port, files))
+      {:ok, profile} = Profile.new(config("127.0.0.1", port, files))
 
       assert {:error, ^expected} =
                Client.request(profile, :post, @token_review, @review_payload, deadline())
@@ -92,7 +94,7 @@ defmodule SecretHub.Agent.Kubernetes.ClientTest do
   end
 
   test "closes an oversized chunked response before the reviewer ends it", %{tmp_dir: dir} do
-    {server, files, _} = credentials(dir, ["localhost"])
+    {server, files, _} = loopback_credentials(dir)
 
     wire = fn socket ->
       :ok = :ssl.send(socket, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
@@ -102,7 +104,7 @@ defmodule SecretHub.Agent.Kubernetes.ClientTest do
     end
 
     {port, server_task} = start_server(server, wire)
-    {:ok, profile} = Profile.new(config("localhost", port, files))
+    {:ok, profile} = Profile.new(config("127.0.0.1", port, files))
 
     assert {:error, :kubernetes_unavailable} =
              Client.request(profile, :post, @token_review, @review_payload, deadline())
@@ -111,7 +113,7 @@ defmodule SecretHub.Agent.Kubernetes.ClientTest do
   end
 
   test "cancels a TokenReview transport when the Mount handler is terminated", %{tmp_dir: dir} do
-    {server, files, _} = credentials(dir, ["localhost"])
+    {server, files, _} = loopback_credentials(dir)
     parent = self()
 
     wire = fn socket ->
@@ -120,7 +122,7 @@ defmodule SecretHub.Agent.Kubernetes.ClientTest do
     end
 
     {port, server_task} = start_server(server, wire)
-    {:ok, profile} = Profile.new(config("localhost", port, files))
+    {:ok, profile} = Profile.new(config("127.0.0.1", port, files))
 
     mount =
       Task.async(fn ->
@@ -166,6 +168,10 @@ defmodule SecretHub.Agent.Kubernetes.ClientTest do
       audience: "secrethub"
     })
   end
+
+  # The listener binds IPv4 only. Keep DNS and hostname verification in
+  # their dedicated tests above instead of racing dual-stack resolution here.
+  defp loopback_credentials(dir), do: credentials(dir, [{:iPAddress, <<127, 0, 0, 1>>}])
 
   defp credentials(dir, names) do
     ca_key = X509.PrivateKey.new_ec(:secp256r1)

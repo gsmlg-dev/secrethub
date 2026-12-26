@@ -29,6 +29,7 @@ defmodule SecretHub.Shared.Schemas.AuditLog do
     acme.certificate.updated acme.issuance.requested acme.order.cancelled acme.order.failed
     acme.certificate.published acme.revocation.requested acme.revocation.confirmed
     acme.dns.intent acme.dns.prepared acme.dns.presented acme.dns.propagated acme.dns.cleanup acme.dns.cleaned)
+  @external_events ~w(pki.external.root pki.external.export pki.external.import pki.external.cancel pki.external.activate pki.external.crl pki.external.halt pki.external.expire)
   @operator_events ~w(operator.bootstrap operator.status operator.invited operator.registered operator.cancelled operator.revoked operator.activated operator.push operator.push.bind operator.push.unbind operator.accepted operator.contribution operator.requests operator.access operator.roles operator.devices operator.certificates operator.audit operator.agent.approve operator.agent.reject operator.cli.approve operator.cli.reject operator.cli.revoke operator.ssh.approve operator.ssh.retire)
   @upgrade_event_types [
     "system.upgrade_gate_verified",
@@ -474,7 +475,7 @@ defmodule SecretHub.Shared.Schemas.AuditLog do
       "vault_legacy_recovered",
       "vault_sealed",
       "vault_auto_sealed"
-    ] ++ @openvpn_events ++ @operator_events ++ HumanAuditEvidence.events()
+    ] ++ @openvpn_events ++ @external_events ++ @operator_events ++ HumanAuditEvidence.events()
   end
 
   @client_auth_evidence_error "must contain exactly the sanitized client auth PKI evidence"
@@ -497,6 +498,7 @@ defmodule SecretHub.Shared.Schemas.AuditLog do
 
     v2_supported_event_types =
       @upgrade_event_types ++
+        @external_events ++
         @operator_events ++
         @openvpn_events ++
         @acme_events ++

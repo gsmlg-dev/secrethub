@@ -106,6 +106,16 @@
           <span class="admin-sidebar-label">Mobile operator devices</span>
         </a>
 
+        <a
+          :if={SecretHub.Core.PKI.External.enabled?()}
+          href={~p"/admin/pki/external"}
+          class="flex items-center gap-2 px-4 py-2"
+          aria-label="Offline root"
+        >
+          <.dm_icon name="ui:shield-key" class="w-5 h-5" />
+          <span class="admin-sidebar-label">Offline root</span>
+        </a>
+
         <.sidebar_menu_group
           title="Security"
           active={to_string(@active_nav)}

@@ -67,7 +67,7 @@ defmodule SecretHub.Core.Application do
   # database-backed children wait rather than starting with the wrong pool.
   defp repo_children do
     if runtime_environment?() do
-      [SecretHub.Core.Repo]
+      [SecretHub.Core.Repo, SecretHub.Core.PKI.External.Guard]
     else
       []
     end

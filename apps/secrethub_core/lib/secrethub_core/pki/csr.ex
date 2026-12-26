@@ -1,9 +1,16 @@
 defmodule SecretHub.Core.PKI.CSR do
   @moduledoc """
-  CSR parsing and validation helpers for Agent enrollment.
+  CSR parsing and validation helpers for Agent and application certificates.
   """
 
   @supported_algorithms ~w(rsa ecdsa)
+  @supported_ec_curves [
+    {1, 2, 840, 10_045, 3, 1, 7},
+    {1, 3, 132, 0, 34}
+  ]
+
+  @agent_curves @supported_ec_curves ++ [{1, 3, 132, 0, 35}]
+  @max_agent_rsa_modulus Integer.pow(2, 4_096) - 1
 
   def parse(csr_pem) when is_binary(csr_pem) do
     with {:ok, csr} <- X509.CSR.from_pem(csr_pem),
@@ -20,6 +27,73 @@ defmodule SecretHub.Core.PKI.CSR do
   end
 
   def parse(_), do: {:error, "CSR must be PEM text"}
+
+  @doc "Use the same Agent key profile for renewal and externally signed enrollment."
+  def supported_agent_public_key(csr) do
+    case X509.CSR.public_key(csr) do
+      {:RSAPublicKey, modulus, _} = key when modulus <= @max_agent_rsa_modulus ->
+        validate_public_key(key)
+
+      {{:ECPoint, point}, {:namedCurve, curve}} = key
+      when is_binary(point) and curve in @agent_curves ->
+        {:ok, key}
+
+      _ ->
+        {:error, :unsupported_key}
+    end
+  rescue
+    _ -> {:error, :invalid_csr}
+  end
+
+  @doc "Return the verified CSR's key if it meets the App and generic client profile."
+  def supported_public_key(csr) do
+    csr
+    |> X509.CSR.public_key()
+    |> validate_public_key()
+  rescue
+    _error -> {:error, :invalid_csr}
+  end
+
+  defp validate_public_key({:RSAPublicKey, modulus, exponent} = public_key)
+       when is_integer(modulus) and modulus > 0 and is_integer(exponent) do
+    if rsa_modulus_bits(modulus) >= 2048 and exponent >= 3 and exponent < modulus and
+         rem(exponent, 2) == 1,
+       do: {:ok, public_key},
+       else: {:error, :unsupported_key}
+  end
+
+  defp validate_public_key({{:ECPoint, point}, {:namedCurve, curve}} = public_key)
+       when is_binary(point) do
+    if curve in @supported_ec_curves,
+      do: {:ok, public_key},
+      else: {:error, :unsupported_key}
+  end
+
+  defp validate_public_key({point, {:namedCurve, curve}} = public_key)
+       when is_binary(point) do
+    if curve in @supported_ec_curves,
+      do: {:ok, public_key},
+      else: {:error, :unsupported_key}
+  end
+
+  defp validate_public_key(_public_key), do: {:error, :unsupported_key}
+
+  defp rsa_modulus_bits(modulus) do
+    modulus
+    |> :binary.encode_unsigned()
+    |> then(fn <<first, _rest::binary>> = bytes ->
+      byte_size(bytes) * 8 - leading_zero_bits(first)
+    end)
+  end
+
+  defp leading_zero_bits(byte) when byte >= 128, do: 0
+  defp leading_zero_bits(byte) when byte >= 64, do: 1
+  defp leading_zero_bits(byte) when byte >= 32, do: 2
+  defp leading_zero_bits(byte) when byte >= 16, do: 3
+  defp leading_zero_bits(byte) when byte >= 8, do: 4
+  defp leading_zero_bits(byte) when byte >= 4, do: 5
+  defp leading_zero_bits(byte) when byte >= 2, do: 6
+  defp leading_zero_bits(1), do: 7
 
   def supported_host_key_algorithm?(algorithm), do: algorithm in @supported_algorithms
 

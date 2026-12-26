@@ -14,6 +14,7 @@ defmodule SecretHub.Core.ApplicationTest do
 
   @runtime_children [
     Repo,
+    SecretHub.Core.PKI.External.Guard,
     Styx,
     SealState,
     ClusterState,

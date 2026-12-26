@@ -43,6 +43,79 @@ defmodule SecretHub.Agent.CertVerifierTest do
     assert {:error, "CA_UNAVAILABLE"} = CertVerifier.verify_app_cert_pem("malformed")
   end
 
+  test "overlap trusts both roots and same-name rotated issuers in any bundle order" do
+    legacy_key = X509.PrivateKey.new_ec(:secp256r1)
+    legacy = X509.Certificate.self_signed(legacy_key, "/CN=Legacy", template: :root_ca)
+    root_key = X509.PrivateKey.new_ec(:secp384r1)
+    root = X509.Certificate.self_signed(root_key, "/CN=Offline", template: :root_ca)
+    {first, first_key} = intermediate(root, root_key)
+    {second, second_key} = intermediate(root, root_key)
+    app_id = Ecto.UUID.generate()
+    key = X509.PrivateKey.new_ec(:secp256r1)
+    old = app_cert(key, app_id, legacy, legacy_key)
+    previous = app_cert(key, app_id, first, first_key)
+    current = app_cert(key, app_id, second, second_key)
+
+    for bundle <- [[first, root, second, legacy], [legacy, second, first, root]] do
+      configure_bundle(bundle)
+
+      for pem <- [old, previous, current] do
+        assert {:ok, %{app_id: ^app_id}} = CertVerifier.verify_app_cert_pem(pem)
+      end
+    end
+
+    configure_bundle([second, root])
+    assert {:error, "INVALID_CERTIFICATE"} = CertVerifier.verify_app_cert_pem(old)
+    assert {:error, "INVALID_CERTIFICATE"} = CertVerifier.verify_app_cert_pem(previous)
+    assert {:ok, %{app_id: ^app_id}} = CertVerifier.verify_app_cert_pem(current)
+  end
+
+  test "the configured bundle needs a valid CA root matching the full path" do
+    root_key = X509.PrivateKey.new_ec(:secp384r1)
+    root = X509.Certificate.self_signed(root_key, "/CN=Offline", template: :root_ca)
+    {issuer, issuer_key} = intermediate(root, root_key)
+    other = X509.PrivateKey.new_ec(:secp384r1)
+    unrelated = X509.Certificate.self_signed(other, "/CN=Offline", template: :root_ca)
+    non_ca = X509.Certificate.self_signed(root_key, "/CN=Offline", template: :server)
+    now = DateTime.utc_now(:second)
+
+    expired =
+      X509.Certificate.self_signed(root_key, "/CN=Offline",
+        template: :root_ca,
+        validity:
+          X509.Certificate.Validity.new(DateTime.add(now, -7200), DateTime.add(now, -3600))
+      )
+
+    leaf = app_cert(X509.PrivateKey.new_ec(:secp256r1), Ecto.UUID.generate(), issuer, issuer_key)
+
+    for bundle <- [[issuer], [unrelated, issuer], [non_ca, issuer], [expired, issuer], [root]] do
+      configure_bundle(bundle)
+      assert {:error, "INVALID_CERTIFICATE"} = CertVerifier.verify_app_cert_pem(leaf)
+    end
+  end
+
+  defp configure_bundle(certificates) do
+    pem = Enum.map_join(certificates, "", &X509.Certificate.to_pem/1)
+    assert :ok = CertVerifier.configure_trust(pem)
+  end
+
+  defp intermediate(root, root_key) do
+    key = X509.PrivateKey.new_ec(:secp384r1)
+
+    cert =
+      X509.Certificate.new(
+        X509.PublicKey.derive(key),
+        "/CN=SecretHub lab Intermediate",
+        root,
+        root_key,
+        template: :ca,
+        hash: :sha384,
+        extensions: [ext_key_usage: false]
+      )
+
+    {cert, key}
+  end
+
   test "configured CA accepts canonical app identity and rejects self-signed or missing EKU/SAN" do
     ca_key = X509.PrivateKey.new_rsa(2048)
     ca_cert = X509.Certificate.self_signed(ca_key, "/CN=Core CA", template: :root_ca)

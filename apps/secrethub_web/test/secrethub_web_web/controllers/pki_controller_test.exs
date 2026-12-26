@@ -1,7 +1,7 @@
 defmodule SecretHub.Web.PKIControllerTest do
   use SecretHub.Web.ConnCase, async: false
 
-  alias SecretHub.Core.{Apps, Repo}
+  alias SecretHub.Core.{Apps, ExternalFixtures, Repo}
   alias SecretHub.Core.PKI.{AppCertificates, CA}
 
   alias SecretHub.Shared.Schemas.{
@@ -327,6 +327,57 @@ defmodule SecretHub.Web.PKIControllerTest do
              revoked_list_response["certificates"],
              &(&1["id"] == signed_response["cert_id"])
            )
+  end
+
+  @tag :tmp_dir
+  @tag :external_issuance
+  test "external mode blocks legacy CA writes and restricts sign-request to its issuer", ctx do
+    fixture = ExternalFixtures.setup_external(ctx)
+    issuer = ExternalFixtures.activate!(ExternalFixtures.candidate(fixture))
+    root = Repo.get!(Certificate, issuer).issuer_id
+    socket = %Phoenix.LiveView.Socket{assigns: %{__changed__: %{}, flash: %{}}}
+
+    for protected <- [root, issuer] do
+      assert {:noreply, %{assigns: %{selected_cert: nil}}} =
+               SecretHub.Web.AdminCertificateLive.handle_event(
+                 "view_details",
+                 %{"id" => protected},
+                 socket
+               )
+
+      assert {:noreply, _} =
+               SecretHub.Web.AdminCertificateLive.handle_event(
+                 "revoke_certificate",
+                 %{"id" => protected},
+                 socket
+               )
+
+      refute Repo.get!(Certificate, protected).revoked
+    end
+
+    params = %{"common_name" => "new", "organization" => "Test", "root_ca_id" => root}
+
+    for path <- ["/v1/pki/ca/root/generate", "/v1/pki/ca/intermediate/generate"] do
+      assert %{"error" => "issuer_not_allowed"} =
+               admin_conn() |> post(path, params) |> json_response(403)
+    end
+
+    csr =
+      X509.PrivateKey.new_ec(:secp256r1) |> X509.CSR.new("/CN=test-agent") |> X509.CSR.to_pem()
+
+    path = "/v1/pki/sign-request"
+
+    assert %{"error" => "issuer_not_allowed"} =
+             admin_conn() |> post(path, %{"csr" => csr, "ca_id" => root}) |> json_response(403)
+
+    assert %{"error" => "invalid_leaf_request"} =
+             admin_conn()
+             |> post(path, %{"csr" => "bad", "ca_id" => issuer})
+             |> json_response(422)
+
+    result = admin_conn() |> post(path, %{"csr" => csr, "ca_id" => issuer}) |> json_response(201)
+    refute Map.has_key?(result, "private_key")
+    assert Repo.get!(Certificate, result["cert_id"]).issuer_id == issuer
   end
 
   test "sign request validates required CSR parameters" do

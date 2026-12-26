@@ -1,0 +1,136 @@
+<main class="mx-auto max-w-4xl space-y-6 p-6">
+  <a href="/admin/pki">← Certificate authorities</a>
+  <h1 class="text-3xl font-semibold">Offline root</h1>
+  <p>
+    Environment <strong>{@data.environment_id}</strong> · {@data.mode} · revision {@data.revision}
+  </p>
+  <p :if={@data.halted} class="alert alert-warning" role="alert">
+    Issuance is halted. Review a valid intermediate before resuming.
+  </p>
+  <p :if={@error} role="alert">
+    Request declined ({@error}). Refresh the page and verify your files and deployment.
+  </p>
+  <p>
+    Transfer only public JSON files. Never enter a backup, passphrase or private key. Keep Web Admin recovery independent.
+  </p>
+  <.form
+    :if={@data.mode == "external_required" and !@data.halted}
+    for={%{}}
+    action="/admin/pki/external"
+  >
+    <input type="hidden" name="expected_revision" value={@data.revision} />
+    <button class="btn btn-error" name="command" value="halt_issuance">Stop new issuance</button>
+  </.form>
+  <section :if={@review} class="space-y-3 border p-5 break-all">
+    <h2 class="text-xl font-semibold">Review issuer switch</h2>
+    <p>Root SHA-256 <code>{@review.root_fingerprint}</code></p>
+    <p>Intermediate SHA-256 <code>{@review.intermediate_fingerprint}</code></p>
+    <p>
+      Intermediate expires {@review.valid_until}. CRL {@review.crl_number} is valid until {@review.next_update}.
+    </p>
+    <p :for={row <- @review.current_chains}>
+      {row.type} · {row.count} current · issuer {row.issuer || "self"} · first expiry {row.earliest_expiry}
+    </p>
+    <label class="block">
+      Public test chain <textarea readonly class="textarea w-full font-mono" rows="6">{@review.chain_pem}</textarea>
+    </label>
+    <p>
+      Server keys and certificates are deployed outside this inventory. Check hostnames and expiry separately. Distribute dual trust and verify clients and service chains first. This changes business issuance permanently. Service certificate deployment and Agent re-enrollment are separate.
+    </p>
+    <.form for={%{}} action="/admin/pki/external" class="space-y-3">
+      <input type="hidden" name="target_id" value={@review.request_id} />
+      <input type="hidden" name="expected_revision" value={@review.revision} />
+      <input type="hidden" name="impact_sha256" value={@review.impact_sha256} />
+      <label class="block"><input type="checkbox" required />
+      I verified the chain, rollout and recovery plan.</label>
+      <button class="btn btn-primary" name="command" value="activate">Activate this intermediate</button>
+      <a href="/admin/pki/external">Back</a>
+    </.form>
+  </section>
+  <section class="space-y-3">
+    <h2 class="text-xl font-semibold">Register a public root</h2>
+    <.form for={%{}} action="/admin/pki/external" class="space-y-3">
+      <label class="block">
+        Public root and initial CRL (JSON) <textarea
+          class="textarea w-full"
+          name="bundle"
+          autocomplete="off"
+          maxlength="140000"
+          required
+        ></textarea>
+      </label>
+      <label class="block">
+        Root SHA-256 from a separate trusted channel
+        <input
+          class="input w-full font-mono"
+          type="text"
+          name="fingerprint"
+          pattern="[0-9a-f]{64}"
+          required
+        />
+      </label>
+      <button class="btn" name="command" value="register">Register for staging</button>
+    </.form>
+  </section>
+  <section :for={r <- @data.roots} class="space-y-3 border p-4">
+    <h2 class="text-lg font-semibold break-all">Root <code>{r.fingerprint}</code></h2>
+    <p>Root expires {r.valid_until} · CRL {r.crl_number} · refresh before {r.next_update}</p>
+    <strong :if={DateTime.compare(r.next_update, DateTime.utc_now()) != :gt} role="alert">CRL expired. This chain cannot issue.</strong>
+    <.form for={%{}} action="/admin/pki/external">
+      <input type="hidden" name="root_id" value={r.id} />
+      <button class="btn" name="command" value="create">Create intermediate request</button>
+    </.form>
+    <details>
+      <summary>Update revocations</summary>
+      <.form for={%{}} action="/admin/pki/external">
+        <input type="hidden" name="target_id" value={r.id} />
+        <label>
+          New public root and CRL file (JSON) <textarea
+            class="textarea w-full"
+            name="bundle"
+            maxlength="140000"
+            required
+          ></textarea>
+        </label>
+        <button class="btn" name="command" value="crl">Apply signed CRL</button>
+      </.form>
+    </details>
+    <article
+      :for={req <- Enum.filter(@data.requests, &(&1.root_id == r.id))}
+      class="space-y-3 border-t pt-3 break-all"
+    >
+      <h3 class="font-semibold">{req.state} · {req.id}</h3>
+      <p>Request SHA-256 <code>{req.digest}</code></p>
+      <p>SPKI SHA-256 <code>{req.spki_sha256}</code></p>
+      <div :if={req.state in ["exported", "imported"]}>
+        <a href={"/admin/api/pki/external/intermediate-requests/#{req.id}/bundle"} download>Download frozen request</a>
+        · expires {req.expires_at}
+      </div>
+      <.form :if={req.state == "exported"} for={%{}} action="/admin/pki/external">
+        <input type="hidden" name="target_id" value={req.id} />
+        <label>
+          Offline signature response (JSON) <textarea
+            class="textarea w-full"
+            name="bundle"
+            maxlength="16384"
+            required
+          ></textarea>
+        </label>
+        <button class="btn" name="command" value="accept">Import for review</button>
+      </.form>
+      <.form
+        :if={req.state in ["exported", "imported", "expired"]}
+        for={%{}}
+        action="/admin/pki/external"
+      >
+        <input type="hidden" name="target_id" value={req.id} />
+        <button class="btn" name="command" value="cancel">Discard pending key</button>
+      </.form>
+      <a
+        :if={req.state in ["imported", "superseded"] or (@data.halted and req.state == "active")}
+        class="btn"
+        href={"/admin/pki/external/#{req.id}"}
+      >Review activation</a>
+    </article>
+  </section>
+</main>

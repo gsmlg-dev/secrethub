@@ -25,7 +25,7 @@ defmodule SecretHub.Core.PKI.CA do
   require Logger
   import Ecto.Query
 
-  alias SecretHub.Core.PKI.Events
+  alias SecretHub.Core.PKI.{CSR, Events, IssuancePolicy}
   alias SecretHub.Core.Repo
   alias SecretHub.Core.Vault.SealState
   alias SecretHub.Shared.Crypto.Encryption
@@ -72,8 +72,14 @@ defmodule SecretHub.Core.PKI.CA do
   """
   @spec generate_root_ca(String.t(), String.t(), keyword()) ::
           {:ok, %{certificate: binary(), private_key: binary(), cert_record: Certificate.t()}}
-          | {:error, String.t()}
+          | {:error, String.t() | atom()}
   def generate_root_ca(common_name, organization, opts \\ []) do
+    IssuancePolicy.with_issuer(:legacy_ca, nil, fn nil ->
+      do_generate_root_ca(common_name, organization, opts)
+    end)
+  end
+
+  defp do_generate_root_ca(common_name, organization, opts) do
     key_type = Keyword.get(opts, :key_type, :rsa)
     key_size = Keyword.get(opts, :key_size, 4096)
     validity_days = Keyword.get(opts, :validity_days, @root_ca_validity_days)
@@ -141,8 +147,14 @@ defmodule SecretHub.Core.PKI.CA do
   """
   @spec generate_intermediate_ca(String.t(), String.t(), String.t(), keyword()) ::
           {:ok, %{certificate: binary(), private_key: binary(), cert_record: Certificate.t()}}
-          | {:error, String.t()}
+          | {:error, String.t() | atom()}
   def generate_intermediate_ca(common_name, organization, root_ca_cert_id, opts \\ []) do
+    IssuancePolicy.with_issuer(:legacy_ca, nil, fn nil ->
+      do_generate_intermediate_ca(common_name, organization, root_ca_cert_id, opts)
+    end)
+  end
+
+  defp do_generate_intermediate_ca(common_name, organization, root_ca_cert_id, opts) do
     key_type = Keyword.get(opts, :key_type, :rsa)
     key_size = Keyword.get(opts, :key_size, 4096)
     validity_days = Keyword.get(opts, :validity_days, @intermediate_ca_validity_days)
@@ -214,10 +226,70 @@ defmodule SecretHub.Core.PKI.CA do
   - `{:error, reason}` on failure
   """
   @spec sign_csr(binary(), String.t(), cert_type(), keyword()) ::
-          {:ok, %{certificate: binary(), cert_record: Certificate.t()}} | {:error, String.t()}
+          {:ok, %{certificate: binary(), cert_record: Certificate.t()}}
+          | {:error, String.t() | atom()}
   def sign_csr(csr_pem, ca_cert_id, cert_type, opts \\ []) do
     validity_days = Keyword.get(opts, :validity_days, @client_cert_validity_days)
 
+    IssuancePolicy.with_signer(:csr, ca_cert_id, fn
+      nil, nil -> legacy_sign_csr(csr_pem, ca_cert_id, cert_type, validity_days, opts)
+      ca, key -> external_sign_csr(csr_pem, ca, key, cert_type, validity_days, opts)
+    end)
+  end
+
+  defp external_sign_csr(csr_pem, ca, key, cert_type, days, opts)
+       when is_binary(csr_pem) and byte_size(csr_pem) <= 16_384 and
+              cert_type in [:agent_client, :admin_client] and is_integer(days) and days in 1..365 do
+    with [{:CertificationRequest, _, :not_encrypted}] <- :public_key.pem_decode(csr_pem),
+         {:ok, csr} <- CSR.parse(csr_pem),
+         [] <- X509.CSR.extension_request(csr),
+         {:ok, public_key} <- CSR.supported_public_key(csr),
+         [cn] <- X509.RDNSequence.get_attr(X509.CSR.subject(csr), "CN"),
+         :ok <- validate_cn(cn),
+         {:ok, cert} <- external_leaf(public_key, cn, ca, key, cert_type, days),
+         :ok <- record_certificate_issued_event(cert, ca, days, opts) do
+      {:ok, %{certificate: cert.certificate_pem, cert_record: cert}}
+    else
+      {:error, :external_issuer_unavailable} = error -> error
+      _ -> {:error, :invalid_leaf_request}
+    end
+  rescue
+    _ -> {:error, :invalid_leaf_request}
+  end
+
+  defp external_sign_csr(_, _, _, _, _, _), do: {:error, :invalid_leaf_request}
+
+  # No extensions, path length or subject components come from a request.
+  # Construct the CN as a single RDN instead of interpolating it into a DN.
+  defp external_leaf(public_key, cn, ca, key, cert_type, days)
+       when is_integer(days) and days in 1..365 do
+    organization = ca.organization || "SecretHub"
+
+    with {:ok, issuer} <- X509.Certificate.from_pem(ca.certificate_pem) do
+      pem =
+        X509.Certificate.new(
+          public_key,
+          build_subject(cn, organization, []),
+          issuer,
+          key,
+          validity: IssuancePolicy.validity(ca, days),
+          extensions: [
+            basic_constraints: Extension.basic_constraints(false),
+            key_usage: Extension.key_usage([:digitalSignature]),
+            ext_key_usage: Extension.ext_key_usage([:clientAuth])
+          ]
+        )
+        |> X509.Certificate.to_pem()
+
+      store_signed_certificate(pem, cert_type, cn, organization, days, ca.id, ca.subject, [
+        "digitalSignature"
+      ])
+    end
+  end
+
+  defp external_leaf(_, _, _, _, _, _), do: {:error, :invalid_leaf_request}
+
+  defp legacy_sign_csr(csr_pem, ca_cert_id, cert_type, validity_days, opts) do
     Logger.info("Signing CSR for cert_type: #{cert_type}")
 
     with {:ok, csr} <- parse_csr(csr_pem),
@@ -258,11 +330,18 @@ defmodule SecretHub.Core.PKI.CA do
           {:ok, %{certificate: binary(), ca_chain: [binary()], issuer: Certificate.t()}}
           | {:error, :ca_unavailable | :issuance_failed}
   def issue_canonical_app_certificate(public_key, app_id) do
-    SecretHub.Core.AuthorizationVersions.lock_global()
-    now = DateTime.utc_now() |> DateTime.truncate(:second)
+    case IssuancePolicy.with_signer(:app, nil, &issue_canonical(&1, &2, public_key, app_id)) do
+      {:error, :issuance_failed} = error -> error
+      {:error, _} -> {:error, :ca_unavailable}
+      result -> result
+    end
+  end
 
-    with {:ok, ca, ca_chain, chain_valid_until} <- lock_validated_issuance_chain(now),
-         {:ok, ca_key} <- decrypt_private_key(ca.private_key_encrypted),
+  defp issue_canonical(selected, key, public_key, app_id) do
+    now = DateTime.utc_now(:second)
+
+    with {:ok, ca, ca_chain, chain_valid_until} <- lock_validated_issuance_chain(now, selected),
+         {:ok, ca_key} <- canonical_signing_key(ca, key),
          {:ok, certificate_pem} <-
            build_canonical_app_certificate(
              public_key,
@@ -287,7 +366,20 @@ defmodule SecretHub.Core.PKI.CA do
   """
   @spec get_ca_chain_pems() :: {:ok, [binary()]} | {:error, :ca_unavailable}
   def get_ca_chain_pems do
-    case Repo.all(active_ca_chain_query()) do
+    # Never advertise an external root as a free-standing trust anchor.
+    # A published chain enters this set only through a trusted intermediate.
+    certificates = Repo.all(active_ca_chain_query())
+    {external, legacy} = Enum.split_with(certificates, &(&1.metadata["external_pki"] == true))
+
+    chains =
+      Enum.flat_map(external, fn ca ->
+        case get_ca_chain_pems(ca) do
+          {:ok, chain} -> chain
+          _ -> []
+        end
+      end)
+
+    case Enum.uniq(chains ++ Enum.map(legacy, & &1.certificate_pem)) do
       [] -> {:error, :ca_unavailable}
       certificates -> {:ok, certificates}
     end
@@ -299,7 +391,9 @@ defmodule SecretHub.Core.PKI.CA do
   @spec get_ca_chain_pems(Certificate.t() | Ecto.UUID.t()) ::
           {:ok, [binary()]} | {:error, :ca_unavailable}
   def get_ca_chain_pems(%Certificate{} = signing_ca) do
-    persisted_ca_chain(signing_ca, [])
+    if IssuancePolicy.trusted_ca?(signing_ca),
+      do: persisted_ca_chain(signing_ca, []),
+      else: {:error, :ca_unavailable}
   end
 
   def get_ca_chain_pems(signing_ca_id) when is_binary(signing_ca_id) do
@@ -344,8 +438,11 @@ defmodule SecretHub.Core.PKI.CA do
     _error -> {:error, :issuance_failed}
   end
 
-  defp lock_validated_issuance_chain(now) do
-    case lock_preferred_signing_ca(now) do
+  defp canonical_signing_key(ca, nil), do: decrypt_private_key(ca.private_key_encrypted)
+  defp canonical_signing_key(_ca, key), do: {:ok, key}
+
+  defp lock_validated_issuance_chain(now, selected) do
+    case selected || lock_preferred_signing_ca(now) do
       %Certificate{} = signing_ca ->
         with {:ok, chain} <-
                validate_issuance_chain(signing_ca, now, []),
@@ -377,6 +474,7 @@ defmodule SecretHub.Core.PKI.CA do
     Repo.one(
       from(c in Certificate,
         where: c.cert_type == ^cert_type,
+        where: fragment("?->>'external_pki' IS DISTINCT FROM 'true'", c.metadata),
         where: c.revoked == false,
         where: c.valid_from <= ^now,
         where: c.valid_until > ^now,
@@ -1012,7 +1110,8 @@ defmodule SecretHub.Core.PKI.CA do
          organization,
          _validity_days,
          issuer_cert_id,
-         issuer_subject
+         issuer_subject,
+         usages \\ nil
        ) do
     # For signed certificates, we don't store the private key (it stays with the client)
     {:ok, cert_der} = pem_to_der(cert_pem, :certificate)
@@ -1033,7 +1132,7 @@ defmodule SecretHub.Core.PKI.CA do
       valid_from: not_before,
       valid_until: not_after,
       cert_type: cert_type,
-      key_usage: get_key_usage(cert_type),
+      key_usage: usages || get_key_usage(cert_type),
       issuer_id: issuer_cert_id,
       entity_type: to_string(cert_type)
     }
@@ -1098,6 +1197,7 @@ defmodule SecretHub.Core.PKI.CA do
     case cert_id && Repo.get(Certificate, cert_id) do
       nil when is_nil(cert_id) -> {:error, "Root CA certificate is required"}
       nil -> {:error, "CA certificate not found"}
+      %Certificate{metadata: %{"external_pki" => true}} -> {:error, :issuer_not_allowed}
       cert when cert.cert_type in [:root_ca, :intermediate_ca] -> {:ok, cert}
       _ -> {:error, "Certificate is not a CA"}
     end
@@ -1438,7 +1538,7 @@ defmodule SecretHub.Core.PKI.CA do
     from(c in Certificate,
       where: c.cert_type in [:root_ca, :intermediate_ca] and c.revoked == false,
       order_by: [desc: c.cert_type, asc: c.inserted_at],
-      select: c.certificate_pem
+      select: struct(c, [:id, :cert_type, :certificate_pem, :metadata, :issuer_id])
     )
   end
 
@@ -1459,7 +1559,8 @@ defmodule SecretHub.Core.PKI.CA do
   """
   def revoke_certificate(cert_id, reason \\ "manual_revocation") do
     with {:ok, uuid} <- Ecto.UUID.cast(cert_id),
-         %Certificate{} = cert <- Repo.get(Certificate, uuid) do
+         %Certificate{} = cert <- Repo.get(Certificate, uuid),
+         :ok <- mutable_certificate(cert) do
       if cert.cert_type in [
            :client_auth_ca,
            :client_auth_client,
@@ -1484,6 +1585,7 @@ defmodule SecretHub.Core.PKI.CA do
     else
       :error -> {:error, :not_found}
       nil -> {:error, :not_found}
+      {:error, _} = error -> error
     end
   end
 
@@ -1493,7 +1595,8 @@ defmodule SecretHub.Core.PKI.CA do
   @spec delete_certificate(binary()) :: {:ok, Certificate.t()} | {:error, term()}
   def delete_certificate(cert_id) do
     with {:ok, uuid} <- Ecto.UUID.cast(cert_id),
-         %Certificate{} = cert <- Repo.get(Certificate, uuid) do
+         %Certificate{} = cert <- Repo.get(Certificate, uuid),
+         :ok <- mutable_certificate(cert) do
       if cert.cert_type in [
            :client_auth_ca,
            :client_auth_client,
@@ -1512,8 +1615,16 @@ defmodule SecretHub.Core.PKI.CA do
     else
       :error -> {:error, :not_found}
       nil -> {:error, :not_found}
+      {:error, _} = error -> error
     end
   end
+
+  # Offline roots and activated intermediates can only be retired by the
+  # external PKI workflow. The generic actions must not bypass CRL handling.
+  defp mutable_certificate(%Certificate{metadata: %{"external_pki" => true}}),
+    do: {:error, :issuer_not_allowed}
+
+  defp mutable_certificate(_), do: :ok
 
   @doc """
   List all certificates (excluding dedicated Client Auth certificates).
@@ -1544,13 +1655,33 @@ defmodule SecretHub.Core.PKI.CA do
   - `{:error, reason}` on failure
   """
   @spec issue_agent_certificate(String.t(), keyword()) ::
-          {:ok, Certificate.t()} | {:error, String.t()}
+          {:ok, Certificate.t()} | {:error, String.t() | atom()}
   def issue_agent_certificate(agent_id, opts \\ []) do
     key_type = Keyword.get(opts, :key_type, :rsa)
     key_size = Keyword.get(opts, :key_size, 2048)
     validity_days = Keyword.get(opts, :validity_days, @client_cert_validity_days)
     organization = "SecretHub"
 
+    IssuancePolicy.with_signer(:agent, nil, fn
+      nil, nil ->
+        legacy_issue_agent(agent_id, key_type, key_size, validity_days, organization, opts)
+
+      ca, ca_key ->
+        with :ok <- validate_key_opts(key_type, key_size),
+             {:ok, key} <- generate_private_key(key_type, key_size) do
+          external_leaf(
+            X509.PublicKey.derive(key),
+            agent_id,
+            ca,
+            ca_key,
+            :agent_client,
+            validity_days
+          )
+        end
+    end)
+  end
+
+  defp legacy_issue_agent(agent_id, key_type, key_size, validity_days, organization, opts) do
     Logger.info("Issuing agent certificate for: #{agent_id}")
 
     with {:ok, private_key} <- generate_private_key(key_type, key_size),
@@ -1588,6 +1719,7 @@ defmodule SecretHub.Core.PKI.CA do
     query =
       from(c in Certificate,
         where: c.cert_type in [:intermediate_ca, :root_ca] and c.revoked == false,
+        where: fragment("?->>'external_pki' IS DISTINCT FROM 'true'", c.metadata),
         where: c.valid_until > ^(DateTime.utc_now() |> DateTime.truncate(:second)),
         order_by: [desc: c.cert_type, desc: c.inserted_at],
         limit: 1

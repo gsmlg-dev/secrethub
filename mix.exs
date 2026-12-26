@@ -168,6 +168,7 @@ defmodule SecretHub.MixProject do
           secrethub_human: :permanent
         ],
         runtime_config_path: "config/core_runtime.exs",
+        overlays: ["rel/core/overlays"],
         include_executables_for: [:unix],
         steps: [:assemble, :tar]
       ],

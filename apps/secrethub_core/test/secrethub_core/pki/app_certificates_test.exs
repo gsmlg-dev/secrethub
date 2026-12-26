@@ -1,7 +1,7 @@
 defmodule SecretHub.Core.PKI.AppCertificatesTest do
   use SecretHub.Core.DataCase, async: false
 
-  alias SecretHub.Core.{Apps, Repo}
+  alias SecretHub.Core.{Apps, ExternalFixtures, Repo}
   alias SecretHub.Core.PKI.{AppCertificates, CA, CertificateIdentity}
   alias X509.Certificate.Extension
 
@@ -42,6 +42,46 @@ defmodule SecretHub.Core.PKI.AppCertificatesTest do
       })
 
     %{agent: agent, app: app, token: token, ca: ca.cert_record}
+  end
+
+  @tag :tmp_dir
+  @tag :external_issuance
+  test "external rotation issues from the active CA and replays the exact original App chain",
+       ctx do
+    fixture = ExternalFixtures.setup_external(ctx)
+    first = ExternalFixtures.activate!(ExternalFixtures.candidate(fixture))
+    key = X509.PrivateKey.new_ec(:secp256r1)
+    csr = key |> X509.CSR.new("/CN=bootstrap") |> X509.CSR.to_pem()
+    request_id = Ecto.UUID.generate()
+    assert {:ok, current} = AppCertificates.issue_from_bootstrap(ctx.token, csr, request_id)
+    assert current.cert_record.issuer_id == first
+    assert {:ok, original_chain} = CA.get_ca_chain_pems(first)
+    assert current.ca_chain == original_chain
+
+    second = ExternalFixtures.activate!(ExternalFixtures.candidate(fixture))
+    assert second != first
+
+    assert {:ok, %{replayed: true, ca_chain: ^original_chain}} =
+             AppCertificates.issue_from_bootstrap(ctx.token, csr, request_id)
+
+    replacement =
+      X509.PrivateKey.new_ec(:secp256r1) |> X509.CSR.new("/CN=new") |> X509.CSR.to_pem()
+
+    request =
+      renewal_request(
+        ctx.app.id,
+        current.cert_record.canonical_fingerprint,
+        replacement,
+        key,
+        "ecdsa-sha256"
+      )
+
+    assert {:ok, renewed} = AppCertificates.renew(request)
+    assert renewed.cert_record.issuer_id == second
+    assert {:ok, new_chain} = CA.get_ca_chain_pems(second)
+    assert renewed.ca_chain == new_chain
+    refute original_chain == new_chain
+    assert {:ok, %{replayed: true, ca_chain: ^new_chain}} = AppCertificates.renew(request)
   end
 
   test "builds the exact domain-separated application certificate renewal transcript" do

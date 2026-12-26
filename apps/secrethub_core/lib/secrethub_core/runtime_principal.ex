@@ -2,7 +2,7 @@ defmodule SecretHub.Core.RuntimePrincipal do
   @moduledoc "Core-derived runtime identity; socket identity must come from the trusted mTLS endpoint."
   import Ecto.Query
   alias SecretHub.Core.{AccessAudit, Agents, Audit, Repo}
-  alias SecretHub.Core.PKI.CertificateIdentity
+  alias SecretHub.Core.PKI.{CertificateIdentity, IssuancePolicy}
   alias SecretHub.Shared.AccessAudit.Event
   alias SecretHub.Shared.Schemas.{Agent, AppCertificate, Certificate}
   alias SecretHub.Shared.Schemas.Application, as: App
@@ -76,6 +76,7 @@ defmodule SecretHub.Core.RuntimePrincipal do
              certificate.cert_type == :app_client and certificate.entity_type == "app" and
                certificate.entity_id == app.id,
            false <- certificate.revoked,
+           true <- IssuancePolicy.trusted_leaf?(certificate),
            true <- is_nil(association.revoked_at),
            true <-
              live?(certificate.valid_from, certificate.valid_until) and
