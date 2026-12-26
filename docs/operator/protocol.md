@@ -34,6 +34,10 @@ expired requests 410, invalid packages 422, sealed private operations 423,
 and unavailable storage, audit or state mismatch 503. Archive or private-key
 fields have no valid request shape.
 
+The machine-readable [OpenAPI 3.1 contract](openapi.yaml) describes all ten
+management operations and the three public file types. A JSON schema alone
+cannot check a signature, a trusted fingerprint or the original byte order.
+
 ## Files
 
 Exchange UTF-8 JSON without a BOM. The frozen request is a single compact

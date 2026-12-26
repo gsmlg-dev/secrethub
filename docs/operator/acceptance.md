@@ -1,9 +1,30 @@
 # External business PKI acceptance
 
+The code is implemented and the isolated host exchange has passed. Real device
+qualification and production enablement are pending. Core baseline `2bd4df4`,
+issuer implementation `549f8cc`, public format version 1, profile
+`intermediate-p384-v1`. The [OpenAPI contract](openapi.yaml) SHA-256 is
+`974c46dffb321de33d9c5c721d70397e5463a8476019b27f409260a78382239c`.
+Public root, CSR request and intermediate reply samples from the isolated
+signer harness passed JSON Schema 2020-12 validation and unknown-field rejection.
+
 This change is a test-domain implementation. No production migration, offline
 device attestation or global revocation propagation is claimed. Retain existing
 operator acceptance gates when running the V1 regression. Record the tested
 commit, runtime, exact command, result and outstanding limitations per exercise.
+
+### Isolated results on 2026-12-26
+
+The focused native exchange run passed 34 Core and 41 Web tests. A separate
+selection passed 212 Core and 43 Web tests. The sets overlap. Five Agent
+trust tests and four enrollment snapshot and key cases passed separately.
+The real Caddy, CLI and PostgreSQL regression passed on loopback with two
+simulated phones, mixed 3-of-5 unseal, signed decisions, CLI renewal and
+revocation, notification capture, database outage and recovery. No live
+notification service was contacted. The deployment preflight rejected the
+old release fixture. Both legacy and active-issuer database restores were
+blocked after a stop with an independent witness. A pristine migration
+rolled down and up. A down migration after registration was rejected.
 
 ## Reproduce
 
@@ -14,6 +35,7 @@ launch. From the umbrella root with `MIX_ENV=test`, run:
 mix format --check-formatted
 mix compile --warnings-as-errors
 scripts/test_external_pki_release.sh
+python3 -B scripts/test_external_pki_restore.py
 mix test apps/secrethub_core/test/secrethub_core/pki/external_test.exs \
   apps/secrethub_core/test/secrethub_core/pki/issuance_policy_test.exs \
   apps/secrethub_web/test/secrethub_web_web/external_signer_test.exs
@@ -48,7 +70,12 @@ live key or production data.
 
 ## Database recovery exercise
 
-Use two disposable database names and a separate, persistent test witness
+The automated script starts a loopback-only disposable cluster using the
+operator test fixture and PostgreSQL client tools. It exercises pre-enrollment
+and pre-stop snapshots separately. Run unprivileged on Linux with /proc, the
+Python cryptography package and the test build available.
+
+For a manual rehearsal, use two disposable database names and a separate, persistent test witness
 directory. Never substitute the production connection. Dump a migrated legacy
 database before enrollment. Register a new public root, record the independent
 marker and verify migration rollback fails. Restore the dump to the second
