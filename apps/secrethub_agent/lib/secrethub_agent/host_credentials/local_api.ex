@@ -20,8 +20,9 @@ defmodule SecretHub.Agent.HostCredentials.LocalAPI do
 
   @frame_limit 65_536
   @public_codes ~w(NOT_FOUND AMBIGUOUS READ_ONLY INVALID_REQUEST INVALID_VALUE SOURCE_UNAVAILABLE
-    FORBIDDEN UNAUTHORIZED INCOMPATIBLE_VERSION VAULT_SEALED UNAVAILABLE CONFLICT)
+    FORBIDDEN UNAUTHORIZED INCOMPATIBLE_VERSION VAULT_SEALED UNAVAILABLE CONFLICT UNCONFIRMED)
   @denied_codes ~w(FORBIDDEN UNAUTHORIZED INVALID_REQUEST READ_ONLY INCOMPATIBLE_VERSION)
+  @mutation_operations ~w(credential_write credential_delete secret_write secret_delete)
 
   def frame_limit, do: @frame_limit
 
@@ -217,7 +218,12 @@ defmodule SecretHub.Agent.HostCredentials.LocalAPI do
         finish(audit, release, sent, "success", "allowed", started)
 
       _ ->
-        responder.error.("AUDIT_UNAVAILABLE")
+        # Core has already acknowledged this operation. Failing to persist its
+        # local reply cannot turn a committed mutation into a definite failure.
+        code =
+          if attrs.operation in @mutation_operations, do: "UNCONFIRMED", else: "AUDIT_UNAVAILABLE"
+
+        responder.error.(code)
     end
   end
 
@@ -250,7 +256,7 @@ defmodule SecretHub.Agent.HostCredentials.LocalAPI do
 
   defp forward("credential_read", request, audit, ctx) do
     key = cache_key(ctx.agent_id, request)
-    cached = Cache.get_entry(key)
+    cached = owned_cache_entry(key)
 
     known =
       case cached do
@@ -279,7 +285,10 @@ defmodule SecretHub.Agent.HostCredentials.LocalAPI do
             ~w(entry_id namespace source_kind binding_revision source_revision username value)
           )
 
-        Cache.put(key, data, version: response["secret_version"])
+        if data["source_kind"] == "owned",
+          do: Cache.put(key, data, version: response["secret_version"]),
+          else: Cache.invalidate(key)
+
         {:ok, public_get(data), release(response, "miss")}
 
       other ->
@@ -293,7 +302,9 @@ defmodule SecretHub.Agent.HostCredentials.LocalAPI do
     payload = request |> Map.reject(fn {_key, value} -> is_nil(value) end) |> correlate(audit)
 
     case Connection.secret_write_request(action, payload, ctx.timeout) do
-      {:ok, %{"status" => _} = response} ->
+      {:ok, %{"status" => status} = response}
+      when (operation == "secret_write" and status in ~w(created updated unchanged)) or
+             (operation == "secret_delete" and status in ~w(deleted absent)) ->
         {:ok, Map.take(response, ~w(status path version)),
          release(Map.put(response, "resource", request["path"]), "none")}
 
@@ -314,17 +325,33 @@ defmodule SecretHub.Agent.HostCredentials.LocalAPI do
       )
 
     case Connection.credential_request(action, correlate(request, audit), ctx.timeout) do
-      {:ok, %{"status" => _} = response} ->
+      {:ok, %{"status" => status} = response}
+      when (operation == "credential_write" and status in ~w(created updated unchanged)) or
+             (operation == "credential_delete" and status in ~w(deleted disabled absent unchanged)) ->
         {:ok,
          Map.take(response, ~w(status entry_id source_kind binding_revision source_revision)),
          release(response, "none")}
 
-      {:ok, %{"entries" => entries} = response} when is_list(entries) ->
+      {:ok, %{"entries" => entries} = response}
+      when operation == "credential_list" and is_list(entries) ->
         {:ok, %{"entries" => entries, "next_cursor" => response["next_cursor"]},
          release(response, "none")}
 
       other ->
         failure(other, operation)
+    end
+  end
+
+  # Reference revisions from older peers cannot safely validate source changes.
+  # Read them through Core and discard reference/legacy plaintext already cached.
+  defp owned_cache_entry(key) do
+    case Cache.get_entry(key) do
+      {:ok, %{data: %{"source_kind" => "owned"}}} = cached ->
+        cached
+
+      other ->
+        if match?({:ok, _}, other), do: Cache.invalidate(key)
+        {:error, :not_found}
     end
   end
 
@@ -363,19 +390,24 @@ defmodule SecretHub.Agent.HostCredentials.LocalAPI do
   end
 
   # An ambiguous transport outcome for a mutation is reported as unconfirmed.
-  defp failure({:error, :timeout}, operation)
-       when operation in ~w(credential_write credential_delete secret_write secret_delete),
+  defp failure({:error, reason}, operation)
+       when reason in [:timeout, :unconfirmed] and operation in @mutation_operations,
        do: {:error, "UNCONFIRMED", %{classification: {"unknown", "unconfirmed"}}}
 
   defp failure({:error, :busy}, _operation),
     do: {:error, "BUSY", %{classification: {"error", "busy"}}}
 
-  defp failure({:error, %{"reason" => code} = response}, _operation) when is_binary(code) do
-    code = if code in @public_codes, do: code, else: "UNAVAILABLE"
-
+  defp failure({:error, %{"reason" => code} = response}, _operation) when code in @public_codes do
     {:error, code,
      %{core_event_id: core_event_id({:error, response}), classification: classify(response, code)}}
   end
+
+  # Connection reports these only when it knows that no Core push was started.
+  defp failure({:error, :not_connected}, _operation),
+    do: {:error, "UNAVAILABLE", %{classification: {"error", "core_unavailable"}}}
+
+  defp failure(_invalid_reply, operation) when operation in @mutation_operations,
+    do: {:error, "UNCONFIRMED", %{classification: {"unknown", "unconfirmed"}}}
 
   defp failure(_other, _operation),
     do: {:error, "UNAVAILABLE", %{classification: {"error", "core_unavailable"}}}
@@ -384,6 +416,8 @@ defmodule SecretHub.Agent.HostCredentials.LocalAPI do
        when outcome in ~w(success denied error unknown) and is_binary(reason) do
     if Event.reason(reason, 2) == reason, do: {outcome, reason}, else: classify(nil, code)
   end
+
+  defp classify(_, "UNCONFIRMED"), do: {"unknown", "unconfirmed"}
 
   defp classify(_, code) do
     outcome = if code in @denied_codes, do: "denied", else: "error"

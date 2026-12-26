@@ -21,6 +21,11 @@ Recorded 2026-11-09.
 
 ## Reproduce
 
+The Linux E2E workflow now builds the installed helpers and runs both tagged
+consumer groups on pushes to `main` and `develop` and pull requests to `main`.
+It uses a disposable authenticated registry, a Python virtual environment and
+the test database. The NixOS VM check remains a separate platform test.
+
 ```sh
 # Disposable PostgreSQL 16 (any empty cluster with a superuser `secrethub`)
 export PGHOST=/path/to/socket-dir MIX_ENV=test

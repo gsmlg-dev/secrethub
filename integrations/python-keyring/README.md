@@ -55,9 +55,11 @@ The Agent socket is chosen in this order:
 2. `SECRET_HUB_AGENT_SOCKET_PATH`,
 3. `/var/run/secrethub/agent.sock`.
 
-The per-request timeout defaults to 10 seconds (`timeout=` / `timeout`
-attribute). The socket is owner-only; run the application as a user the Agent
-grants access to.
+The per-request timeout defaults to 15 seconds (`timeout=` / `timeout`
+attribute), leaving time for the Agent's Core deadline and terminal reply.
+The deadline covers connection, sending and the complete response; partial
+response data does not extend it. The socket is owner-only; run the application
+as a user the Agent grants access to.
 
 ## Mapping
 
@@ -85,11 +87,16 @@ Error messages contain only the Agent error code, never secret values.
 | Agent socket missing, refused, not permitted or timed out on lookup | `keyrings.secrethub.AgentUnavailableError` (a `KeyringError`) |
 | any store failure, including `READ_ONLY` and `UNCONFIRMED` | `keyring.errors.PasswordSetError(code)` |
 | any erase failure | `keyring.errors.PasswordDeleteError(code)` |
-| Agent unavailable on store/erase | `PasswordSetError` / `PasswordDeleteError` with `AGENT_UNAVAILABLE` |
-| malformed response or `request_id` mismatch | `PROTOCOL_ERROR` in the matching exception |
+| Agent unavailable before a store/erase can be sent | `PasswordSetError` / `PasswordDeleteError` with `AGENT_UNAVAILABLE` |
+| store/erase send failure, response timeout, EOF, malformed reply, invalid acknowledgement or `request_id` mismatch after dispatch | `PasswordSetError` / `PasswordDeleteError` with `UNCONFIRMED` |
+| malformed lookup response or `request_id` mismatch | `SecretHubError("PROTOCOL_ERROR")` |
+| request cannot be encoded or exceeds the 64 KiB frame limit | `INVALID_REQUEST` in the matching exception, before dispatch |
 
-An unavailable or denying Agent is never reported as a miss. `UNCONFIRMED`
-means the outcome of a write or delete is unknown; do not retry automatically.
+An unavailable or denying Agent is never reported as a miss. A valid correlated
+Agent rejection keeps its original code. `UNCONFIRMED` means the outcome of a
+write or delete is unknown: the operation may already have committed, including
+when sending failed after a partial write. Read the current state before deciding
+whether to retry. The backend never retries a request automatically.
 
 ## Tests
 

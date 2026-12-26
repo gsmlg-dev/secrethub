@@ -110,6 +110,7 @@ defmodule SecretHub.Core.AgentSecretWritesTest do
           %{"path" => @path, "data" => %{}},
           %{"path" => @path, "data" => %{"k" => 1}},
           %{"path" => @path, "data" => %{"k" => "v"}, "extra" => true},
+          %{"path" => "host-credentials", "data" => %{"k" => "v"}},
           %{"path" => "host-credentials.x.git", "data" => %{"k" => "v"}}
         ] do
       assert {:error, :invalid_request} = call(ctx.publisher, "secret_put", params)

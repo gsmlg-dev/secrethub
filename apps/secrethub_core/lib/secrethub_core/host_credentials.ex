@@ -398,11 +398,7 @@ defmodule SecretHub.Core.HostCredentials do
   defp perform!(principal, %{op: :read, binding: binding, source: source, known: known}) do
     base = read_metadata(principal, binding, source)
 
-    if known == %{
-         "entry_id" => binding.id,
-         "binding_revision" => binding.revision,
-         "source_revision" => source.revision
-       } do
+    if cache_hit?(binding, source, known) do
       Map.put(base, "not_modified", true)
     else
       case extract(binding, source) do
@@ -571,7 +567,8 @@ defmodule SecretHub.Core.HostCredentials do
          {:ok, data, %Secret{id: id}} when id == secret.id <-
            Secrets.read_decrypted(secret.secret_path),
          value when is_binary(value) <- Map.get(data, binding.value_field),
-         {:ok, username} <- username(binding, data) do
+         {:ok, username} <- username(binding, data),
+         :ok <- validate_username_identity(binding, username) do
       {:ok, %{username: username, value: value}}
     else
       {:error, reason} when reason in [:sealed, :initializing] -> {:error, :sealed}
@@ -590,6 +587,15 @@ defmodule SecretHub.Core.HostCredentials do
       _ -> {:error, :invalid_value}
     end
   end
+
+  # Git stores a returned credential again under its effective username. Releasing
+  # a different username would let that store create an owned copy outside the
+  # reference's lifecycle. Generic keyrings also key entries by the exact account.
+  defp validate_username_identity(%{namespace: namespace, account: account}, username)
+       when namespace in ~w(git generic),
+       do: if(username == account, do: :ok, else: {:error, :invalid_value})
+
+  defp validate_username_identity(_binding, _username), do: :ok
 
   defp ok!({:ok, value}), do: value
   defp ok!({:error, %Ecto.Changeset{}}), do: Repo.rollback(:conflict)
@@ -635,16 +641,27 @@ defmodule SecretHub.Core.HostCredentials do
   defp plan_secret_id(_), do: nil
 
   defp cache_status(%{op: :read, known: known, binding: binding, source: source}) do
-    if known == %{
-         "entry_id" => binding.id,
-         "binding_revision" => binding.revision,
-         "source_revision" => source.revision
-       },
-       do: "hit",
-       else: "miss"
+    if cache_hit?(binding, source, known), do: "hit", else: "miss"
   end
 
   defp cache_status(_), do: "none"
+
+  # The v1 source revision is local to a path, so it can repeat when a reference
+  # source is renamed. Always read references through Core, including requests
+  # from older Agents that still send cached revisions. An owned payload can use
+  # this validator only while it remains at its binding's canonical path.
+  defp cache_hit?(%{source_kind: "owned"} = binding, source, known) do
+    path = Contract.entry_resource(binding.owner_agent_id, binding.namespace, binding.id)
+
+    source.secret.secret_path == path and
+      known == %{
+        "entry_id" => binding.id,
+        "binding_revision" => binding.revision,
+        "source_revision" => source.revision
+      }
+  end
+
+  defp cache_hit?(_binding, _source, _known), do: false
 
   defp outcome(reason) when reason in @denied, do: "denied"
   defp outcome(_), do: "error"

@@ -1065,6 +1065,22 @@ defmodule SecretHub.Web.AgentRuntimeChannelTest do
     assert_reply(ref, :error, %{reason: "UNAUTHORIZED"}, 2_000)
   end
 
+  test "legacy static reads deny reserved payloads even with an exact read grant", fixture do
+    previous = Application.get_env(:secrethub_core, :launch_profile)
+    Application.put_env(:secrethub_core, :launch_profile, :compatibility)
+    on_exit(fn -> Application.put_env(:secrethub_core, :launch_profile, previous) end)
+
+    ctx = application_runtime_fixture!([], fixture)
+    path = "host-credentials.#{ctx.agent.id}.git.#{Ecto.UUID.generate()}"
+    create_readable_secret!(ctx.agent.agent_id, path)
+    request_id = Ecto.UUID.generate()
+    ref = push(ctx.socket, "secret:read", %{"path" => path, "audit_request_id" => request_id})
+    assert_reply(ref, :error, %{reason: "FORBIDDEN"}, 2_000)
+    assert {:ok, events} = AccessAudit.timeline("agent:" <> ctx.agent.agent_id, request_id)
+    assert Enum.any?(events, &(&1.envelope["reason_code"] == "permission_denied"))
+    refute Enum.any?(events, &(&1.envelope["phase"] == "core_access"))
+  end
+
   test "legacy read waiting on floor activation cannot release a value after cutover commits" do
     previous = Application.get_env(:secrethub_core, :launch_profile)
     Application.put_env(:secrethub_core, :launch_profile, :compatibility)

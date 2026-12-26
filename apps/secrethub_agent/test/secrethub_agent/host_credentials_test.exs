@@ -7,7 +7,7 @@ defmodule SecretHub.Agent.HostCredentialsTest do
   alias SecretHub.Agent.{Cache, CertVerifier, UDSServer}
   alias SecretHub.Agent.CaddyHTTPAuthTest
   alias SecretHub.Agent.CredentialCoreFixture
-  alias SecretHub.Agent.HostCredentials.{HTTPAuth, Provider}
+  alias SecretHub.Agent.HostCredentials.{HTTPAuth, Provider, Readiness}
 
   @moduletag :tmp_dir
   @entry "11111111-2222-4333-8444-555555555555"
@@ -23,7 +23,11 @@ defmodule SecretHub.Agent.HostCredentialsTest do
     start_supervised!({Journal, state_dir: dir})
     start_supervised!(CertVerifier)
     start_supervised!(Cache)
-    start_supervised!({Task.Supervisor, name: SecretHub.Agent.HostCredentials.Tasks})
+
+    start_supervised!(
+      {Task.Supervisor, name: SecretHub.Agent.HostCredentials.Tasks, max_children: 64}
+    )
+
     start_supervised!({CredentialCoreFixture, owner: self()})
     path = Path.join(System.tmp_dir!(), "sh-hc-#{System.unique_integer([:positive])}.sock")
     on_exit(fn -> File.rm(path) end)
@@ -217,6 +221,130 @@ defmodule SecretHub.Agent.HostCredentialsTest do
   end
 
   describe "systemd provider" do
+    test "seventeen providers leave request capacity available", %{tmp_dir: dir, path: path} do
+      config = provider_config(dir, 17)
+      start_supervised!({Provider, config: config})
+      assert Provider.ready?()
+      assert Task.Supervisor.children(SecretHub.Agent.HostCredentials.Tasks) == []
+
+      reply_with(fn "get", _ -> {:ok, get_response("provider-value", 1, 1)} end)
+
+      for endpoint <- config.endpoints do
+        assert read_all(Path.join(config.socket_dir, endpoint.name <> ".sock")) ==
+                 "provider-value"
+      end
+
+      assert %{"data" => %{"value" => "provider-value"}} =
+               request(connect(path), "credential_get", generic())
+    end
+
+    test "request saturation leaves listeners alive and recovers after capacity returns",
+         %{tmp_dir: dir} do
+      config = provider_config(dir, 17)
+      start_supervised!({Provider, config: config})
+      tasks = SecretHub.Agent.HostCredentials.Tasks
+
+      blockers =
+        for _ <- 1..64 do
+          {:ok, pid} =
+            Task.Supervisor.start_child(tasks, fn ->
+              receive do
+                :release -> :ok
+              end
+            end)
+
+          {pid, Process.monitor(pid)}
+        end
+
+      reply_with(fn "get", _ -> {:ok, get_response("available-again", 1, 1)} end)
+      socket_path = Path.join(config.socket_dir, "credential-1.sock")
+      assert read_all(socket_path) == ""
+      assert Provider.ready?()
+
+      Enum.each(blockers, fn {pid, ref} ->
+        send(pid, :release)
+        assert_receive {:DOWN, ^ref, :process, ^pid, :normal}
+      end)
+
+      assert read_all(socket_path) == "available-again"
+    end
+
+    test "provider shutdown closes active connections and reaps its acceptors", %{tmp_dir: dir} do
+      owner = self()
+      config = provider_config(dir, 1)
+
+      resolver = fn _socket, _entry, _field, _context ->
+        send(owner, {:accepted, self()})
+
+        receive do
+          :continue -> :ok
+        end
+      end
+
+      start_supervised!({Provider, config: config, resolver: resolver})
+      socket_path = Path.join(config.socket_dir, "credential-1.sock")
+      socket = connect(socket_path)
+      assert_receive {:accepted, worker}
+      monitor = Process.monitor(worker)
+
+      stop_supervised!(Provider)
+      assert_receive {:DOWN, ^monitor, :process, ^worker, :shutdown}
+      assert {:error, :closed} = :gen_tcp.recv(socket, 0, 1_000)
+      refute File.exists?(socket_path)
+
+      start_supervised!({Provider, config: config})
+      reply_with(fn "get", _ -> {:ok, get_response("after-restart", 1, 1)} end)
+      assert read_all(socket_path) == "after-restart"
+    end
+
+    test "readiness requires negotiation, a live Core connection and provider startup",
+         %{tmp_dir: dir, path: path} do
+      socket = connect(path)
+      reply_with(fn _, _ -> flunk("readiness must not fetch credentials") end)
+      assert %{"data" => %{"ready" => false}} = request(socket, "credential_ready", %{})
+
+      start_supervised!({Provider, config: provider_config(dir, 1)})
+      CredentialCoreFixture.set_ready(false)
+      assert %{"data" => %{"ready" => false}} = request(socket, "credential_ready", %{})
+
+      CredentialCoreFixture.set_ready(true)
+      :ok = UDSServer.configure_runtime("agent-1", 2, [])
+      assert %{"data" => %{"ready" => false}} = request(socket, "credential_ready", %{})
+
+      :ok = UDSServer.configure_runtime("agent-1", 2, ["host_credentials_v1"])
+      assert %{"data" => %{"ready" => true}} = request(socket, "credential_ready", %{})
+
+      CredentialCoreFixture.set_ready(false)
+      assert %{"data" => %{"ready" => false}} = request(socket, "credential_ready", %{})
+      assert {:ok, []} = Journal.batch()
+    end
+
+    @tag capture_log: true
+    test "a provider crash reaps old connections and restarts its listeners",
+         %{tmp_dir: dir, path: path} do
+      owner = self()
+
+      resolver = fn _socket, _entry, _field, _context ->
+        send(owner, {:accepted, self()})
+
+        receive do
+          :continue -> :ok
+        end
+      end
+
+      config = provider_config(dir, 1)
+      provider = start_supervised!({Provider, config: config, resolver: resolver})
+      socket = connect(Path.join(config.socket_dir, "credential-1.sock"))
+      assert_receive {:accepted, worker}, 1_000
+      monitor = Process.monitor(worker)
+
+      Process.exit(provider, :kill)
+      assert_receive {:DOWN, ^monitor, :process, ^worker, _}, 1_000
+      assert {:error, :closed} = :gen_tcp.recv(socket, 0, 1_000)
+      assert Readiness.wait(path, 2_000) == :ok
+      assert Process.whereis(Provider) != provider
+    end
+
     test "writes raw bytes to an allowed peer and nothing on denial", %{tmp_dir: dir} do
       uid = current_uid()
 
@@ -641,6 +769,17 @@ defmodule SecretHub.Agent.HostCredentialsTest do
 
   ## Helpers
 
+  defp provider_config(dir, count) do
+    %{
+      socket_dir: short_dir(dir),
+      allowed_uids: [current_uid()],
+      endpoints:
+        for index <- 1..count do
+          %{name: "credential-#{index}", entry_id: @entry, field: "value", units: []}
+        end
+    }
+  end
+
   defp http_document(verifier, mode \\ "basic"),
     do: Jason.encode!(%{"version" => 1, "mode" => mode, "users" => %{"caddy-user" => verifier}})
 
@@ -773,9 +912,10 @@ defmodule SecretHub.Agent.CredentialCoreFixture do
     do: GenServer.start_link(__MODULE__, opts, name: SecretHub.Agent.Connection)
 
   def set(fun), do: GenServer.call(SecretHub.Agent.Connection, {:set, fun})
+  def set_ready(ready), do: GenServer.call(SecretHub.Agent.Connection, {:set_ready, ready})
 
   @impl true
-  def init(opts), do: {:ok, %{owner: Keyword.fetch!(opts, :owner), reply: nil}}
+  def init(opts), do: {:ok, %{owner: Keyword.fetch!(opts, :owner), reply: nil, ready: true}}
 
   @impl true
   def handle_cast({:sync_uds_runtime, _server}, state), do: {:noreply, state}
@@ -783,22 +923,26 @@ defmodule SecretHub.Agent.CredentialCoreFixture do
   @impl true
   def handle_call({:set, fun}, _from, state), do: {:reply, :ok, %{state | reply: fun}}
 
+  def handle_call({:set_ready, ready}, _from, state), do: {:reply, :ok, %{state | ready: ready}}
+  def handle_call(:host_credentials_ready, _from, state), do: {:reply, state.ready, state}
+
   # Mirrors Connection: replies are produced concurrently, outside this process.
   def handle_call({:credential_request, operation, payload, _timeout}, from, state) do
     reply = state.reply
 
-    Task.start(fn ->
-      result =
-        try do
-          reply.(operation, payload)
-        rescue
-          error in ExUnit.AssertionError -> {:error, %{"reason" => inspect(error.message)}}
-        end
+    case Task.Supervisor.start_child(SecretHub.Agent.HostCredentials.Tasks, fn ->
+           result =
+             try do
+               reply.(operation, payload)
+             rescue
+               error in ExUnit.AssertionError -> {:error, %{"reason" => inspect(error.message)}}
+             end
 
-      GenServer.reply(from, result)
-    end)
-
-    {:noreply, state}
+           GenServer.reply(from, result)
+         end) do
+      {:ok, _} -> {:noreply, state}
+      {:error, :max_children} -> {:reply, {:error, :busy}, state}
+    end
   end
 
   def handle_call({:secret_write_request, operation, payload, timeout}, from, state),

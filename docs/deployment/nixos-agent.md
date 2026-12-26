@@ -153,8 +153,9 @@ expressions. See the [host credentials guide](../user-guides/host-keyring.md).
 |--------|--------|
 | `credentialProviders.<name>.entryId` (`field`, `units`) | Agent serves `/run/secrethub-credentials/<name>.sock` for `LoadCredential=`; only UID 0 (systemd) may connect |
 | `serviceCredentials.<unit>` (`credentials`, `environment`, `command`) | Adds `LoadCredential=` and an `ExecStart=` through `secrethub-exec`, which refuses missing or empty credentials before the program starts |
+| `credentialReadyTimeoutSec` | Bounded wait for negotiated runtime and provider readiness before credential acquisition; default 10 seconds, configurable from 1 to 60 |
 | `installCli` | Puts `secrethub`, `secrethub-exec` and the Git/Docker helpers on PATH without changing Git/Docker configuration |
-| `userAgent.enable` | Per-user Agent (systemd user service) with its own key, state and `$XDG_RUNTIME_DIR/secrethub/agent.sock` |
+| `userAgent.enable` | Per-user Agent (systemd user service) with its own key, state, client-auth bundle directory and `$XDG_RUNTIME_DIR/secrethub/agent.sock` |
 | `cliPackage` | Package providing the launcher and helpers |
 
 ```nix
@@ -168,10 +169,29 @@ services.secrethub-agent = {
 };
 ```
 
-`After=secrethub-agent.service` is added, but readiness is decided per
-activation: a denial, Core outage or stopped Agent prevents the service from
-starting. Credentials are activation snapshots; restart the service to apply a
-rotated value.
+Starting a consumer also starts the Agent if necessary. Before systemd acquires
+the consumer's credentials, a separate `secrethub-credentials-ready.service`
+oneshot waits for the current Core connection, negotiated `host_credentials_v1`
+capability and initialized provider listeners. The probe exchanges only
+readiness metadata over the private Agent socket. An existing socket alone is
+insufficient. Each activation runs a fresh probe; a previous success is not
+retained.
+
+The wait is bounded by `credentialReadyTimeoutSec`. A timeout fails the consumer
+dependency and reports enrollment, Core connectivity and negotiation checks in
+the readiness unit's journal. The Agent remains running so first-boot enrollment
+or reconnection can finish; start the consumer again afterward. A masked or
+failed Agent also prevents consumer startup.
+
+Readiness does not grant secret access. Every `LoadCredential=` acquisition
+still gets a fresh Core decision, and the main `ExecStart` launcher validates
+its own credential copies before starting the program. A denial or unavailable
+required credential prevents activation. Credentials are activation snapshots;
+restart the service to apply a rotated value.
+
+The user profile prepares its required client-auth bundle directory under
+`%S/secrethub-agent/client-auth` with mode `0700`, alongside its own enrollment
+key and persistent state. It does not use the system Agent's directories.
 
 ## Verify the package and module
 
@@ -184,13 +204,19 @@ nix build .#checks.x86_64-linux.host-keyring-systemd
 ```
 
 `host-keyring-systemd` boots a VM and checks credential delivery to services
-running as different users, refusal after a denial or outage, the case where
-`ExecStartPre=` succeeds but the main process's acquisition fails, and the
-per-user Agent profile (own key, state and private socket). It uses a stub in
-place of the Agent binary.
+running as different users, cold startup before sockets and runtime negotiation
+are ready, bounded readiness failures and fresh probes after an earlier
+success, refusal after denial or outage, and the case where `ExecStartPre=`
+succeeds but the main process's acquisition fails. Its provider and Core
+readiness responses are controlled fixtures; the readiness client is the actual
+packaged release helper. The user profile runs the real packaged preflight as
+the service user before the fixture opens its private socket.
 
 Use `aarch64-linux` for the check on an ARM host. The scoped check evaluates the
-NixOS service and runs the packaged Agent's real preflight with temporary test
-host keys, both with and without a private enrollment CA. It does not contact
-Core; live enrollment and runtime connection still need the activation checks
-above.
+NixOS service and runs the packaged Agent's real preflight for both system and
+user profiles, including the user-owned enrollment key and required bundle
+directory. System-profile checks cover public and private enrollment CAs. It
+also exercises the installed `secrethub_agent wait-credentials` helper without
+loading deployment configuration. These checks do not contact Core; real
+enrollment and authenticated runtime behavior require the Agent/channel tests
+and deployment activation checks.

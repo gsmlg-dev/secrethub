@@ -24,6 +24,15 @@ case "$launcher" in /*) ;; *) echo "EXEC_LAUNCHER must be absolute" >&2; exit 2 
 
 mkdir -p "$bin"
 
+# Installed paths become shell literals in the generated scripts.
+shell_quote() {
+  printf "'"
+  printf '%s' "$1" | sed "s/'/'\\\\''/g"
+  printf "'"
+}
+cli=$(shell_quote "$cli")
+launcher=$(shell_quote "$launcher")
+
 # Minimal environments (systemd units, `env -i`) default the BEAM to latin1
 # filename encoding; keep any caller-provided options.
 erl_options='ERL_FLAGS="+fnu ${ERL_FLAGS-}"; export ERL_FLAGS'
@@ -41,29 +50,29 @@ write secrethub <<EOF
 $erl_options
 if [ "\${1-}" = exec ]; then
   shift
-  SECRETHUB_CLI='$cli'
+  SECRETHUB_CLI=$cli
   export SECRETHUB_CLI
-  exec '$launcher' "\$@"
+  exec $launcher "\$@"
 fi
-exec '$cli' "\$@"
+exec $cli "\$@"
 EOF
 
 write secrethub-exec <<EOF
 #!/bin/sh
 $erl_options
-SECRETHUB_CLI='$cli'
+SECRETHUB_CLI=$cli
 export SECRETHUB_CLI
-exec '$launcher' "\$@"
+exec $launcher "\$@"
 EOF
 
 write git-credential-secrethub <<EOF
 #!/bin/sh
 $erl_options
-exec '$cli' __git-credential "\$@"
+exec $cli __git-credential "\$@"
 EOF
 
 write docker-credential-secrethub <<EOF
 #!/bin/sh
 $erl_options
-exec '$cli' __docker-credential "\$@"
+exec $cli __docker-credential "\$@"
 EOF

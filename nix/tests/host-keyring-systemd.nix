@@ -4,8 +4,9 @@
 # binary serves those sockets under test control (the real provider's Core
 # path is covered by ExUnit). This exercises the pinned systemd's
 # LoadCredential= acquisition, per-UID delivery, and the mandatory
-# secrethub-exec main-process launcher.
-{ pkgs, agentModule, launcher }:
+# secrethub-exec main-process launcher. Readiness and user preflight run through
+# the actual packaged Agent helper/runtime configuration.
+{ pkgs, agentModule, launcher, agentPackage }:
 let
   dbEntry = "11111111-2222-4333-8444-555555555555";
   tokenEntry = "22222222-2222-4333-8444-555555555555";
@@ -21,13 +22,25 @@ let
     executable = true;
     text = ''
       #!${pkgs.python3}/bin/python3
-      import json, os, socket, struct, threading
+      import json, os, socket, struct, subprocess, sys, threading, time
+
+      if sys.argv[1:2] == ["wait-credentials"]:
+          real_agent = "${agentPackage}/bin/secrethub_agent"
+          os.execv(real_agent, [real_agent] + sys.argv[1:])
 
       # User-profile mode: no providers; bind the Agent socket and record the
       # runtime settings the module passed, then wait.
       if "SECRET_HUB_AGENT_CREDENTIAL_PROVIDERS" not in os.environ:
           keys = ["SECRET_HUB_AGENT_STATE_DIR", "SECRET_HUB_AGENT_HOST_KEY_PATH",
-                  "SECRET_HUB_AGENT_SOCKET_PATH", "SECRET_HUB_AGENT_CORE_URL"]
+                  "SECRET_HUB_AGENT_SOCKET_PATH", "SECRET_HUB_AGENT_CORE_URL",
+                  "SECRET_HUB_CLIENT_AUTH_BUNDLE_DIR"]
+          preflight = subprocess.run(
+              ["${agentPackage}/bin/secrethub_agent", "eval", "SecretHub.Agent.Preflight.run()"],
+              text=True, capture_output=True, check=True)
+          reports = [json.loads(line) for line in preflight.stdout.splitlines() if line.startswith('{')]
+          assert reports and reports[-1]["passed"], preflight.stdout
+          with open(os.path.join(os.environ["SECRET_HUB_AGENT_STATE_DIR"], "preflight.json"), "w") as out:
+              json.dump(reports[-1], out)
           with open(os.path.join(os.environ["SECRET_HUB_AGENT_STATE_DIR"], "stub-env.json"), "w") as out:
               json.dump({k: os.environ.get(k) for k in keys}, out)
           sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -38,24 +51,63 @@ let
       config = json.load(open(os.environ["SECRET_HUB_AGENT_CREDENTIAL_PROVIDERS"]))
       state = {}
 
+      def control(name, default=""):
+          try:
+              return open("/run/hk-control/" + name).read()
+          except OSError:
+              return default
+
+      # Exercise both missing sockets and sockets that exist before runtime
+      # negotiation. The readiness helper must wait for the latter too.
+      time.sleep(float(control("startup-delay", "0")))
+      ready_at = time.monotonic() + float(control("runtime-delay", "0"))
+      providers_started = threading.Event()
+
+      def serve_readiness(sock):
+          count = 0
+          while True:
+              conn, _ = sock.accept()
+              with conn:
+                  request = b""
+                  while not request.endswith(b"\n") and len(request) <= 4096:
+                      chunk = conn.recv(4096)
+                      if not chunk:
+                          break
+                      request += chunk
+                  try:
+                      message = json.loads(request)
+                      assert message["action"] == "credential_ready" and message["params"] == {}
+                      count += 1
+                      with open("/run/secrethub-agent/readiness.count", "w") as out:
+                          out.write(str(count))
+                      ready = (providers_started.is_set() and time.monotonic() >= ready_at
+                               and control("runtime", "ready") == "ready")
+                      reply = {"request_id": message["request_id"], "status": "ok", "data": {"ready": ready}}
+                      conn.sendall((json.dumps(reply) + "\n").encode())
+                  except (OSError, ValueError, KeyError, AssertionError):
+                      pass
+
+      agent_socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+      agent_socket.bind(os.environ["SECRET_HUB_AGENT_SOCKET_PATH"])
+      os.chmod(os.environ["SECRET_HUB_AGENT_SOCKET_PATH"], 0o600)
+      agent_socket.listen(8)
+      threading.Thread(target=serve_readiness, args=(agent_socket,), daemon=True).start()
+
       def serve(name, sock):
           while True:
               conn, _ = sock.accept()
               with conn:
                   creds = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
                   _pid, uid, _gid = struct.unpack("3i", creds)
-                  try:
-                      control = open("/run/hk-control/" + name).read()
-                  except OSError:
-                      control = "deny"
+                  command = control(name, "deny")
                   seen = state.get(name)
-                  count = seen[1] + 1 if seen and seen[0] == control else 1
-                  state[name] = (control, count)
+                  count = seen[1] + 1 if seen and seen[0] == command else 1
+                  state[name] = (command, count)
                   with open("/run/secrethub-agent/" + name + ".count", "w") as out:
                       out.write(str(count))
                   if uid not in config["allowed_uids"]:
                       continue
-                  parts = control.split(" ", 2)
+                  parts = command.split(" ", 2)
                   if parts[0] == "ok":
                       conn.sendall(" ".join(parts[1:]).replace("\\n", "\n").encode())
                   elif parts[0] == "limit" and count <= int(parts[1]):
@@ -69,6 +121,7 @@ let
           sock.listen(8)
           threading.Thread(target=serve, args=(name, sock), daemon=True).start()
 
+      providers_started.set()
       threading.Event().wait()
     '';
   };
@@ -98,6 +151,7 @@ pkgs.testers.runNixOSTest {
       package = stubAgent;
       cliPackage = launcher;
       userAgent.enable = true;
+      credentialReadyTimeoutSec = 2;
       credentialProviders = {
         db.entryId = dbEntry;
         token.entryId = tokenEntry;
@@ -137,12 +191,23 @@ pkgs.testers.runNixOSTest {
   };
 
   testScript = ''
+    import json
+    import time
+
     canary = "canary-7f3a-value"
 
     machine.wait_for_unit("secrethub-agent.service")
-    machine.wait_for_file("/run/secrethub-credentials/db.sock")
-    machine.succeed("test \"$(stat -c %a /run/secrethub-credentials)\" = 700")
     machine.succeed("install -d -m 0755 /run/hk-control")
+
+    with subtest("cold-start consumers wait for sockets and negotiated runtime"):
+        machine.succeed("systemctl stop secrethub-agent.service")
+        machine.succeed("printf 0.4 > /run/hk-control/startup-delay; printf 0.4 > /run/hk-control/runtime-delay")
+        machine.succeed(f"printf '%s' 'ok {canary}' > /run/hk-control/db")
+        # The dependency starts the Agent; no manual socket/readiness wait.
+        machine.succeed("systemctl start svc-alice.service")
+        assert machine.succeed("cat /tmp/alice.value") == canary
+        machine.succeed("test \"$(stat -c %a /run/secrethub-credentials)\" = 700")
+        machine.succeed("rm /run/hk-control/startup-delay /run/hk-control/runtime-delay")
 
     with subtest("each service UID receives only its configured credential"):
         machine.succeed(f"printf '%s' 'ok {canary}\\nline-2' > /run/hk-control/db")
@@ -165,12 +230,24 @@ pkgs.testers.runNixOSTest {
         machine.succeed("rm -f /tmp/alice.*; printf deny > /run/hk-control/db")
         machine.fail("systemctl start svc-alice.service")
         machine.fail("test -e /tmp/alice.value")
-        machine.succeed("systemctl stop secrethub-agent.service")
+        machine.succeed("systemctl mask --runtime --now secrethub-agent.service")
         machine.succeed(f"printf '%s' 'ok {canary}' > /run/hk-control/db")
         machine.fail("systemctl start svc-alice.service")
         machine.fail("test -e /tmp/alice.value")
-        machine.succeed("systemctl start secrethub-agent.service")
-        machine.wait_for_file("/run/secrethub-credentials/db.sock")
+        machine.succeed("systemctl unmask --runtime secrethub-agent.service")
+        machine.succeed("systemctl start svc-alice.service")
+        machine.succeed("test -e /tmp/alice.value")
+
+    with subtest("readiness is rechecked on activation and times out before credential acquisition"):
+        machine.succeed("rm -f /tmp/alice.*; printf unavailable > /run/hk-control/runtime")
+        before = machine.succeed("cat /run/secrethub-agent/db.count")
+        started = time.monotonic()
+        machine.fail("systemctl start svc-alice.service")
+        assert time.monotonic() - started < 12
+        assert machine.succeed("cat /run/secrethub-agent/db.count") == before
+        machine.fail("test -e /tmp/alice.value")
+        machine.succeed("journalctl -u secrethub-credentials-ready.service | grep -F 'readiness timed out'")
+        machine.succeed("printf ready > /run/hk-control/runtime")
         machine.succeed("systemctl start svc-alice.service")
         machine.succeed("test -e /tmp/alice.value")
 
@@ -191,6 +268,10 @@ pkgs.testers.runNixOSTest {
         env = machine.succeed("cat /home/bob/.local/state/secrethub-agent/stub-env.json")
         assert f'"SECRET_HUB_AGENT_SOCKET_PATH": "{sock}"' in env, env
         assert '"SECRET_HUB_AGENT_STATE_DIR": "/home/bob/.local/state/secrethub-agent"' in env, env
+        assert '"SECRET_HUB_CLIENT_AUTH_BUNDLE_DIR": "/home/bob/.local/state/secrethub-agent/client-auth"' in env, env
+        report = json.loads(machine.succeed("cat /home/bob/.local/state/secrethub-agent/preflight.json"))
+        assert report["passed"] and report["checks"]["bundle_directory"], report
+        machine.succeed("test \"$(stat -c '%U %a' /home/bob/.local/state/secrethub-agent/client-auth)\" = 'bob 700'")
         assert "ssh_host" not in env, env
         machine.fail(f"sudo -u alice test -r {sock}")
         # Login sessions export the socket path; pam_systemd provides XDG_RUNTIME_DIR.

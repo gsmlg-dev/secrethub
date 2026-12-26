@@ -82,8 +82,8 @@ defmodule SecretHub.Agent.Application do
         # Cache for secrets
         SecretHub.Agent.Cache,
 
-        # Bounded concurrent host credential requests; slow Core calls must not
-        # serialize unrelated Git/Docker/keyring requests.
+        # Bounded credential requests and Core pushes. Permanent provider
+        # acceptors have their own lifetime-bound supervisor and use no slots.
         {Task.Supervisor, name: SecretHub.Agent.HostCredentials.Tasks, max_children: 64},
 
         # Endpoint manager for multi-endpoint failover

@@ -99,6 +99,13 @@ defmodule SecretHub.Agent.Connection do
   @credential_operations ~w(get put delete list)
   @credential_tasks SecretHub.Agent.HostCredentials.Tasks
 
+  @doc "Whether the current runtime connection can serve host credentials."
+  def host_credentials_ready?(server \\ __MODULE__, timeout \\ 250) do
+    GenServer.call(server, :host_credentials_ready, timeout)
+  catch
+    :exit, _ -> false
+  end
+
   @doc false
   def certificate_renewal_ready?(server) do
     GenServer.call(server, :certificate_renewal_ready)
@@ -128,8 +135,7 @@ defmodule SecretHub.Agent.Connection do
       when operation in @credential_operations do
     GenServer.call(server, {:credential_request, operation, payload, timeout}, timeout + 500)
   catch
-    :exit, {:timeout, _} -> {:error, :timeout}
-    :exit, _ -> {:error, :not_connected}
+    :exit, reason -> credential_call_failure({:credential, operation}, reason)
   end
 
   @doc """
@@ -141,8 +147,7 @@ defmodule SecretHub.Agent.Connection do
       when operation in ~w(write delete) do
     GenServer.call(server, {:secret_write_request, operation, payload, timeout}, timeout + 500)
   catch
-    :exit, {:timeout, _} -> {:error, :timeout}
-    :exit, _ -> {:error, :not_connected}
+    :exit, reason -> credential_call_failure({:secret_write, operation}, reason)
   end
 
   @doc "Returns the current negotiated workload channel, or a redacted failure."
@@ -575,6 +580,17 @@ defmodule SecretHub.Agent.Connection do
     {:reply, state.connection_status, state}
   end
 
+  def handle_call(:host_credentials_ready, _from, state) do
+    agent_id = Map.get(state, :agent_id)
+
+    ready? =
+      state.connection_status == :connected and
+        Map.get(state, :host_credentials_capable, false) == true and
+        is_binary(agent_id) and agent_id != ""
+
+    {:reply, ready?, state}
+  end
+
   def handle_call(:kubernetes_route, _from, state) do
     result =
       cond do
@@ -652,14 +668,19 @@ defmodule SecretHub.Agent.Connection do
   @runtime_heartbeat_timeout 10_000
 
   @impl true
-  def handle_info({:credential_result, channel, generation, from, result}, state) do
+  def handle_info({:credential_result, channel, generation, kind, from, result}, state) do
     current? =
       state.connection_status == :connected and state.channel == channel and
         Map.get(state, :channel_ref) == generation
 
-    # A reconnect may have replaced the channel; report that instead of a
-    # result whose channel no longer owns this Agent's runtime session.
-    GenServer.reply(from, if(current?, do: result, else: {:error, :not_connected}))
+    # Retired channels cannot authorize a new delivery. A mutation dispatched on
+    # one may nevertheless have committed, so its outcome must remain unknown.
+    reply =
+      if current?,
+        do: credential_result(kind, result),
+        else: missing_credential_reply(kind, :not_connected)
+
+    GenServer.reply(from, reply)
     {:noreply, state}
   end
 
@@ -1370,7 +1391,7 @@ defmodule SecretHub.Agent.Connection do
 
     push = fn ->
       result = credential_push(channel, event, payload, timeout)
-      send(owner, {:credential_result, channel, generation, from, result})
+      send(owner, {:credential_result, channel, generation, kind, from, result})
     end
 
     case Task.Supervisor.start_child(tasks, push) do
@@ -1387,6 +1408,34 @@ defmodule SecretHub.Agent.Connection do
     :exit, {:timeout, _} -> {:error, :timeout}
     :exit, _ -> {:error, :not_connected}
   end
+
+  # No Connection process means the request was never dispatched. All other
+  # exits may occur after it started a Core push; mutations are never retried.
+  defp credential_call_failure(_kind, {:noproc, _}), do: {:error, :not_connected}
+
+  defp credential_call_failure(kind, {:timeout, _}),
+    do: missing_credential_reply(kind, :timeout)
+
+  defp credential_call_failure(kind, _reason),
+    do: missing_credential_reply(kind, :not_connected)
+
+  defp credential_result(_kind, {:ok, response} = result) when is_map(response), do: result
+
+  defp credential_result(_kind, {:error, %{"reason" => reason}} = result)
+       when is_binary(reason) and reason != "",
+       do: result
+
+  defp credential_result(kind, {:error, reason}), do: missing_credential_reply(kind, reason)
+  defp credential_result(kind, _other), do: missing_credential_reply(kind, :invalid_response)
+
+  defp missing_credential_reply({:credential, operation}, _reason)
+       when operation in ~w(put delete),
+       do: {:error, :unconfirmed}
+
+  defp missing_credential_reply({:secret_write, _operation}, _reason),
+    do: {:error, :unconfirmed}
+
+  defp missing_credential_reply(_kind, reason), do: {:error, reason}
 
   defp send_request(state, _from, event, payload) do
     Logger.debug("Sending request", event: event)

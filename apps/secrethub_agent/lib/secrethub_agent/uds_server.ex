@@ -3,7 +3,7 @@ defmodule SecretHub.Agent.UDSServer do
   use GenServer
   alias SecretHub.Agent.AccessAudit.Journal
   alias SecretHub.Agent.{Cache, CertVerifier, Connection, IdentityStore, UDSAuth}
-  alias SecretHub.Agent.HostCredentials.LocalAPI
+  alias SecretHub.Agent.HostCredentials.{LocalAPI, Provider}
   alias SecretHub.Shared.AccessAudit.{Event, Telemetry}
 
   @frame_limit 65_536
@@ -326,6 +326,22 @@ defmodule SecretHub.Agent.UDSServer do
     reply(socket, id, %{message: "pong"})
     state
   end
+
+  # Initialization only: no secret is fetched and no credential grant is cached.
+  # The current Connection is checked too, since a previously negotiated UDS
+  # capability alone does not establish that Core is still connected.
+  defp dispatch(socket, id, "credential_ready", params, %{auth_state: auth_state}, state)
+       when auth_state in [:unauthenticated, :local] and map_size(params) == 0 do
+    ready =
+      is_binary(state.agent_id) and state.host_credentials_capable and
+        Connection.host_credentials_ready?() and Provider.ready?()
+
+    reply(socket, id, %{ready: ready})
+    state
+  end
+
+  defp dispatch(socket, id, "credential_ready", _params, _connection, state),
+    do: fail(state, socket, id, "AGENT_SCOPE_REQUIRED", false)
 
   defp dispatch(
          socket,

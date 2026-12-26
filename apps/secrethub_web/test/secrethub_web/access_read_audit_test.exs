@@ -92,6 +92,64 @@ defmodule SecretHub.Web.AccessReadAuditTest do
     assert {:ok, :valid} = Audit.verify_chain()
   end
 
+  test "wildcard tokens cannot read, change or enumerate host credential payloads" do
+    path = "host-credentials.agent.git.entry"
+    sibling = "host-credentials-other.agent.git.entry"
+
+    {:ok, owned} = Secrets.create_secret(%{name: "Owned", secret_path: path, value: "owned-v1"})
+    {:ok, _} = Secrets.update_secret(owned.id, %{value: "owned-v2"})
+    {:ok, _} = Secrets.create_secret(%{name: "Sibling", secret_path: sibling, value: "normal"})
+
+    {:ok, policy} =
+      Policies.create_policy(%{
+        name: "wildcard-token",
+        policy_document: %{
+          "version" => "1.0",
+          "allowed_secrets" => ["**"],
+          "allowed_operations" => ~w(read create write delete)
+        }
+      })
+
+    for parts <- [[path], String.split(path, ".")] do
+      params = %{"path" => parts}
+
+      for version <- [nil, "1"] do
+        response = SecretApiController.read(conn(policy), Map.put(params, "version", version))
+        assert response.status == 403
+        refute response.resp_body =~ "owned-v"
+      end
+
+      assert SecretApiController.metadata(conn(policy), params).status == 403
+      update = Map.put(params, "data", %{"value" => "replacement"})
+      assert SecretApiController.create_or_update(conn(policy), update).status == 403
+      assert SecretApiController.delete(conn(policy), params).status == 403
+    end
+
+    assert {:ok, %{requests: 4, denied: 4}} = AccessAudit.summary()
+    assert {:ok, %{entries: requests}} = AccessAudit.requests()
+
+    for request <- requests do
+      assert {:ok, events} = AccessAudit.timeline(request.namespace, request.request_id)
+      assert Enum.any?(events, &(&1.envelope["reason_code"] == "permission_denied"))
+      refute Enum.any?(events, &(&1.envelope["phase"] in ["core_access", "release_intent"]))
+    end
+
+    assert {:ok, %{version: 2}} = Secrets.get_secret_by_path(path)
+    assert SecretApiController.read(conn(policy), %{"path" => [sibling]}).status == 200
+
+    list = fn prefix ->
+      SecretApiController.metadata(conn(policy), %{"path" => prefix, "list" => "true"})
+    end
+
+    assert list.(["host-credentials"]).status == 403
+
+    for prefix <- [[], ["host"]] do
+      assert %{"keys" => keys} = Jason.decode!(list.(prefix).resp_body)
+      assert sibling in keys
+      refute path in keys
+    end
+  end
+
   test "policy denial, missing version and sealed Vault remain distinct", ctx do
     denied = SecretApiController.read(conn(nil), %{"path" => ["audit", "direct", "secret"]})
     assert denied.status == 403

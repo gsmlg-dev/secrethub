@@ -25,6 +25,7 @@ defmodule SecretHub.Core.Secrets do
   alias SecretHub.Core.Secrets.ValueFormat
   alias SecretHub.Core.Vault.SealState
   alias SecretHub.Shared.Crypto.Encryption
+  alias SecretHub.Shared.HostCredentials
   alias SecretHub.Shared.Schemas.{Policy, Secret, SecretRotator, SecretVersion}
 
   @manual_rotator_slug "manual-web-ui"
@@ -466,7 +467,7 @@ defmodule SecretHub.Core.Secrets do
   def get_secret_for_entity(entity_id, secret_path, context \\ %{}) do
     start_time = System.monotonic_time(:millisecond)
 
-    with {:ok, policy} <- Policies.evaluate_access(entity_id, secret_path, "read", context),
+    with {:ok, policy} <- authorize_entity_read(entity_id, secret_path, context),
          {:ok, secret} <- get_secret_by_path(secret_path),
          :ok <- ManagedCertificates.check_delivery(secret.id, secret.version),
          {:ok, master_key} <- SealState.get_master_key(),
@@ -530,6 +531,14 @@ defmodule SecretHub.Core.Secrets do
 
         error
     end
+  end
+
+  # Keep legacy reads inside the same namespace boundary as typed static
+  # reads and record the rejection through the normal denial audit above.
+  defp authorize_entity_read(entity_id, path, context) do
+    if HostCredentials.reserved_path?(path),
+      do: {:error, :permission_denied},
+      else: Policies.evaluate_access(entity_id, path, "read", context)
   end
 
   @doc """

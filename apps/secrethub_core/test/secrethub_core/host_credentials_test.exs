@@ -309,7 +309,9 @@ defmodule SecretHub.Core.HostCredentialsTest do
     cached =
       Map.put(entry, "known", Map.take(first, ~w(entry_id binding_revision source_revision)))
 
-    assert {:ok, %{"not_modified" => true}} = call(ctx.a, "credential_get", cached)
+    assert {:ok, refreshed} = call(ctx.a, "credential_get", cached)
+    assert refreshed["value"] == first["value"]
+    refute Map.has_key?(refreshed, "not_modified")
     assert {:ok, :disabled} = OpenVPN.disable_client("test-device")
     {:ok, updated} = call(ctx.a, "credential_get", cached)
     assert updated["secret_version"] == first["secret_version"] + 1
@@ -362,6 +364,100 @@ defmodule SecretHub.Core.HostCredentialsTest do
       assert {:error, :permission_denied} = call(ctx.a, "credential_put", store)
     end
 
+    test "equal path revisions after source renames never acknowledge stale cached values", ctx do
+      Repo.delete_all(from(p in Policy, where: p.name == ^"hc-#{ctx.a.id}-read"))
+      grant!(ctx.a, ~w(read), ["shared.registry.*"])
+
+      {:ok, _} =
+        Secrets.update_secret(ctx.source.id, %{
+          "secret_path" => "shared.registry.renamed-first",
+          "secret_data" => %{"user" => "deploy", "token" => "renamed-token-1"}
+        })
+
+      {:ok, first} = call(ctx.a, "credential_get", ctx.registry)
+      assert first["source_revision"] == 1
+
+      cached =
+        Map.put(
+          ctx.registry,
+          "known",
+          Map.take(first, ~w(entry_id binding_revision source_revision))
+        )
+
+      {:ok, _} =
+        Secrets.update_secret(ctx.source.id, %{
+          "secret_path" => "shared.registry.renamed-second",
+          "secret_data" => %{"user" => "deploy", "token" => "renamed-token-2"}
+        })
+
+      assert {:ok, updated} = call(ctx.a, "credential_get", cached)
+      assert updated["source_revision"] == first["source_revision"]
+      assert updated["binding_revision"] == first["binding_revision"]
+      assert updated["secret_version"] == first["secret_version"] + 1
+      assert updated["value"] == "renamed-token-2"
+      refute Map.has_key?(updated, "not_modified")
+
+      assert Enum.all?(observations(ctx.a), &(&1["cache_status"] != "hit"))
+    end
+
+    test "Git references reject a source username outside the binding's account", ctx do
+      binding = git_reference!(ctx, "alice")
+
+      for selector <- [git_lookup(nil), git_lookup("alice"), %{"entry_id" => binding.id}] do
+        assert {:error, :invalid_value} = call(ctx.a, "credential_get", selector)
+      end
+
+      assert {:error, :invalid_value} =
+               call(ctx.a, "credential_put", git("alice", "shared-token-1"))
+
+      refute Repo.exists?(
+               from(b in HostCredentialBinding,
+                 where: b.owner_agent_id == ^ctx.a.id and b.source_kind == "owned"
+               )
+             )
+    end
+
+    test "Git source username rotation is checked before another release or store", ctx do
+      binding = git_reference!(ctx, "deploy")
+      {:ok, first} = call(ctx.a, "credential_get", git_lookup(nil))
+
+      # Git's automatic approve must resolve to the same managed reference.
+      assert {:ok, %{"status" => "unchanged", "source_kind" => "reference"}} =
+               call(ctx.a, "credential_put", git(first["username"], first["value"]))
+
+      cached =
+        Map.put(
+          git_lookup(nil),
+          "known",
+          Map.take(first, ~w(entry_id binding_revision source_revision))
+        )
+
+      {:ok, _} =
+        Secrets.update_secret(ctx.source.id, %{
+          "secret_data" => %{"user" => "other", "token" => "rotated-token"}
+        })
+
+      assert {:error, :invalid_value} = call(ctx.a, "credential_get", cached)
+
+      assert {:error, :invalid_value} =
+               call(ctx.a, "credential_get", %{"entry_id" => binding.id})
+
+      assert {:error, :invalid_value} =
+               call(ctx.a, "credential_put", git("deploy", "rotated-token"))
+
+      # A mismatched source cannot escape the reference lifecycle via an owned copy.
+      assert {:ok, %{"status" => "disabled"}} =
+               call(ctx.a, "credential_delete", git_lookup("deploy"))
+
+      assert {:error, :not_found} = call(ctx.a, "credential_get", cached)
+
+      refute Repo.exists?(
+               from(b in HostCredentialBinding,
+                 where: b.owner_agent_id == ^ctx.a.id and b.source_kind == "owned"
+               )
+             )
+    end
+
     test "erase disables the binding, keeps the source, and only explicit enable restores it",
          ctx do
       assert {:ok, %{"status" => "disabled"}} = call(ctx.a, "credential_delete", ctx.registry)
@@ -409,14 +505,40 @@ defmodule SecretHub.Core.HostCredentialsTest do
       assert {:error, :source_unavailable} =
                Management.enable_reference(ctx.binding.id, "operator:test")
 
-      assert {:ok, _} =
+      assert {:ok, %HostCredentialBinding{username_field: "user", value_field: "token"}} =
                Management.rebind_reference(
                  ctx.binding.id,
-                 %{secret_id: recreated.id, username_field: "user", value_field: "token"},
+                 %{secret_id: recreated.id},
                  "operator:test"
                )
 
-      assert {:ok, %{"value" => "recreated"}} = call(ctx.a, "credential_get", ctx.registry)
+      assert {:ok, %{"username" => "other", "value" => "recreated"}} =
+               call(ctx.a, "credential_get", ctx.registry)
+
+      {:ok, _} =
+        Secrets.update_secret(recreated.id, %{
+          "secret_data" => %{"user" => "rotated", "token" => "recreated-rotated"}
+        })
+
+      assert {:ok, %{"username" => "rotated", "value" => "recreated-rotated"}} =
+               call(ctx.a, "credential_get", ctx.registry)
+    end
+
+    test "rebind can explicitly clear the username selector", ctx do
+      {:ok, _} =
+        Secrets.update_secret(ctx.source.id, %{
+          "secret_data" => %{"user" => "other", "token" => "new-token"}
+        })
+
+      assert {:ok, %HostCredentialBinding{username_field: nil, value_field: "token"}} =
+               Management.rebind_reference(
+                 ctx.binding.id,
+                 %{secret_id: ctx.source.id, username_field: nil},
+                 "operator:test"
+               )
+
+      assert {:ok, %{"username" => "deploy", "value" => "new-token"}} =
+               call(ctx.a, "credential_get", ctx.registry)
     end
   end
 
@@ -521,6 +643,18 @@ defmodule SecretHub.Core.HostCredentialsTest do
 
   defp known(id, binding, source),
     do: %{"entry_id" => id, "binding_revision" => binding, "source_revision" => source}
+
+  defp git_reference!(ctx, account) do
+    attrs =
+      Map.merge(git_lookup(account), %{
+        "secret_id" => ctx.source.id,
+        "username_field" => "user",
+        "value_field" => "token"
+      })
+
+    {:ok, binding} = Management.bind_reference(ctx.a.id, attrs, "operator:test")
+    binding
+  end
 
   defp git(account, value), do: Map.put(git_lookup(account), "value", value)
 

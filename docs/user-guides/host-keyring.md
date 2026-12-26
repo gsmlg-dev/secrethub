@@ -64,7 +64,10 @@ alias SecretHub.Core.HostCredentials.Management
 The Agent additionally needs `read` on the source Secret's path. Reference
 behavior:
 
-* Reads always use the current source value.
+* Core reads the current source value on every lookup. For Git and generic
+  keyrings the resolved username must match the binding account, including
+  after rotation. Fix a mismatched mapping or source if you get `INVALID_VALUE`.
+  Docker usernames can rotate independently of the registry.
 * `store` of the identical value is accepted as a no-op; any other value is
   refused (`READ_ONLY`). Helpers can never replace or retarget a reference.
 * `erase`/`docker logout` disables the binding only. The source Secret and
@@ -74,6 +77,8 @@ behavior:
 * If the source Secret is deleted, the binding becomes unavailable
   (`SOURCE_UNAVAILABLE`); recreating a Secret at the same path does not
   restore it. Use `Management.rebind_reference(id, %{secret_id: ...}, actor)`.
+  Omitted field selectors are preserved. To clear `username_field`, pass
+  `nil` in Elixir or `null` through the management API.
 * `Management.list_bindings(agent)` shows bindings including disabled ones.
 
 The same operations are available on the management API (behind Caddy mTLS,
@@ -108,6 +113,12 @@ services.secrethub-agent = {
 systemd.services.billing.serviceConfig.DynamicUser = true;
 ```
 
+Before systemd acquires credentials, the service waits for the Agent to finish
+connecting to Core and starting its provider sockets. The default readiness
+timeout is 10 seconds. Set `credentialReadyTimeoutSec` between 1 and 60 to
+adjust it. If first enrollment still needs approval, approve the Agent and
+start the dependent service again.
+
 The generated `ExecStart=` runs `secrethub-exec --credential db=DATABASE_PASSWORD
 -- …`. It checks the credential files of the main process and replaces itself
 with the program; a missing or empty credential (denial, Core outage, Agent
@@ -128,9 +139,13 @@ services.secrethub-agent.userAgent.enable = true;   # also installs the CLI and 
 Approve each user Agent once in `/admin/pending-agents` and grant it its own
 credential policy. It is a separate Agent identity, not an account system.
 Without NixOS, run an Agent as the user with `SECRET_HUB_AGENT_STATE_DIR`,
-`SECRET_HUB_AGENT_SOCKET_PATH` and a user-owned `SECRET_HUB_AGENT_HOST_KEY_PATH`.
+`SECRET_HUB_AGENT_SOCKET_PATH`, a private writable `SECRET_HUB_CLIENT_AUTH_BUNDLE_DIR`
+and a user-owned `SECRET_HUB_AGENT_HOST_KEY_PATH`.
 
 Clients never fall back to another Agent or to Core HTTP after a failure.
+If a write or erase returns `UNCONFIRMED`, it may already have taken effect.
+Check the current entry or binding state before retrying. Helpers do not
+automatically repeat the operation.
 
 ## 5. Consumers
 

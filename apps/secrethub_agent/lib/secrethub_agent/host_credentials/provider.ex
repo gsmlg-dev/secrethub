@@ -46,6 +46,13 @@ defmodule SecretHub.Agent.HostCredentials.Provider do
 
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
+  @doc "Whether the configured provider listeners have finished starting."
+  def ready?(timeout \\ 250) do
+    GenServer.call(__MODULE__, :ready, timeout)
+  catch
+    :exit, _ -> false
+  end
+
   @doc "Parses and validates provider configuration JSON."
   def parse_config(json) do
     with {:ok, %{"socket_dir" => dir, "providers" => providers} = config}
@@ -90,13 +97,16 @@ defmodule SecretHub.Agent.HostCredentials.Provider do
   def init(opts) do
     Process.flag(:trap_exit, true)
     config = Keyword.fetch!(opts, :config)
-    tasks = Keyword.get(opts, :task_supervisor, SecretHub.Agent.HostCredentials.Tasks)
     resolver = Keyword.get(opts, :resolver, &resolve/4)
     budget = :atomics.new(1, [])
+    # Acceptors live for the listener's lifetime. They must not occupy the
+    # bounded pool used by UDS requests and their Core pushes. This linked
+    # supervisor also shuts every accepted connection down if the owner dies.
+    {:ok, tasks} = Task.Supervisor.start_link()
 
     listeners = Enum.map(config.endpoints, &start_endpoint(&1, config, tasks, resolver, budget))
 
-    {:ok, %{listeners: listeners}}
+    {:ok, %{listeners: listeners, acceptor_supervisor: tasks}}
   rescue
     error in MatchError ->
       Logger.error("Credential provider socket unavailable")
@@ -104,11 +114,24 @@ defmodule SecretHub.Agent.HostCredentials.Provider do
   end
 
   @impl true
+  def handle_call(:ready, _from, state) do
+    ready = state.listeners != [] and Process.alive?(state.acceptor_supervisor)
+    {:reply, ready, state}
+  end
+
+  @impl true
+  def handle_info({:EXIT, tasks, reason}, %{acceptor_supervisor: tasks} = state),
+    do: {:stop, {:acceptors_stopped, reason}, state}
+
+  @impl true
   def terminate(_reason, state) do
     Enum.each(state.listeners, fn {listener, path, identity} ->
       :gen_tcp.close(listener)
       if identity, do: SocketPath.cleanup(path, identity), else: File.rm(path)
     end)
+
+    if Process.alive?(state.acceptor_supervisor),
+      do: Supervisor.stop(state.acceptor_supervisor, :shutdown)
   end
 
   @impl true

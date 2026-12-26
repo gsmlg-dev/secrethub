@@ -5,19 +5,20 @@ defmodule SecretHub.Agent.FakeRuntimeChannel do
 
   def start_link(opts), do: GenServer.start_link(__MODULE__, Keyword.fetch!(opts, :owner))
   def hang(pid), do: GenServer.call(pid, :hang)
+  def reply_with(pid, reply), do: GenServer.call(pid, {:reply_with, reply})
 
   @impl true
-  def init(owner), do: {:ok, %{owner: owner, hang: false}}
+  def init(owner), do: {:ok, %{owner: owner, hang: false, reply: {:ok, %{"value" => "v"}}}}
 
   @impl true
   def handle_call(:hang, _from, state), do: {:reply, :ok, %{state | hang: true}}
 
-  def handle_call({:push, _event, _payload}, _from, %{hang: true} = state),
-    do: {:noreply, state}
+  def handle_call({:reply_with, reply}, _from, state),
+    do: {:reply, :ok, %{state | reply: reply}}
 
   def handle_call({:push, event, payload}, _from, state) do
     send(state.owner, {:pushed, event, payload})
-    {:reply, {:ok, %{"value" => "v"}}, state}
+    if state.hang, do: {:noreply, state}, else: {:reply, state.reply, state}
   end
 end
 
@@ -25,6 +26,7 @@ defmodule SecretHub.Agent.ConnectionProtocolTest do
   use ExUnit.Case, async: true
 
   alias SecretHub.Agent.Connection
+  alias SecretHub.Agent.FakeRuntimeChannel
   alias SecretHub.Agent.IdentityStore
 
   @moduletag :tmp_dir
@@ -171,7 +173,7 @@ defmodule SecretHub.Agent.ConnectionProtocolTest do
           {Task.Supervisor, name: :"hc_tasks_#{System.unique_integer([:positive])}"}
         )
 
-      channel = start_supervised!({SecretHub.Agent.FakeRuntimeChannel, owner: self()})
+      channel = start_supervised!({FakeRuntimeChannel, owner: self()})
       generation = make_ref()
 
       state = %{
@@ -202,34 +204,136 @@ defmodule SecretHub.Agent.ConnectionProtocolTest do
                Connection.handle_call({:credential_request, "get", payload, 1_000}, from, state)
 
       assert_receive {:pushed, "credential:get", ^payload}
-      assert_receive {:credential_result, _, _, ^from, {:ok, %{"value" => "v"}}} = result, 1_000
+
+      assert_receive {:credential_result, _, _, {:credential, "get"}, ^from,
+                      {:ok, %{"value" => "v"}}} = result,
+                     1_000
 
       assert {:noreply, ^state} = Connection.handle_info(result, state)
       {_pid, ref} = from
       assert_receive {^ref, {:ok, %{"value" => "v"}}}
     end
 
-    test "a reply from a replaced channel is not delivered as a result", %{state: state} do
-      from = {self(), make_ref()}
+    test "replaced channels leave mutation outcomes unknown without releasing stale reads",
+         %{state: state} do
+      for {operation, expected} <- [
+            {"put", :unconfirmed},
+            {"delete", :unconfirmed},
+            {"get", :not_connected}
+          ] do
+        from = {self(), make_ref()}
 
-      {:noreply, _} =
-        Connection.handle_call({:credential_request, "put", %{}, 1_000}, from, state)
+        {:noreply, _} =
+          Connection.handle_call({:credential_request, operation, %{}, 1_000}, from, state)
 
-      assert_receive {:credential_result, _, _, ^from, _} = result, 1_000
-      reconnected = %{state | channel_ref: make_ref()}
-      Connection.handle_info(result, reconnected)
-      {_pid, ref} = from
-      assert_receive {^ref, {:error, :not_connected}}
+        assert_receive {:credential_result, _, _, {:credential, ^operation}, ^from, _} = result,
+                       1_000
+
+        reconnected = %{state | channel_ref: make_ref()}
+        Connection.handle_info(result, reconnected)
+        {_pid, ref} = from
+        assert_receive {^ref, {:error, ^expected}}
+      end
     end
 
-    test "a Core timeout is reported as a timeout, never as success", %{state: state} do
-      SecretHub.Agent.FakeRuntimeChannel.hang(state.channel)
+    test "a Core timeout leaves a dispatched mutation unconfirmed", %{state: state} do
+      FakeRuntimeChannel.hang(state.channel)
       from = {self(), make_ref()}
 
       {:noreply, _} =
         Connection.handle_call({:credential_request, "delete", %{}, 100}, from, state)
 
-      assert_receive {:credential_result, _, _, ^from, {:error, :timeout}}, 2_000
+      assert_receive {:credential_result, _, _, {:credential, "delete"}, ^from,
+                      {:error, :timeout}} =
+                       result,
+                     2_000
+
+      Connection.handle_info(result, state)
+      {_pid, ref} = from
+      assert_receive {^ref, {:error, :unconfirmed}}
+    end
+
+    test "channel loss after a push is unconfirmed for mutations", %{state: state} do
+      FakeRuntimeChannel.hang(state.channel)
+      from = {self(), make_ref()}
+
+      {:noreply, _} =
+        Connection.handle_call({:credential_request, "put", %{}, 1_000}, from, state)
+
+      assert_receive {:pushed, "credential:put", %{}}
+      GenServer.stop(state.channel, :normal)
+
+      assert_receive {:credential_result, _, _, {:credential, "put"}, ^from, _} = result, 1_000
+      Connection.handle_info(result, state)
+      {_pid, ref} = from
+      assert_receive {^ref, {:error, :unconfirmed}}
+    end
+
+    test "confirmed Core rejections survive, while transport and invalid replies do not",
+         %{state: state} do
+      for {reply, expected} <- [
+            {{:error, %{"reason" => "FORBIDDEN"}}, {:error, %{"reason" => "FORBIDDEN"}}},
+            {{:error, :closed}, {:error, :unconfirmed}},
+            {{:error, :not_connected}, {:error, :unconfirmed}},
+            {{:error, %{}}, {:error, :unconfirmed}},
+            {{:ok, "not-an-envelope"}, {:error, :unconfirmed}}
+          ] do
+        FakeRuntimeChannel.reply_with(state.channel, reply)
+        from = {self(), make_ref()}
+
+        {:noreply, _} =
+          Connection.handle_call({:credential_request, "delete", %{}, 1_000}, from, state)
+
+        assert_receive {:credential_result, _, _, {:credential, "delete"}, ^from, _} = result,
+                       1_000
+
+        Connection.handle_info(result, state)
+        {_pid, ref} = from
+        assert_receive {^ref, ^expected}
+      end
+    end
+
+    test "static secret mutations share the lost-reply distinction", %{state: state} do
+      state = Map.put(state, :secret_write_capable, true)
+      from = {self(), make_ref()}
+
+      {:noreply, _} =
+        Connection.handle_call({:secret_write_request, "write", %{}, 1_000}, from, state)
+
+      assert_receive {:credential_result, _, _, {:secret_write, "write"}, ^from, _} = result,
+                     1_000
+
+      Connection.handle_info(result, %{state | channel_ref: make_ref()})
+      {_pid, ref} = from
+      assert_receive {^ref, {:error, :unconfirmed}}
+    end
+
+    test "failure to start a Core push is a confirmed busy result", %{state: state} do
+      state = %{state | credential_task_supervisor: :missing_credential_task_supervisor}
+
+      assert {:reply, {:error, :busy}, _} =
+               Connection.handle_call({:credential_request, "put", %{}, 1_000}, nil, state)
+
+      refute_receive {:pushed, _, _}
+    end
+
+    test "readiness reflects only the current connected, capable Agent", %{state: state} do
+      assert {:reply, true, ^state} = Connection.handle_call(:host_credentials_ready, nil, state)
+
+      for changed <- [
+            %{state | connection_status: :connecting},
+            %{state | connection_status: :disconnected},
+            %{state | host_credentials_capable: false},
+            %{state | agent_id: ""},
+            %{state | agent_id: nil},
+            Map.delete(state, :agent_id)
+          ] do
+        assert {:reply, false, ^changed} =
+                 Connection.handle_call(:host_credentials_ready, nil, changed)
+      end
+
+      refute Connection.host_credentials_ready?(:missing_credential_connection)
+      refute_receive {:pushed, _, _}
     end
 
     test "requests refuse an unnegotiated capability or a disconnected Core", %{state: state} do
@@ -238,10 +342,10 @@ defmodule SecretHub.Agent.ConnectionProtocolTest do
       assert {:reply, {:error, %{"reason" => "INCOMPATIBLE_VERSION"}}, _} =
                Connection.handle_call({:credential_request, "get", %{}, 1_000}, nil, incapable)
 
-      for status <- [:connecting, :disconnected] do
+      for status <- [:connecting, :disconnected], operation <- ~w(get put delete list) do
         assert {:reply, {:error, :not_connected}, _} =
                  Connection.handle_call(
-                   {:credential_request, "get", %{}, 1_000},
+                   {:credential_request, operation, %{}, 1_000},
                    nil,
                    %{state | connection_status: status}
                  )
@@ -281,6 +385,26 @@ defmodule SecretHub.Agent.ConnectionProtocolTest do
 
       assert {:noreply, _} = Connection.handle_cast({:sync_uds_runtime, self()}, state)
       assert_receive {:configure_runtime, "agent-current", 2, ["host_credentials_v1"]}
+    end
+  end
+
+  test "a missing Connection is distinct from one lost during a mutation call" do
+    for operation <- ~w(put delete) do
+      assert {:error, :not_connected} =
+               Connection.credential_request(operation, %{}, 100, :missing_credential_connection)
+
+      owner = self()
+
+      server =
+        spawn(fn ->
+          receive do
+            {:"$gen_call", _from, {:credential_request, ^operation, _, _}} ->
+              send(owner, :received_mutation_call)
+          end
+        end)
+
+      assert {:error, :unconfirmed} = Connection.credential_request(operation, %{}, 100, server)
+      assert_receive :received_mutation_call
     end
   end
 

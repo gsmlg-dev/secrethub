@@ -20,6 +20,7 @@ defmodule SecretHub.Web.SecretApiController do
   alias SecretHub.Core.Secrets
   alias SecretHub.Core.Vault.SealState
   alias SecretHub.Shared.AccessAudit.{Event, Telemetry}
+  alias SecretHub.Shared.HostCredentials
   alias SecretHub.Shared.Schemas.Secret
 
   @doc """
@@ -503,9 +504,15 @@ defmodule SecretHub.Web.SecretApiController do
     policies = conn.assigns[:current_policies] || []
     candidate_paths = policy_candidate_paths(canonical_path(conn, vault_path))
 
-    case Policies.evaluate_policies(policies, candidate_paths, operation, policy_context(conn)) do
-      {:ok, _policy} -> :ok
-      {:error, reason} -> {:error, reason}
+    # Candidates include the storage path in dot notation for both URL forms.
+    # A wildcard grant must never bypass credential operations.
+    if Enum.any?(candidate_paths, &HostCredentials.reserved_path?/1) do
+      {:error, :permission_denied}
+    else
+      case Policies.evaluate_policies(policies, candidate_paths, operation, policy_context(conn)) do
+        {:ok, _policy} -> :ok
+        {:error, _reason} = error -> error
+      end
     end
   end
 
@@ -616,6 +623,7 @@ defmodule SecretHub.Web.SecretApiController do
     # Extract relative keys
     keys =
       secrets
+      |> Enum.reject(&HostCredentials.reserved_path?/1)
       |> authorized_metadata_keys(conn, prefix)
       |> Enum.map(&String.replace_prefix(&1, prefix <> ".", ""))
 

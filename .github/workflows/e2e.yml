@@ -97,6 +97,34 @@ jobs:
       - name: Run CLI agent socket tests
         run: mix test apps/secrethub_cli/test/secrethub_cli/agent_client_test.exs apps/secrethub_cli/test/secrethub_cli/commands/secret_commands_test.exs --trace
 
+      - name: Set up Python for host keyring consumers
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build and test the host credential helpers
+        run: |
+          scripts/host-keyring/build-local.sh "$RUNNER_TEMP/host-keyring"
+          make -C native/secrethub-exec test
+          python -m unittest discover -s scripts/tests -p test_host_keyring_wrappers.py
+          python -m venv "$RUNNER_TEMP/keyring-venv"
+          python="$RUNNER_TEMP/keyring-venv/bin/python"
+          "$python" -m pip install 'integrations/python-keyring[test]' bcrypt
+          "$python" -m pytest -q integrations/python-keyring/tests
+          "$python" - <<'PY' > "$RUNNER_TEMP/registry.htpasswd"
+          import bcrypt
+          print("hkuser:" + bcrypt.hashpw(b"hk-password", bcrypt.gensalt()).decode())
+          PY
+
+      - name: Verify real Git, Docker, Python keyring and exec consumers
+        env:
+          SECRETHUB_HOST_KEYRING_BIN: ${{ runner.temp }}/host-keyring/bin
+          SECRETHUB_HOST_KEYRING_PYTHON: ${{ runner.temp }}/keyring-venv/bin/python
+          SECRETHUB_HOST_KEYRING_HTPASSWD: ${{ runner.temp }}/registry.htpasswd
+        run: |
+          mix test apps/secrethub_web/test/secrethub_web/channels/agent_runtime_channel_test.exs \
+            --only host_keyring_consumers --only host_keyring_docker --timeout 900000 --trace
+
       - name: Upload logs on failure
         if: failure()
         uses: actions/upload-artifact@v4

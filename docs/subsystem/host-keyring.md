@@ -55,7 +55,10 @@ never stored in the binding.
   a store, reconnect or source rotation cannot reactivate it. Deleting the
   source leaves the binding unusable; recreating the same path does not
   retarget it. Only `Management.enable_reference/2` or `rebind_reference/3`
-  restore it.
+  restore it. Rebinding preserves omitted selectors. Set `username_field` to
+  `null` to clear it. Git and generic lookups require the resolved username
+  to equal the binding account on every read, including after source rotation.
+  A mismatch returns `INVALID_VALUE` before Git can store an independent copy.
 
 ## Authorization
 
@@ -85,9 +88,10 @@ include `host-credentials.<uuid>.git`. Example policy bound to
 
 Writers take the global authorization epoch (`FOR UPDATE`); readers share it.
 Conflicting updates and deletions therefore serialize. Same-value stores and
-repeated deletion are idempotent. Static runtime reads (`secret:read*`) refuse
-the reserved `host-credentials.` prefix, so owned payloads are released only
-through this facade.
+repeated deletion are idempotent. The `host-credentials` root and its descendants
+are reserved for the credential facade. Static runtime reads (including legacy
+reads), Agent static writes and the token-based secret API reject those paths
+even with wildcard grants. Metadata listings omit the reserved entries.
 
 ## Local Agent protocol
 
@@ -126,12 +130,15 @@ Errors (`{"status":"error","error":{"code":…}}`):
 | `FORBIDDEN`, `UNAUTHORIZED` | policy or identity denial | hard failure |
 | `INCOMPATIBLE_VERSION` | Core lacks `host_credentials_v1` | hard failure |
 | `VAULT_SEALED`, `UNAVAILABLE`, `SOURCE_UNAVAILABLE`, `AUDIT_UNAVAILABLE`, `BUSY` | not available now | hard failure |
-| `UNCONFIRMED` | write/delete transport timeout; outcome unknown | report, do not auto-retry |
+| `UNCONFIRMED` | write/delete may have been sent but no valid acknowledgement reached the caller | check current state before retrying |
 | `INVALID_REQUEST`, `INVALID_VALUE`, `RESPONSE_TOO_LARGE` | rejected | hard failure |
 
 Each request runs in a supervised task (64 Agent-wide, 8 per connection), so
-slow Core calls do not stall other helpers. Responses always echo
-`request_id`; clients must check it.
+slow Core calls do not stall other helpers. Long-lived provider acceptors have
+their own supervisor and do not consume request slots. Responses must echo
+`request_id`. A lost channel, timeout, EOF or malformed or mismatched reply
+after dispatch leaves a mutation unconfirmed. A failure to connect before
+dispatch and an explicit rejection retain their respective errors.
 
 ## Runtime protocol and compatibility
 
@@ -140,11 +147,12 @@ only after Core accepts it. Older Core peers never accept the capability, so
 the Agent returns `INCOMPATIBLE_VERSION` locally. Older Agents are unaffected.
 Existing `get_secret`, application auth-v2, framing and audit v1 are unchanged.
 
-Agent cache entries for credentials are keyed by the canonical selector and
-hold the binding and source revisions. The Agent sends them as `known`; Core
-re-runs the full authorization and returns `not_modified` only when both exact
-revisions still match. Denial, sealing, outage or audit failure invalidates the
-entry and never releases cached plaintext.
+The Agent caches only owned entries by canonical selector. Core reauthorizes
+each request and returns `not_modified` only for a matching entry, canonical
+payload path, binding revision and source revision. Denial, sealing, outage
+or audit failure invalidates the entry. Reference reads always fetch the
+current value, even when an older Agent supplies `known`, because separate
+source paths may have equal revision numbers after a rename.
 
 ## Audit
 
@@ -244,6 +252,13 @@ systemd then passes an empty credential, which the mandatory `secrethub-exec
 --credential` main launcher rejects, so the target does not start. An
 `ExecStartPre=` check alone is insufficient because systemd prepares
 credentials again for the main process.
+
+On NixOS a oneshot dependency runs `secrethub_agent wait-credentials` before
+systemd acquires service credentials. The local `credential_ready` probe checks
+the connected, negotiated runtime and initialized listeners without reading
+a secret. Each activation waits at most `credentialReadyTimeoutSec` for
+readiness (default 10 seconds). The subsequent provider request still requires
+its own authorization.
 
 See `docs/deployment/nixos-agent.md` for module options and
 `docs/user-guides/host-keyring.md` for operator steps.

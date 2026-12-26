@@ -31,11 +31,14 @@ defmodule SecretHub.CLI.AgentClient do
   end
 
   @credential_actions ~w(credential_get credential_put credential_delete credential_list)
+  @credential_mutations ~w(credential_put credential_delete)
 
   @doc """
   Sends one Agent-scoped host credential action over the selected local socket.
   Returns `{:ok, data}`, `{:error, code}` for an Agent error code, or
-  `{:error, "Agent unavailable"}`. There is no fallback to another transport.
+  `{:error, "Agent unavailable"}` before dispatch. A mutation without a valid,
+  correlated reply returns `UNCONFIRMED`: it may have committed. No retry or
+  fallback to another transport is attempted.
   """
   def credential(action, params, opts \\ []) when action in @credential_actions do
     timeout = Keyword.get(opts, :timeout, @credential_timeout)
@@ -213,20 +216,38 @@ defmodule SecretHub.CLI.AgentClient do
            ),
          {:ok, line} <- :gen_tcp.recv(socket, 0, timeout),
          {:ok, %{"request_id" => ^id} = response} <- Jason.decode(line) do
-      case response do
-        %{"status" => "ok", "data" => data} when is_map(data) ->
-          {:ok, data}
-
-        %{"status" => "error", "error" => %{"code" => code}} when is_binary(code) ->
-          {:error, code}
-
-        _ ->
-          {:error, "Invalid Agent response"}
-      end
+      decode_reply(action, response)
     else
-      _ -> {:error, "Agent unavailable"}
+      # Even a send error can follow a partial send. Once sending is attempted,
+      # an absent or invalid reply cannot establish that a mutation failed.
+      _ -> missing_reply(action, "Agent unavailable")
     end
   end
+
+  defp decode_reply(action, %{"status" => "ok", "data" => data}) when is_map(data) do
+    if valid_result?(action, data),
+      do: {:ok, data},
+      else: missing_reply(action, "Invalid Agent response")
+  end
+
+  defp decode_reply(_action, %{"status" => "error", "error" => %{"code" => code}})
+       when is_binary(code) and code != "",
+       do: {:error, code}
+
+  defp decode_reply(action, _), do: missing_reply(action, "Invalid Agent response")
+
+  defp valid_result?("credential_put", data),
+    do: data["status"] in ~w(created updated unchanged)
+
+  defp valid_result?("credential_delete", data),
+    do: data["status"] in ~w(deleted disabled absent unchanged)
+
+  defp valid_result?(_action, _data), do: true
+
+  defp missing_reply(action, _reason) when action in @credential_mutations,
+    do: {:error, "UNCONFIRMED"}
+
+  defp missing_reply(_action, reason), do: {:error, reason}
 
   defp normalize_secret(%{"value" => value}) when is_map(value), do: value
   defp normalize_secret(%{"value" => value}), do: %{"value" => value}

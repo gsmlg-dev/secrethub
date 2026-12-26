@@ -72,7 +72,11 @@ defmodule SecretHub.Core.HostCredentials.Management do
     transaction(fn ->
       with {:ok, binding} <- reference(binding_id),
            {:ok, secret} <- source(attrs["secret_id"]),
-           {:ok, fields} <- fields(Map.put_new(attrs, "value_field", binding.value_field)) do
+           {:ok, fields} <-
+             attrs
+             |> Map.put_new("value_field", binding.value_field)
+             |> Map.put_new("username_field", binding.username_field)
+             |> fields() do
         binding
         |> HostCredentialBinding.changeset(
           Map.merge(fields, %{

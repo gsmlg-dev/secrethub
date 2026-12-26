@@ -230,6 +230,7 @@
               inherit pkgs;
               agentModule = self.nixosModules.agent;
               launcher = self.packages.${system}.secrethub-exec;
+              agentPackage = self.packages.${system}.secrethub-agent;
             };
 
             ssh-sockets-systemd = import ./nix/tests/ssh-sockets-systemd.nix {
@@ -596,6 +597,17 @@
               });
             };
 
+            credentialReadyTimeoutSec = lib.mkOption {
+              type = lib.types.ints.between 1 60;
+              default = 10;
+              description = ''
+                Maximum wait for the connected, negotiated Agent runtime and
+                initialized provider listeners before a service acquires its
+                credentials. A separate oneshot dependency runs on each
+                activation; it never fetches secrets or replaces Core authorization.
+              '';
+            };
+
             userAgent = {
               enable = lib.mkEnableOption ''
                 a per-user Agent (systemd user service) for interactive Git,
@@ -793,9 +805,31 @@
                 exec ${cfg.package}/bin/secrethub_agent start
               '';
              };
+            } // lib.optionalAttrs (cfg.serviceCredentials != { }) {
+              secrethub-credentials-ready = {
+                description = "Wait for SecretHub credential providers";
+                requires = [ "secrethub-agent.service" ];
+                after = [ "secrethub-agent.service" ];
+                path = [ pkgs.coreutils ];
+                # Many independent consumers may start in quick succession.
+                # This probe has no automatic restart loop to rate-limit.
+                unitConfig.StartLimitIntervalSec = 0;
+                serviceConfig = {
+                  Type = "oneshot";
+                  # Do not retain a successful readiness result across starts.
+                  RemainAfterExit = false;
+                  TimeoutStartSec = cfg.credentialReadyTimeoutSec + 5;
+                  ExecStart = utils.escapeSystemdExecArgs [
+                    "${cfg.package}/bin/secrethub_agent" "wait-credentials"
+                    "--socket" "/run/secrethub-agent/agent.sock"
+                    "--timeout-ms" (toString (cfg.credentialReadyTimeoutSec * 1000))
+                  ];
+                };
+              };
             } // lib.mapAttrs (_name: service: {
-              after = [ "secrethub-agent.service" ];
+              after = [ "secrethub-agent.service" "secrethub-credentials-ready.service" ];
               wants = [ "secrethub-agent.service" ];
+              requires = [ "secrethub-credentials-ready.service" ];
               serviceConfig = {
                 LoadCredential = lib.mapAttrsToList
                   (credential: provider: "${credential}:${credentialSocketDir}/${provider}.sock")
@@ -817,6 +851,7 @@
                 SECRET_HUB_AGENT_STATE_DIR = "%S/secrethub-agent";
                 SECRET_HUB_AGENT_HOST_KEY_PATH = "%S/secrethub-agent/user-host-key";
                 SECRET_HUB_AGENT_SOCKET_PATH = "%t/secrethub/agent.sock";
+                SECRET_HUB_CLIENT_AUTH_BUNDLE_DIR = "%S/secrethub-agent/client-auth";
                 RELEASE_DISTRIBUTION = "none";
                 RELEASE_TMP = "%t/secrethub";
                 ERL_CRASH_DUMP = "/dev/null";
@@ -837,6 +872,7 @@
               # The per-user enrollment identity is a generated key owned by
               # the user, never the machine's root-only SSH host key.
               preStart = ''
+                install -d -m 0700 "$SECRET_HUB_CLIENT_AUTH_BUNDLE_DIR"
                 if [ ! -e "$SECRET_HUB_AGENT_HOST_KEY_PATH" ]; then
                   ${pkgs.openssh}/bin/ssh-keygen -q -t ecdsa -b 256 -N "" -f "$SECRET_HUB_AGENT_HOST_KEY_PATH"
                 fi

@@ -12,7 +12,6 @@ defmodule SecretHub.Shared.StaticSecretWrites do
   @operations %{"secret_put" => "secret_write", "secret_delete" => "secret_delete"}
   @path ~r/\A[a-z0-9\-]+(\.[a-z0-9\-]+)*\z/
   @field ~r/\A[A-Za-z0-9_.\-]{1,128}\z/
-  @reserved_prefix "host-credentials."
   @max_path 500
   @max_fields 64
   @max_data_bytes 65_536
@@ -26,7 +25,7 @@ defmodule SecretHub.Shared.StaticSecretWrites do
   def operation(_), do: :error
 
   @doc "Paths reserved for other subsystems cannot be written through this contract."
-  def reserved_path?(path) when is_binary(path), do: String.starts_with?(path, @reserved_prefix)
+  defdelegate reserved_path?(path), to: SecretHub.Shared.HostCredentials
 
   @doc """
   Validates a request. `secret_put` takes `path`, `data` (a map of string

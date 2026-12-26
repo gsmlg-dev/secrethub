@@ -17,6 +17,17 @@ let
   };
   enabled = (evaluate settings).config;
   service = enabled.systemd.services.secrethub-agent;
+  userConfig = (evaluate (settings // { userAgent.enable = true; })).config;
+  userService = userConfig.systemd.user.services.secrethub-agent;
+  credentialConfig = (evaluate (settings // {
+    credentialReadyTimeoutSec = 2;
+    credentialProviders.database.entryId = "00000000-0000-4000-8000-000000000001";
+    serviceCredentials.demo = {
+      credentials.password = "database";
+      command = [ "/bin/true" ];
+    };
+  })).config;
+  credentialReadyService = credentialConfig.systemd.services.secrethub-credentials-ready;
   httpBinding = {
     entryId = "00000000-0000-4000-8000-000000000001";
     field = "http_basic";
@@ -74,6 +85,21 @@ let
   rejected = overrides:
     agentFailures (evaluate (settings // overrides)).config != [ ];
   checks = [
+    (lib.assertMsg (userService.environment.SECRET_HUB_CLIENT_AUTH_BUNDLE_DIR == "%S/secrethub-agent/client-auth"
+      && lib.hasInfix ''install -d -m 0700 "$SECRET_HUB_CLIENT_AUTH_BUNDLE_DIR"'' userService.preStart)
+      "The real user Agent requires its own prepared client-auth bundle directory")
+    (lib.assertMsg (builtins.elem "secrethub-credentials-ready.service" credentialConfig.systemd.services.demo.requires
+      && builtins.elem "secrethub-credentials-ready.service" credentialConfig.systemd.services.demo.after
+      && builtins.elem "secrethub-agent.service" credentialReadyService.requires
+      && credentialReadyService.serviceConfig.Type == "oneshot"
+      && !credentialReadyService.serviceConfig.RemainAfterExit
+      && credentialReadyService.serviceConfig.TimeoutStartSec == 7
+      && credentialReadyService.unitConfig.StartLimitIntervalSec == 0
+      && lib.hasInfix "wait-credentials" credentialReadyService.serviceConfig.ExecStart
+      && lib.hasInfix "2000" credentialReadyService.serviceConfig.ExecStart)
+      "Consumers must wait for fresh bounded readiness before LoadCredential runs")
+    (lib.assertMsg (!(enabled.systemd.services ? secrethub-credentials-ready))
+      "No readiness unit is needed without systemd credential consumers")
     (lib.assertMsg (agentFailures httpConfig == [ ]
       && httpService.environment ? SECRET_HUB_AGENT_CREDENTIAL_PROVIDERS
       && builtins.elem "secrethub-credentials" httpService.serviceConfig.RuntimeDirectory
@@ -203,6 +229,9 @@ pkgs.runCommand "secrethub-agent-module-check" {
   environmentFile = pkgs.writeText "agent-service-environment.json" (builtins.toJSON service.environment);
   preStartFile = pkgs.writeText "agent-pre-start" service.preStart;
   startFile = pkgs.writeText "agent-start" service.script;
+  userEnvironmentFile = pkgs.writeText "user-agent-environment.json" (builtins.toJSON userService.environment);
+  userPreStartFile = pkgs.writeText "user-agent-pre-start" userService.preStart;
+  userStartFile = pkgs.writeText "user-agent-start" userService.script;
   agentPackage = enabled.services.secrethub-agent.package;
 } ''
   # Use the evaluated service environment and startup preparation, replacing only
@@ -250,6 +279,38 @@ pkgs.runCommand "secrethub-agent-module-check" {
       reports = [json.loads(line) for line in result.stdout.splitlines() if line.startswith('{')]
       assert reports and reports[-1]["passed"], result.stdout
       print("Agent packaged preflight passed (private enrollment CA: %s)" % private_ca)
+
+  # Exercise the actual user profile, including its required bundle directory
+  # and generated user-owned key, rather than validating only a stub's env.
+  user_state = Path(root) / "user-state"
+  user_runtime = Path(root) / "user-run"
+  for directory in [user_state / "secrethub-agent", user_runtime / "secrethub"]:
+      directory.mkdir(parents=True, mode=0o700)
+  user_env = {
+      key: value.replace("%S", str(user_state)).replace("%t", str(user_runtime))
+      for key, value in json.loads(Path(os.environ["userEnvironmentFile"]).read_text()).items()
+  }
+  user_env["ERL_FLAGS"] = "+S 2:2"
+  subprocess.run(["${pkgs.bash}/bin/bash", "-eu", "-c", Path(os.environ["userPreStartFile"]).read_text()],
+                 env=user_env, check=True)
+  user_start = Path(os.environ["userStartFile"]).read_text().replace(
+      '/bin/secrethub_agent start', "/bin/secrethub_agent eval '" + probe + "'")
+  result = subprocess.run(["${pkgs.bash}/bin/bash", "-eu", "-c", user_start],
+                          env=user_env, text=True, capture_output=True)
+  assert result.returncode == 0, result.stdout + result.stderr
+  reports = [json.loads(line) for line in result.stdout.splitlines() if line.startswith('{')]
+  assert reports and reports[-1]["passed"] and reports[-1]["checks"]["bundle_directory"], result.stdout
+  print("User Agent packaged preflight passed")
+
+  # The installed helper must work without enrollment/configuration inputs.
+  # This catches release hooks that are absent or run after runtime loading.
+  helper_env = {"PATH": env["PATH"], "ERL_FLAGS": "+S 2:2"}
+  result = subprocess.run(
+      [os.environ["agentPackage"] + "/bin/secrethub_agent", "wait-credentials",
+       "--socket", root + "/missing-agent.sock", "--timeout-ms", "20"],
+      env=helper_env, text=True, capture_output=True, timeout=10)
+  assert result.returncode == 1 and "readiness timed out" in result.stderr, result.stdout + result.stderr
+  assert result.stdout == "", result.stdout
   PY
   touch "$out"
 ''
