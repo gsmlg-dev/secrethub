@@ -4,8 +4,26 @@ Feature: Agent-scoped host credentials (`host_credentials_v1`). Design:
 [subsystem](../subsystem/host-keyring.md); operations:
 [user guide](../user-guides/host-keyring.md).
 
-Baseline commit `4ea82e2` plus the uncommitted host keyring change set.
-Recorded 2026-11-09.
+## Current NixOS checks
+
+The [Host keyring on NixOS workflow](../../.github/workflows/host-keyring-nixos.yml)
+runs on relevant changes to `main` and `develop`, pull requests to `main`, and
+manual dispatch. Use the workflow run for the revision being qualified.
+
+| Check | What it exercises |
+| --- | --- |
+| `agent-module` | Module assertions, real system and user preflight, and the installed readiness command without enrollment inputs |
+| `host-keyring-systemd` | KVM guest with systemd, packaged Agent local components, native launcher, Python keyring, unit and UID isolation, cold start, denial, outage, and rotation across reload and restart |
+
+The VM supplies Core decisions through a test connection. It does not enroll
+or connect to a live Core. Agent/channel tests exercise that boundary
+separately. The VM checks the local audit journal for a release intent and
+compares disposable values inside the guest without printing them.
+
+## Historical baseline
+
+Recorded 2026-11-09 at `4ea82e2` plus the original host keyring change set.
+The results below predate the packaged Agent provider and rotation VM checks.
 
 ## Environment
 
@@ -49,6 +67,7 @@ mix test apps/secrethub_web/test/secrethub_web/channels/agent_runtime_channel_te
 # Native launcher, Python backend, packaging and systemd
 make -C native/secrethub-exec test
 nix build .#python-keyrings-secrethub .#secrethub-exec .#secrethub-cli
+nix build .#checks.x86_64-linux.agent-module
 nix build .#checks.x86_64-linux.host-keyring-systemd
 ```
 

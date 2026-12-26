@@ -231,6 +231,7 @@
               agentModule = self.nixosModules.agent;
               launcher = self.packages.${system}.secrethub-exec;
               agentPackage = self.packages.${system}.secrethub-agent;
+              pythonBackend = self.packages.${system}.python-keyrings-secrethub;
             };
 
             ssh-sockets-systemd = import ./nix/tests/ssh-sockets-systemd.nix {

@@ -1,0 +1,75 @@
+name: Host keyring on NixOS
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, develop]
+    paths:
+      - .github/workflows/host-keyring-nixos.yml
+      - flake.nix
+      - flake.lock
+      - nix/**
+      - mix.exs
+      - mix.lock
+      - apps/*/mix.exs
+      - apps/secrethub_agent/**
+      - apps/secrethub_shared/**
+      - config/**
+      - rel/**
+      - native/secrethub-exec/**
+      - integrations/python-keyring/**
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/host-keyring-nixos.yml
+      - flake.nix
+      - flake.lock
+      - nix/**
+      - mix.exs
+      - mix.lock
+      - apps/*/mix.exs
+      - apps/secrethub_agent/**
+      - apps/secrethub_shared/**
+      - config/**
+      - rel/**
+      - native/secrethub-exec/**
+      - integrations/python-keyring/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: host-keyring-nixos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  systemd:
+    name: Packaged Agent and systemd credentials
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out the revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Nix with KVM support
+        uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+        with:
+          enable_kvm: true
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+            max-jobs = 2
+            cores = 2
+
+      - name: Check the VM definition and runner
+        run: |
+          test -c /dev/kvm
+          nix --version
+          nix eval --no-write-lock-file --raw .#checks.x86_64-linux.host-keyring-systemd.drvPath
+
+      - name: Run packaged system and user preflight
+        run: nix build --no-write-lock-file --no-link -L .#checks.x86_64-linux.agent-module
+
+      - name: Exercise host credentials in a NixOS VM
+        run: nix build --no-write-lock-file --no-link -L .#checks.x86_64-linux.host-keyring-systemd

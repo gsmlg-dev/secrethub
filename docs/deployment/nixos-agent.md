@@ -203,16 +203,18 @@ nix build .#checks.x86_64-linux.agent-module
 nix build .#checks.x86_64-linux.host-keyring-systemd
 ```
 
-`host-keyring-systemd` boots a VM and checks credential delivery to services
-running as different users, cold startup before sockets and runtime negotiation
-are ready, bounded readiness failures and fresh probes after an earlier
-success, refusal after denial or outage, and the case where `ExecStartPre=`
-succeeds but the main process's acquisition fails. Its provider and Core
-readiness responses are controlled fixtures; the readiness client is the actual
-packaged release helper. The user profile runs the real packaged preflight as
-the service user before the fixture opens its private socket.
+`host-keyring-systemd` boots a NixOS VM. A test entry point runs preflight,
+the local socket server, credential providers, cache and audit journal from
+the packaged Agent. A fixture replaces the Core connection and controls its
+readiness and lookup responses. The installed readiness helper and native
+launcher run under systemd. The VM exercises cold startup, timeout and
+recovery, unit allowlists, static and dynamic UIDs, and denial between
+`ExecStartPre=` and the main process. A running service retains its environment
+and credential file across a rotation and SIGHUP, then gets the new bytes on
+restart. A login user also reads a credential through the packaged Python
+keyring backend using that user's private Agent socket.
 
-Use `aarch64-linux` for the check on an ARM host. The scoped check evaluates the
+Use `aarch64-linux` for the check on an ARM host. The `agent-module` check evaluates the
 NixOS service and runs the packaged Agent's real preflight for both system and
 user profiles, including the user-owned enrollment key and required bundle
 directory. System-profile checks cover public and private enrollment CAs. It
