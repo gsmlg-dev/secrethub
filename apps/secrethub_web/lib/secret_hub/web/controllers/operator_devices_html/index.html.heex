@@ -100,6 +100,10 @@
         >
           <input type="checkbox" name="grants[]" value={value} /> {label}
         </label>
+        <label :if={@config_info[:push_enabled]} class="block">
+          <input type="checkbox" name="grants[]" value="push.self" />
+          Allow this device to manage its own generic reminders. Requires pending request access.
+        </label>
       </fieldset>
       <button name="action" value="register" class="btn btn-primary">Register pending device</button>
     </.form>

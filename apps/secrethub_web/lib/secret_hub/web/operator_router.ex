@@ -12,14 +12,15 @@ defmodule SecretHub.Web.OperatorRouter do
   import Plug.Conn
 
   alias SecretHub.Core.Audit
-  alias SecretHub.Core.Operator.{Authorizations, Device, Devices, Enrollment}
+  alias SecretHub.Core.Operator.{Authorizations, Device, Devices, Enrollment, Push}
   alias SecretHub.Core.Vault.SealState
   alias SecretHub.Web.{OperatorEndpoint, OperatorTransactions}
   alias SecretHub.Web.Plugs.RateLimiter
 
   @routes %{
     "/operator/v1/bootstrap" => :bootstrap,
-    "/operator/v1/status" => :status
+    "/operator/v1/status" => :status,
+    "/operator/v1/push" => :push
   }
   @security %{"devices" => "device", "certificates" => "certificate", "audit" => "audit"}
   @limit [scope: :operator_read, max_requests: 60, window_ms: 60_000]
@@ -29,6 +30,21 @@ defmodule SecretHub.Web.OperatorRouter do
 
   @impl Plug
   def call(conn, _opts) do
+    started = System.monotonic_time()
+    response = serve(conn)
+
+    if conn.method == "POST" and conn.request_path == "/operator/v1/decisions" do
+      :telemetry.execute(
+        [:secrethub, :operator, :decision],
+        %{count: 1, duration: System.monotonic_time() - started},
+        %{status: response.status}
+      )
+    end
+
+    response
+  end
+
+  defp serve(conn) do
     now = DateTime.utc_now()
     server_time = now |> DateTime.truncate(:second) |> DateTime.to_iso8601()
     meta = %{request_trace_id: Ecto.UUID.generate(), server_time: server_time}
@@ -195,6 +211,13 @@ defmodule SecretHub.Web.OperatorRouter do
   defp dispatch({:business, {section, _, _, _} = spec}, conn, %Device{} = d, config, meta) do
     with {:ok, data} <- Authorizations.read(config, d, spec),
          :ok <- audit(section, d.id, meta.request_trace_id) do
+      {:ok, conn, data}
+    end
+  end
+
+  defp dispatch(:push, conn, %Device{} = d, config, meta) do
+    with {:ok, data} <- Push.status(config, d),
+         :ok <- audit(:push, d.id, meta.request_trace_id) do
       {:ok, conn, data}
     end
   end

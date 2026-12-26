@@ -2,6 +2,7 @@ defmodule SecretHub.Core.SSH do
   @moduledoc "Revisioned SSH management and freshly authorized machine runtime views."
   import Ecto.Query
   alias SecretHub.Core.{Agents, Audit, Repo}
+  alias SecretHub.Core.Operator.Push.Outbox
   alias SecretHub.Core.SSH.{Evaluator, Identities, OperatorPreview}
   alias SecretHub.Core.Vault.SealState
   alias SecretHub.Shared.Schemas.{Agent, Certificate}
@@ -478,9 +479,10 @@ defmodule SecretHub.Core.SSH do
          "identity_report",
          inventory,
          _agent_id,
-         {:ok, %{revision: revision, identities: identities}}
+         {:ok, %{revision: revision, identities: identities, event: event}}
        ) do
     persist!(Repo.get!(Inventory, 1), %{inventory | identities: identities}, revision)
+    Outbox.ssh_reported(event)
     {:ok, %{revision: revision, accepted: true}}
   end
 

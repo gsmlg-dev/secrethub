@@ -24,6 +24,7 @@ defmodule SecretHub.Core.Operator.Device do
     field(:label, :string)
     field(:state, :string)
     field(:device_version, :integer)
+    field(:push_generation, :integer, default: 0)
     field(:capabilities, {:array, :string})
     field(:leaf_sha256, :string)
     field(:issuer_sha256, :string)

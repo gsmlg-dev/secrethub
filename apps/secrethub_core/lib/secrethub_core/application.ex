@@ -4,6 +4,7 @@ defmodule SecretHub.Core.Application do
   use Application
   require Logger
 
+  alias SecretHub.Core.Operator.Push
   alias SecretHub.Core.Shutdown
 
   @impl true
@@ -83,7 +84,13 @@ defmodule SecretHub.Core.Application do
 
   defp job_children do
     if runtime_environment?() do
-      [{Styx, Application.fetch_env!(:secrethub_core, SecretHub.Core.Styx)}]
+      options = Application.fetch_env!(:secrethub_core, SecretHub.Core.Styx)
+
+      if Push.config() do
+        [Push.Provider.Cache, {Styx, Push.Worker.configure(options)}]
+      else
+        [{Styx, options}]
+      end
     else
       []
     end

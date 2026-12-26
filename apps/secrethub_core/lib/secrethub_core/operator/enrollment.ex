@@ -3,7 +3,7 @@ defmodule SecretHub.Core.Operator.Enrollment do
   import Ecto.Query
   alias Ecto.Changeset
   alias SecretHub.Core.{Audit, Repo}
-  alias SecretHub.Core.Operator.{Authorizations, Device, Pair, Proof}
+  alias SecretHub.Core.Operator.{Authorizations, Device, Pair, Proof, Push}
 
   def invite(%{transactions: true} = config) do
     Repo.transaction(fn ->
@@ -159,6 +159,7 @@ defmodule SecretHub.Core.Operator.Enrollment do
       require!(device != nil and device.state in ["pending", "active"], :not_found)
       update!(device, state: "revoked", device_version: device.device_version + 1)
       if device.state == "pending", do: update!(locked_pair(device.pair_id), state: "cancelled")
+      Push.forget(device.id)
       audit!("operator.revoked", device.id)
     end)
   end

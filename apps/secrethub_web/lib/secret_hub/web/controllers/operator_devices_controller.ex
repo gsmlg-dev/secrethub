@@ -28,7 +28,8 @@ defmodule SecretHub.Web.OperatorDevicesController do
             :origin,
             :root_sha256,
             :vault_enabled,
-            :authorizations
+            :authorizations,
+            :push_enabled
           ]),
         devices: Enrollment.list(config),
         result: result
