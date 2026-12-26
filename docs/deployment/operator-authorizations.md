@@ -31,8 +31,11 @@ Keep the Web Admin recovery path available.
 | `agent.decide` | Approve a live registration for CSR submission or reject it | `inbox.read` |
 | `ssh.approve` | Approve a pending SSH identity | `inbox.read` |
 | `ssh.retire` | Retire an approved SSH identity | `access.read` |
+| `device.read` | Managed devices, certificate fingerprints, validity and last bootstrap or status check | — |
+| `pki.read` | Business root and intermediate CA metadata | — |
+| `audit.read` | Operator device changes, contributions and signed business decisions | — |
 
-Each read grant spans all three domains. A CLI decider can choose any eligible
+Inbox and access reads each span all three domains. A CLI decider can choose any eligible
 AppRole. Reserve this grant for trusted administrators. Agent approval leaves
 CSR verification and certificate issuance in the existing enrollment flow.
 SSH actions manage identities, not individual login attempts. Retirement
@@ -46,6 +49,15 @@ accept `cli`. Pages contain up to 20 items ordered by ID. Append `&cursor=`
 and the previous page's opaque next cursor. Cursors expire after ten minutes.
 Use GET `{section}/{kind}/{id}` to re-read a record. Records are projections,
 not full database rows. Unsafe, incomplete or oversized previews require Web Admin.
+
+Use GET `devices`, `certificates` and `audit` for the three independent
+security views. Use `?cursor=` for subsequent pages and append `/{id}`
+without a query to fetch one item. These resources have no actions.
+Device and audit rows are scoped to the current environment. Certificate
+records are the shared business CAs, excluding client and client-auth CA
+records. The audit timeline shows recorded changes in descending sequence
+order, excluding reads, unregistered invitations and arbitrary event details.
+It is a subset of the full Web audit log.
 
 Compare the CLI user code with the requesting terminal. Treat all client names
 and host metadata as untrusted. The public record ID is distinct from the CLI
@@ -82,4 +94,10 @@ in the pairing guide. It uses temporary identities and exercises the real
 Caddy, Bandit and PostgreSQL boundary, including CLI approval, one claim,
 renewal and revocation. The Operator HTTP tests cover Agent reset and heartbeat
 behavior and verify SSH activation and retirement against runtime authorization.
-Run separate Android and iOS device checks before rollout.
+Pass `--real-cli` to build the CLI escript in a temporary home and drive
+login, reads, filtered metadata, renewal and revocation against the loopback
+machine HTTP endpoint. Only the operator traffic crosses Caddy mTLS here.
+The Agent test uses a loopback HTTPS endpoint for registration, certificate
+issuance, mTLS WebSocket join and finalization. Its operator request uses
+the signed Plug test client. Run separate Android and iOS device checks
+before rollout.

@@ -21,6 +21,7 @@ defmodule SecretHub.Web.OperatorRouter do
     "/operator/v1/bootstrap" => :bootstrap,
     "/operator/v1/status" => :status
   }
+  @security %{"devices" => "device", "certificates" => "certificate", "audit" => "audit"}
   @limit [scope: :operator_read, max_requests: 60, window_ms: 60_000]
 
   @impl Plug
@@ -136,6 +137,26 @@ defmodule SecretHub.Web.OperatorRouter do
     if Regex.match?(~r/\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z/, id),
       do: {:ok, {:business, {section, kind, id, nil}}},
       else: {:error, :not_found}
+  end
+
+  defp access_route([section], query) when is_map_key(@security, section) do
+    case query do
+      "" ->
+        {:ok, {:business, {section, @security[section], nil, nil}}}
+
+      "cursor=" <> cursor ->
+        if Regex.match?(~r/\A[A-Za-z0-9_-]{1,2048}\z/, cursor),
+          do: {:ok, {:business, {section, @security[section], nil, cursor}}},
+          else: {:error, :not_found}
+
+      _ ->
+        {:error, :not_found}
+    end
+  end
+
+  defp access_route([section, id], "")
+       when is_map_key(@security, section) and byte_size(id) == 36 do
+    {:ok, {:business, {section, @security[section], id, nil}}}
   end
 
   defp access_route(_, _), do: {:error, :not_found}

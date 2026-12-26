@@ -3,11 +3,11 @@ defmodule SecretHub.Core.Operator.Authorizations do
   Closed projection and command set for mobile access management. Business
   state and locking remain in the original CLI, Agent and SSH contexts.
   """
-  alias SecretHub.Core.Operator.{Agent, CLI, Proof, SSH}
+  alias SecretHub.Core.Operator.{Agent, CLI, Proof, SSH, Security}
   alias SecretHub.Core.Repo
   alias SecretHub.Core.Vault.SealState
 
-  @rights ~w(inbox.read access.read cli.decide cli.revoke agent.decide ssh.approve ssh.retire)
+  @rights ~w(inbox.read access.read cli.decide cli.revoke agent.decide ssh.approve ssh.retire device.read pki.read audit.read)
   @actions %{
     "cli.approve" => {"requests", "cli", "cli.decide", "approved"},
     "cli.reject" => {"requests", "cli", "cli.decide", "rejected"},
@@ -18,6 +18,7 @@ defmodule SecretHub.Core.Operator.Authorizations do
     "ssh.retire" => {"access", "ssh", "ssh.retire", "retired"}
   }
   @sources %{"agent" => Agent, "cli" => CLI, "ssh" => SSH}
+  @security %{"devices" => "device", "certificates" => "certificate", "audit" => "audit"}
   @page 20
   @unsafe ~r/[\x00-\x1f\x7f-\x9f\x{061c}\x{200b}-\x{200f}\x{feff}\x{2028}-\x{202e}\x{2066}-\x{2069}]/u
   def rights, do: @rights
@@ -38,6 +39,9 @@ defmodule SecretHub.Core.Operator.Authorizations do
   defp read?(caps, "requests"), do: "inbox.read" in caps
   defp read?(caps, "access"), do: "access.read" in caps
   defp read?(caps, "roles"), do: "inbox.read" in caps and "cli.decide" in caps
+  defp read?(caps, "devices"), do: "device.read" in caps
+  defp read?(caps, "certificates"), do: "pki.read" in caps
+  defp read?(caps, "audit"), do: "audit.read" in caps
   defp read?(_, _), do: false
 
   defp allowed?(d, section, kind, action) do
@@ -57,21 +61,30 @@ defmodule SecretHub.Core.Operator.Authorizations do
     end
   end
 
+  defp source(section, kind) when section in ["requests", "access"], do: @sources[kind]
+  defp source("roles", "cli"), do: CLI
+
+  defp source(section, kind) when is_map_key(@security, section) do
+    if @security[section] == kind, do: Security
+  end
+
+  defp source(_, _), do: nil
+
   def read(config, device, {section, kind, id, cursor}) do
-    source = @sources[kind]
+    source = source(section, kind)
 
     cond do
       not enabled?(config, device) or not read?(device.capabilities, section) ->
         {:error, :forbidden}
 
-      source == nil or (section == "roles" and kind != "cli") ->
+      source == nil ->
         {:error, :not_found}
 
       is_nil(snapshot()) ->
         {:error, :vault_sealed}
 
       id != nil ->
-        with {:ok, row} <- source.fetch(section, id, false) do
+        with {:ok, row} <- detail(source, section, id, device.environment_id) do
           {:ok, project(row, section, kind, device)}
         end
 
@@ -83,14 +96,25 @@ defmodule SecretHub.Core.Operator.Authorizations do
     end
   end
 
+  defp detail(Security, section, id, env), do: Security.fetch(section, id, env)
+  defp detail(source, section, id, _), do: source.fetch(section, id, false)
+  defp rows(Security, section, cursor, env), do: Security.list(section, cursor, @page + 1, env)
+  defp rows(source, section, cursor, _), do: source.list(section, cursor, @page + 1)
+
   defp page(c, d, {section, kind}, source, scope, cursor) do
     with {:ok, after_id} <- decode(c, scope, cursor),
-         {:ok, results} <- source.list(section, after_id, @page + 1) do
+         {:ok, results} <- rows(source, section, after_id, d.environment_id) do
       {rows, more} = Enum.split(results, @page)
 
       next =
         if more != [] do
-          Plug.Crypto.sign(c.session_key, "operator/page/v1", {scope, List.last(rows).id})
+          last = List.last(rows)
+
+          Plug.Crypto.sign(
+            c.session_key,
+            "operator/page/v1",
+            {scope, Map.get(last, :cursor, last.id)}
+          )
           |> Proof.url()
         end
 

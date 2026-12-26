@@ -9,10 +9,16 @@ and PostgreSQL 16 initdb and pg_ctl in PATH.
     MIX_ENV=test mix compile
     MIX_ENV=test python3 scripts/test_operator_mtls.py
 
+Optional: build the CLI escript and run login, reads, renewal and revocation
+through a loopback HTTP machine endpoint. Requires cached Hex/Rebar and deps.
+
+    MIX_ENV=test python3 scripts/test_operator_mtls.py --real-cli
+
 No existing DB, running SecretHub, CA, or device required. Only the isolated
 loopback services created here are used. There are no remote service options.
 """
 
+import argparse
 import base64
 import contextlib
 import datetime
@@ -32,6 +38,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import tomllib
 import uuid
 from pathlib import Path
 
@@ -88,7 +95,7 @@ def memory_file(resources, raw):
 
 def free_ports():
     with contextlib.ExitStack() as handles:
-        sockets = [handles.enter_context(socket.socket()) for _ in range(3)]
+        sockets = [handles.enter_context(socket.socket()) for _ in range(4)]
         for sock in sockets:
             sock.bind(("127.0.0.1", 0))
         return [sock.getsockname()[1] for sock in sockets]
@@ -303,6 +310,39 @@ IO.stream(:stdio, :line)
       "mobile-c" ->
         {:ok, Shamir.encode_share(c)}
 
+      "cli_server" ->
+        endpoint = SecretHub.Web.MachineEndpoint
+        cfg = Application.fetch_env!(:secrethub_web, endpoint)
+        http = [ip: {127, 0, 0, 1}, port: m["port"]]
+        Application.put_env(:secrethub_web, endpoint, Keyword.merge(cfg, server: true, http: http))
+        {:ok, _} = endpoint.start_link()
+        true = endpoint.config(:server)
+        {:ok, policy} = SecretHub.Core.Policies.create_policy(%{
+          name: "read-lab-public",
+          policy_document: %{
+            "version" => "1.0",
+            "allowed_operations" => ["read"],
+            "allowed_secrets" => [
+              "secret/data/lab/public", "secret/metadata/", "secret/metadata/lab/public"
+            ]
+          }
+        })
+        {:ok, _} = AppRole.create_role("smoke-test", policies: [policy.name])
+        for key <- ["public", "private"] do
+          {:ok, _} = SecretHub.Core.Secrets.create_secret(%{
+            "name" => "lab-" <> key,
+            "secret_path" => "lab." <> key,
+            "secret_data" => %{"value" => "fixture-" <> key}
+          })
+        end
+        {:ok, true}
+
+      "check_claim" ->
+        [request] = CliAccess.list_visible()
+        true = not is_nil(request.consumed_at)
+        {:error, :already_consumed} = CliAccess.poll_request(request.request_id)
+        {:ok, true}
+
       "cli" ->
         {:ok, _} = AppRole.create_role("smoke-test", policies: [])
         {:ok, pending} = CliAccess.create_request(%{"client_name" => "test-cli"}, "192.0.2.1")
@@ -370,7 +410,9 @@ def child(args, cwd, env):
 
     def listen():
         for line in proc.stdout:
-            if line.startswith("@"):
+            if re.fullmatch(r"CLI Access Code: [A-Z2-7]{6}", line.rstrip()):
+                inbox.put(line.split()[-1])
+            elif line.startswith("@"):
                 inbox.put(line.rstrip())
             elif line.startswith("** ("):
                 # Untrusted process diagnostics never reach the console.
@@ -463,8 +505,12 @@ def enroll(d, admin, name, pair, root_hash):
     )
     client_leaf = b64(leaf.public_bytes(der))
     grants = (
-        ["inbox.read", "access.read", "cli.decide", "cli.revoke"]
-        if name == "mobile-a" else []
+        [
+            "inbox.read", "access.read", "cli.decide", "cli.revoke",
+            "device.read", "pki.read", "audit.read",
+        ]
+        if name == "mobile-a"
+        else []
     )
     enrolled = admin(
         "register",
@@ -661,7 +707,108 @@ def confirm(phone, prepared, expected, state="applied"):
     return opid
 
 
-def run(d, directory, env):
+def build_cli(directory):
+    # CLI.Config expands HOME at compile time. Build a fresh copy so neither
+    # cached beams nor a developer's ~/.secrethub can participate in the test.
+    root = directory / "cli"
+    app = root / "apps/secrethub_cli"
+    app.mkdir(parents=True)
+    for name in ("mix.exs", "mix.lock", "apps/secrethub_cli/mix.exs"):
+        shutil.copyfile(repo / name, root / name)
+    for name in ("config", "lib"):
+        shutil.copytree(repo / "apps/secrethub_cli" / name, app / name)
+    (root / "deps").symlink_to(repo / "deps", target_is_directory=True)
+    env = {
+        "HOME": str(root),
+        "PATH": os.environ["PATH"],
+        "ERL_FLAGS": "+S 2:2",
+        "ERL_CRASH_DUMP": os.devnull,
+        "LANG": os.environ.get("LANG", "C.UTF-8"),
+    }
+    build_env = dict(
+        env,
+        MIX_ENV="test",
+        MIX_HOME=os.environ.get("MIX_HOME", str(Path.home() / ".mix")),
+        HEX_HOME=os.environ.get("HEX_HOME", str(Path.home() / ".hex")),
+        HEX_OFFLINE="1",
+    )
+    subprocess.run(
+        ["mix", "escript.build"], cwd=app, env=build_env, timeout=240, check=True,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    return app / "secrethub", root, env
+
+
+def approve_cli(phone, code):
+    c = phone[0]
+    [pending] = request(c, api + "/requests?kind=cli")[0]["items"]
+    assert pending == request(c, api + "/requests/cli/" + pending["id"])[0]
+    assert ["Verification code", code] in pending["facts"]
+    [role] = request(c, api + "/roles?kind=cli")[0]["items"]
+    assert role == request(c, api + "/roles/cli/" + role["id"])[0]
+    assert role["state"] == "enabled"
+    access_decision(phone, pending, "cli.approve", "approved", role)
+    return pending["id"]
+
+
+def revoke_cli(phone, row_id):
+    c = phone[0]
+    [grant] = request(c, api + "/access?kind=cli")[0]["items"]
+    assert grant["state"] == "claimed"
+    assert grant == request(c, api + "/access/cli/" + row_id)[0]
+    access_decision(phone, grant, "cli.revoke", "revoked")
+
+
+def check_real_cli(cli, admin, core, phone):
+    exe, home, env = cli
+    assert admin("cli_server", port=machine_port)
+    wait_for(machine_port, core)
+    server = f"http://127.0.0.1:{machine_port}"
+    config = home / ".secrethub/config.toml"
+    config.parent.mkdir(mode=0o700)
+    config.write_text(f'server_url = "{server}"')
+
+    def command(args, status=0):
+        result = subprocess.run(
+            [exe, *args], cwd=home, env=env, timeout=25, text=True,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        )
+        # No raw client diagnostics, response bodies or credentials in failures.
+        assert result.returncode == status, (args[0], result.returncode)
+        return result.stdout
+
+    with child([exe, "login", "--server", server], home, env) as (login, inbox):
+        row_id = approve_cli(phone, receive(inbox))
+        assert login.wait(timeout=25) == 0
+    assert admin("check_claim")
+    print("PASS: CLI login, matching code, signed mTLS approval and one HTTP claim", flush=True)
+
+    original = config.read_bytes()
+    public = ["secret", "get", "lab.public", "--server", server, "--format", "json"]
+    private = ["secret", "get", "lab.private", "--server", server, "--format", "json"]
+    assert "fixture-public" in command(public)
+    assert "403" in command(private, 1)
+    listed = command(["secret", "list", "--format", "json"])
+    assert "lab.public" in listed and "lab.private" not in listed
+    time.sleep(1)  # The issued_at field has second resolution.
+    assert "renewed" in command(["renew"])
+    renewed = config.read_bytes()
+    assert tomllib.loads(original.decode())["auth"]["token"] != tomllib.loads(
+        renewed.decode()
+    )["auth"]["token"]
+    assert "fixture-public" in command(public)
+    print("PASS: permitted read, denied sibling, filtered metadata and CLI renewal", flush=True)
+
+    revoke_cli(phone, row_id)
+    for credentials in (renewed, original):
+        config.write_bytes(credentials)
+        assert "401" in command(public, 1)
+        assert "403" in command(["renew"], 1)
+    config.unlink()
+    print("PASS: revoked original and renewed CLI credentials cannot read or renew", flush=True)
+
+
+def run(d, directory, env, cli):
     sroot = cert(d, "server-ca")
     client_root = cert(d, "operator-client-ca")
     foreign = cert(d, "foreign-ca")
@@ -839,20 +986,25 @@ def run(d, directory, env):
                 and status["share_generation"] is None
             )
             assert request(mobile_b[0], api + "/requests?kind=cli", 403) == "forbidden"
-            cli = admin("cli")
-            pending = request(c, api + "/requests?kind=cli")[0]["items"][0]
-            assert pending == request(c, api + "/requests/cli/" + cli["id"])[0]
-            assert ["Verification code", cli["code"]] in pending["facts"]
-            role = request(c, api + "/roles?kind=cli")[0]["items"][0]
-            assert role == request(c, api + "/roles/cli/" + role["id"])[0]
-            access_decision(mobile_a, pending, "cli.approve", "approved", role)
-            assert admin("claim")
-            grant = request(c, api + "/access?kind=cli")[0]["items"][0]
-            assert grant["state"] == "claimed"
-            assert grant == request(c, api + "/access/cli/" + cli["id"])[0]
-            access_decision(mobile_a, grant, "cli.revoke", "revoked")
-            assert admin("revoked")
-            print("PASS: mTLS CLI review, signed approval, one claim, renewal and revocation", flush=True)
+            devices = request(c, api + "/devices")[0]["items"]
+            assert {row["id"] for row in devices} == {
+                mobile_a[2]["device_id"], mobile_b[2]["device_id"]
+            }
+            assert request(c, api + "/certificates")[0]["items"] == []
+            events = request(c, api + "/audit")[0]["items"]
+            assert any(row["title"] == "operator.activated" for row in events)
+            for section in ("devices", "certificates", "audit"):
+                assert request(mobile_b[0], api + "/" + section, 403) == "forbidden"
+            print("PASS: scoped device, CA and audit views through Caddy", flush=True)
+            if cli:
+                check_real_cli(cli, admin, core, mobile_a)
+            else:
+                pending = admin("cli")
+                assert approve_cli(mobile_a, pending["code"]) == pending["id"]
+                assert admin("claim")
+                revoke_cli(mobile_a, pending["id"])
+                assert admin("revoked")
+                print("PASS: mTLS CLI approval, one claim, renewal and revocation", flush=True)
             rows = admin("check")
             assert sum(row["result"] == "unsealed" for row in rows) == 1
             print(
@@ -886,12 +1038,16 @@ if __name__ == "__main__":
         raise SystemExit("localhost must resolve exclusively to loopback")
     os.umask(0o077)
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-    private, port, pgport = free_ports()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--real-cli", action="store_true", help="build and run the CLI escript")
+    args = parser.parse_args()
+    private, port, pgport, machine_port = free_ports()
     origin = f"https://localhost:{port}"
     with (
         tempfile.TemporaryDirectory(prefix="operator-tls-") as td,
         contextlib.ExitStack() as resources,
     ):
         directory = Path(td).resolve()
+        cli = build_cli(directory) if args.real_cli else None
         with database(directory, resources, pgport) as env:
-            run({"resources": resources}, directory, env)
+            run({"resources": resources}, directory, env, cli)

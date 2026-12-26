@@ -215,6 +215,58 @@ defmodule SecretHub.Web.OperatorPairingTest do
     assert {:pending, _} = CliAccess.poll_request(req.request_id)
   end
 
+  test "security projections require separate grants and return public metadata only", c do
+    c = c |> register(false, ~w(device.read pki.read audit.read)) |> activate()
+    for path <- ~w(devices certificates audit), do: assert(get_api(c, path).status == 423)
+    unseal!()
+    assert get_api(c, "requests?kind=cli").status == 403
+    assert get_api(c, "devices?kind=cli").status == 404
+    assert get_api(c, "audit?cursor=invalid").status == 400
+
+    assert %{"items" => [device]} = data(get_api(c, "devices"))
+    assert device["id"] == c.id
+    assert device["kind"] == "device"
+    assert ["Client certificate", c.hash] in device["facts"]
+    refute Jason.encode!(device) =~ "spki"
+
+    {:ok, _} = CA.generate_root_ca("Operator Business CA", "SecretHub Test", key_size: 2048)
+    assert %{"items" => [ca]} = data(get_api(c, "certificates"))
+    assert ca["kind"] == "certificate"
+    assert ["CA type", "root_ca"] in ca["facts"]
+    assert length(ca["facts"]) == 4
+    refute Jason.encode!(ca) =~ "BEGIN"
+
+    assert %{"items" => [event, registration]} = data(get_api(c, "audit"))
+    assert event["title"] == "operator.activated"
+    assert registration["title"] == "operator.registered"
+    assert event["kind"] == "audit"
+    assert [["Recorded at", _], ["Device ID", id]] = event["facts"]
+    assert id == c.id
+
+    for {section, row} <- [{"devices", device}, {"certificates", ca}, {"audit", event}] do
+      assert data(get_api(c, section <> "/" <> row["id"])) == row
+      assert row["allowed_actions"] == []
+      assert get_api(c, section <> "/" <> Ecto.UUID.generate()).status == 404
+      assert get_api(c, section <> "/" <> row["id"] <> "?ignored=1").status == 404
+    end
+  end
+
+  test "audit reads paginate only device changes from the current environment", c do
+    unseal!()
+    c = c |> register(false, ~w(audit.read)) |> activate()
+    assert get_api(c, "devices").status == 403
+    assert get_api(c, "devices/" <> c.id).status == 403
+    assert get_api(c, "certificates").status == 403
+    for _ <- 1..19, do: Enrollment.audit!("operator.cli.reject", c.id)
+    Enrollment.audit!("operator.agent.reject", Ecto.UUID.generate())
+    assert %{"items" => page, "next_cursor" => cursor} = data(get_api(c, "audit"))
+    assert length(page) == 20
+    assert List.last(page)["title"] == "operator.activated"
+
+    assert %{"items" => [%{"title" => "operator.registered"}], "next_cursor" => nil} =
+             data(get_api(c, "audit?cursor=" <> cursor))
+  end
+
   test "signed CLI approval, one claim, renewal and revocation with no credential in projections",
        c do
     unseal!()
@@ -298,14 +350,27 @@ defmodule SecretHub.Web.OperatorPairingTest do
     assert data(get_api(c, "access/agent/" <> e.id))["allowed_actions"] == []
   end
 
-  test "offline Agent reads never perform cleanup, mobile approval leaves CSR with agent", c do
+  test "offline Agent reads preserve requests; signed approval gates Agent CSR and mTLS", c do
+    alias SecretHub.Web.UnifiedAgentTLSFixture, as: TLS
+
     unseal!()
-    c = c |> register(false, ~w(inbox.read agent.decide)) |> activate()
+    c = c |> register(false, ~w(inbox.read access.read agent.decide)) |> activate()
+    {:ok, _} = CA.generate_root_ca("Mobile Test CA", "SecretHub Test", key_size: 2048)
+    endpoint = start_agent_tls!()
+    host_key = PrivateKey.new_rsa(2048)
+    public = PublicKey.derive(host_key)
 
-    {:ok, _} =
-      CA.generate_root_ca("Mobile Test CA", "SecretHub Test", key_size: 2048)
+    %{"enrollment_id" => id, "pending_token" => token} =
+      agent_request(endpoint, "POST", "/v1/agent/enrollments", nil, %{
+        hostname: "operator-agent",
+        machine_id: "test-01",
+        ssh_host_key_algorithm: "rsa",
+        ssh_host_key_fingerprint: CSR.ssh_fingerprint(public),
+        ssh_host_public_key:
+          :ssh_file.encode([{public, []}], :openssh_key) |> IO.iodata_to_binary() |> String.trim()
+      })
 
-    {:ok, %{enrollment: e, pending_token: token}} = new_enrollment()
+    e = AgentEnrollment.get_enrollment(id)
     stale = DateTime.add(DateTime.utc_now(:second), -120)
     Repo.update!(Ecto.Changeset.change(e, updated_at: stale))
     assert data(get_api(c, "requests?kind=agent"))["items"] == []
@@ -313,12 +378,155 @@ defmodule SecretHub.Web.OperatorPairingTest do
     {:ok, _} = AgentEnrollment.status(e.id, token)
     row = data(get_api(c, "requests/agent/" <> e.id))
     assert %{"result" => "approved_waiting_for_csr"} = complete(c, row, "agent.approve")
+    assert {:error, :invalid_status} = AgentEnrollment.reject(e.id, "admin")
 
-    assert {:ok, %{status: :approved_waiting_for_csr, required_csr_fields: fields}} =
-             AgentEnrollment.status(e.id, token)
+    base = "/v1/agent/enrollments/#{id}"
+
+    %{
+      "status" => "approved_waiting_for_csr",
+      "agent_id" => agent_id,
+      "required_csr_fields" => fields
+    } =
+      agent_request(endpoint, "GET", base <> "/status", token)
 
     assert is_binary(fields["challenge"])
-    assert {:error, :invalid_status} = AgentEnrollment.reject(e.id, "admin")
+    refute Jason.encode!(data(get_api(c, "access/agent/" <> id))) =~ fields["challenge"]
+
+    tls_key = PrivateKey.new_rsa(2048)
+    csr = agent_csr(fields, tls_key)
+
+    proof =
+      SecretHub.Shared.Crypto.AgentCSRProof.sign(host_key, %{
+        enrollment_id: id,
+        challenge: fields["challenge"],
+        csr_pem: csr
+      })
+
+    %{
+      "agent_id" => ^agent_id,
+      "certificate_pem" => cert_pem,
+      "certificate_fingerprint" => fingerprint
+    } =
+      agent_request(endpoint, "POST", base <> "/csr", token, %{csr_pem: csr, ssh_proof: proof})
+
+    client = Certificate.from_pem!(cert_pem)
+    assert Certificate.public_key(client) == PublicKey.derive(tls_key)
+    assert AgentEnrollment.get_enrollment(id).status == :certificate_issued
+
+    # Enrollment permits certificate-free HTTPS. Runtime requires the actual
+    # TLS peer identity and must ignore claims from WebSocket parameters.
+    anonymous = agent_connect!(endpoint)
+    assert TLS.upgrade(anonymous, "&agent_id=#{agent_id}") =~ "HTTP/1.1 403"
+    :ssl.close(anonymous)
+
+    socket = agent_connect!(endpoint, cert: Certificate.to_der(client), key: ssl_key(tls_key))
+
+    try do
+      assert TLS.upgrade(socket, "&agent_id=forged") =~ "HTTP/1.1 101"
+
+      assert [
+               "1",
+               "1",
+               "agent:runtime",
+               "phx_reply",
+               %{
+                 "status" => "ok",
+                 "response" => %{
+                   "status" => "accepted",
+                   "agent_id" => ^agent_id,
+                   "certificate_id" => cert_id
+                 }
+               }
+             ] = TLS.join_runtime(socket)
+
+      assert Repo.get!(SecretHub.Shared.Schemas.Certificate, cert_id).fingerprint == fingerprint
+
+      assert %{"status" => "finalized"} =
+               agent_request(endpoint, "POST", base <> "/finalize", token, %{
+                 status: "trusted_connected"
+               })
+    after
+      :ssl.close(socket)
+    end
+  end
+
+  # Use an isolated listener and in-memory material from the same test CA as
+  # the real issuer. Do not reconfigure the global Agent endpoint or dev PKI.
+  defp start_agent_tls! do
+    alias SecretHub.Web.AgentEndpoint
+
+    {:ok, server} = SecretHub.Core.PKI.Issuer.issue_server_certificate("localhost", ["localhost"])
+    ca = server.ca_certificate_pem |> Certificate.from_pem!() |> Certificate.to_der()
+
+    tls = [
+      cert: server.certificate_pem |> Certificate.from_pem!() |> Certificate.to_der(),
+      key: ssl_key(PrivateKey.from_pem!(server.private_key_pem)),
+      cacerts: [ca],
+      verify: :verify_peer,
+      fail_if_no_peer_cert: false
+    ]
+
+    start_supervised!(SecretHub.Core.Agents.ConnectionManager)
+    start_supervised!({AgentEndpoint, server: false})
+
+    listener =
+      start_supervised!(
+        {Bandit,
+         plug: AgentEndpoint,
+         scheme: :https,
+         ip: {127, 0, 0, 1},
+         port: 0,
+         thousand_island_options: [transport_options: tls]}
+      )
+
+    assert {:ok, {{127, 0, 0, 1}, port}} = ThousandIsland.listener_info(listener)
+    {port, ca}
+  end
+
+  defp ssl_key(key), do: {:PrivateKeyInfo, PrivateKey.to_der(key, wrap: true)}
+
+  defp agent_connect!({port, ca}, identity \\ []) do
+    opts = [
+      active: false,
+      mode: :binary,
+      verify: :verify_peer,
+      cacerts: [ca],
+      server_name_indication: ~c"localhost"
+    ]
+
+    {:ok, socket} = :ssl.connect({127, 0, 0, 1}, port, identity ++ opts, 5000)
+    socket
+  end
+
+  defp agent_request(endpoint, method, path, token, body \\ nil) do
+    headers = if token, do: [{"Authorization", "Bearer " <> token}], else: []
+    payload = if body, do: Jason.encode!(body), else: ""
+    socket = agent_connect!(endpoint)
+
+    response =
+      SecretHub.Web.UnifiedAgentTLSFixture.request(socket, method, path, payload, headers)
+
+    [head, json] = String.split(response, "\r\n\r\n", parts: 2)
+    assert head =~ "HTTP/1.1 20"
+    Jason.decode!(json)
+  end
+
+  defp agent_csr(fields, key) do
+    subject = fields["subject"]
+
+    uris =
+      for uri <- fields["san"]["uri"] || [], do: {:uniformResourceIdentifier, to_charlist(uri)}
+
+    dns = for name <- fields["san"]["dns"] || [], do: {:dNSName, to_charlist(name)}
+
+    X509.CSR.new(key, [{"O", subject["O"]}, {"CN", subject["CN"]}],
+      extension_request: [
+        Extension.subject_alt_name(uris ++ dns),
+        Extension.key_usage([:digitalSignature]),
+        Extension.ext_key_usage([:clientAuth])
+      ]
+    )
+    |> X509.CSR.to_pem()
   end
 
   test "signed SSH identity approval and retirement change runtime key lookup", c do
