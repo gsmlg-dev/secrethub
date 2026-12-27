@@ -13,6 +13,12 @@ on:
       - mix.lock
       - apps/*/mix.exs
       - apps/secrethub_agent/**
+      - apps/secrethub_core/**
+      - apps/secrethub_web/**
+      - apps/secrethub_cli/**
+      - apps/x509/**
+      - scripts/host-keyring/**
+      - package-lock.json
       - apps/secrethub_shared/**
       - config/**
       - rel/**
@@ -29,6 +35,12 @@ on:
       - mix.lock
       - apps/*/mix.exs
       - apps/secrethub_agent/**
+      - apps/secrethub_core/**
+      - apps/secrethub_web/**
+      - apps/secrethub_cli/**
+      - apps/x509/**
+      - scripts/host-keyring/**
+      - package-lock.json
       - apps/secrethub_shared/**
       - config/**
       - rel/**
@@ -67,9 +79,13 @@ jobs:
           test -c /dev/kvm
           nix --version
           nix eval --no-write-lock-file --raw .#checks.x86_64-linux.host-keyring-systemd.drvPath
+          nix eval --no-write-lock-file --raw .#checks.x86_64-linux.host-keyring-live.drvPath
 
       - name: Run packaged system and user preflight
         run: nix build --no-write-lock-file --no-link -L .#checks.x86_64-linux.agent-module
 
       - name: Exercise host credentials in a NixOS VM
         run: nix build --no-write-lock-file --no-link -L .#checks.x86_64-linux.host-keyring-systemd
+
+      - name: Enroll a real Agent and qualify host consumers across two NixOS VMs
+        run: nix build --no-write-lock-file --no-link -L .#checks.x86_64-linux.host-keyring-live

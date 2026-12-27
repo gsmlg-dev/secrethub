@@ -235,6 +235,15 @@
               pythonBackend = self.packages.${system}.python-keyrings-secrethub;
             };
 
+            host-keyring-live = import ./nix/tests/host-keyring-live.nix {
+              inherit pkgs;
+              agentModule = self.nixosModules.agent;
+              corePackage = self.packages.${system}.secrethub-core;
+              agentPackage = self.packages.${system}.secrethub-agent;
+              cliPackage = self.packages.${system}.secrethub-cli;
+              pythonBackend = self.packages.${system}.python-keyrings-secrethub;
+            };
+
             ssh-sockets-systemd = import ./nix/tests/ssh-sockets-systemd.nix {
               inherit pkgs;
               agentModule = self.nixosModules.agent;
