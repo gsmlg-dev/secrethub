@@ -274,7 +274,12 @@ defmodule SecretHub.Core.RuntimeAuthorization do
   @doc "Applicable policies for a subject, for evaluating several resources at once."
   def subject_policies(subject),
     do:
-      Repo.all(from(p in Policy, where: ^subject in p.entity_bindings or p.entity_bindings == []))
+      Repo.all(
+        from(p in Policy,
+          where: not p.bindings_detached,
+          where: ^subject in p.entity_bindings or p.entity_bindings == []
+        )
+      )
 
   @doc false
   def authorize_with_policies(policies, subject, path, operation) do

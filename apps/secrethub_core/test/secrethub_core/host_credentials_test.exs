@@ -236,6 +236,108 @@ defmodule SecretHub.Core.HostCredentialsTest do
       assert {:ok, %{"value" => "pw"}} = call(ctx.a, "credential_get", git_lookup("alice"))
     end
 
+    test "final unbind revokes warmed reads without making a wildcard grant global", ctx do
+      {:ok, policy} =
+        grant!(ctx.a, ~w(credential_read credential_write credential_list), [
+          "host-credentials.**"
+        ])
+
+      {:ok, _} = call(ctx.a, "credential_put", git("alice", "pw"))
+      {:ok, first} = call(ctx.a, "credential_get", git_lookup("alice"))
+
+      cached =
+        Map.put(
+          git_lookup("alice"),
+          "known",
+          Map.take(first, ~w(entry_id binding_revision source_revision))
+        )
+
+      assert {:ok, %{"not_modified" => true}} = call(ctx.a, "credential_get", cached)
+      subject = "agent:" <> ctx.a.id
+
+      assert {:ok, %{entity_bindings: [], bindings_detached: true}} =
+               Policies.unbind_policy_from_entity(policy.id, subject)
+
+      assert {:error, :permission_denied} = call(ctx.a, "credential_get", cached)
+      assert {:error, :permission_denied} = call(ctx.b, "credential_put", git("alice", "other"))
+
+      assert {:error, :permission_denied} =
+               call(ctx.b, "credential_list", %{"namespace" => "git"})
+
+      assert {:ok, %{bindings_detached: true}} =
+               Policies.update_policy(policy.id, %{
+                 entity_bindings: [],
+                 description: "Retain the revoked policy for later rebind"
+               })
+
+      assert {:error, :permission_denied} = call(ctx.a, "credential_get", cached)
+
+      assert %{rows: [[true]]} =
+               Repo.query!(
+                 "UPDATE policies SET entity_bindings = '{}', bindings_detached = false WHERE id = $1 RETURNING bindings_detached",
+                 [Ecto.UUID.dump!(policy.id)]
+               )
+
+      assert {:error, :permission_denied} = call(ctx.a, "credential_get", cached)
+      assert {:error, :permission_denied} = call(ctx.b, "credential_put", git("alice", "other"))
+
+      assert {:ok, %{bindings_detached: false}} =
+               Policies.bind_policy_to_entity(policy.id, subject)
+
+      assert {:ok, %{"not_modified" => true}} = call(ctx.a, "credential_get", cached)
+      assert {:error, :permission_denied} = call(ctx.b, "credential_put", git("alice", "other"))
+
+      assert %{rows: [[true]]} =
+               Repo.query!(
+                 "UPDATE policies SET entity_bindings = '{}' WHERE id = $1 RETURNING bindings_detached",
+                 [Ecto.UUID.dump!(policy.id)]
+               )
+
+      assert {:error, :permission_denied} = call(ctx.a, "credential_get", cached)
+      assert {:error, :permission_denied} = call(ctx.b, "credential_put", git("alice", "other"))
+    end
+
+    test "detached denies are ignored while explicitly created global policies still apply",
+         ctx do
+      global = %{
+        name: "hc-global-#{System.unique_integer([:positive])}",
+        policy_document: %{
+          "version" => "1.0",
+          "allowed_secrets" => ["host-credentials.**"],
+          "allowed_operations" => ~w(credential_read credential_write)
+        },
+        entity_bindings: []
+      }
+
+      assert {:ok, %{entity_bindings: [], bindings_detached: false}} =
+               Policies.create_policy(global)
+
+      for agent <- [ctx.a, ctx.b] do
+        assert {:ok, _} = call(agent, "credential_put", git("alice", agent.public_id))
+      end
+
+      {:ok, deny} = deny!(ctx.a, "credential_read")
+      assert {:error, :permission_denied} = call(ctx.a, "credential_get", git_lookup("alice"))
+      assert {:ok, _} = call(ctx.b, "credential_get", git_lookup("alice"))
+
+      assert {:ok, %{entity_bindings: [], bindings_detached: true}} =
+               Policies.unbind_policy_from_entity(deny.id, "agent:" <> ctx.a.id)
+
+      for agent <- [ctx.a, ctx.b] do
+        value = agent.public_id
+        assert {:ok, %{"value" => ^value}} = call(agent, "credential_get", git_lookup("alice"))
+      end
+
+      assert {:ok, %{entity_bindings: [], bindings_detached: false}} =
+               Policies.create_policy(
+                 Map.merge(global, %{name: global.name <> "-deny", deny_policy: true})
+               )
+
+      for agent <- [ctx.a, ctx.b] do
+        assert {:error, :permission_denied} = call(agent, "credential_get", git_lookup("alice"))
+      end
+    end
+
     test "revoked Agents cannot use previously granted credentials", ctx do
       grant!(ctx.a, ~w(credential_read credential_write))
       {:ok, _} = call(ctx.a, "credential_put", git("alice", "pw"))

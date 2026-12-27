@@ -37,6 +37,8 @@ defmodule SecretHub.Shared.Schemas.Policy do
     # Entity bindings: list of agent_id, app_id, or certificate fingerprints
     # that this policy applies to
     field(:entity_bindings, {:array, :string}, default: [])
+    # PostgreSQL distinguishes a newly global policy from a final unbind.
+    field(:bindings_detached, :boolean, read_after_writes: true)
 
     # Quick access fields for common conditions
     field(:max_ttl_seconds, :integer)
@@ -59,8 +61,15 @@ defmodule SecretHub.Shared.Schemas.Policy do
       :deny_policy
     ])
     |> validate_required([:name, :policy_document])
+    |> validate_bindings()
     |> validate_policy_document()
     |> unique_constraint(:name)
+  end
+
+  defp validate_bindings(changeset) do
+    if is_list(get_field(changeset, :entity_bindings)),
+      do: changeset,
+      else: add_error(changeset, :entity_bindings, "must be an array")
   end
 
   defp validate_policy_document(changeset) do

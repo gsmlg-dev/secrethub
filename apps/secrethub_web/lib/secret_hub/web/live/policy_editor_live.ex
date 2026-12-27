@@ -656,7 +656,8 @@ defmodule SecretHub.Web.PolicyEditorLive do
       <div>
         <label class="block text-sm font-medium text-on-surface mb-2">Entity Bindings</label>
         <p class="text-sm text-on-surface-variant mb-4">
-          Bind this policy to specific agents or applications. Leave empty to apply to all entities.
+          Bind this policy to specific agents or applications. Removing the last binding
+          stops the policy from applying to any entity.
         </p>
 
         <div class="flex gap-2 mb-3">
@@ -682,7 +683,11 @@ defmodule SecretHub.Web.PolicyEditorLive do
         <div class="flex flex-wrap gap-2">
           <%= if Enum.empty?(@form_data["entity_bindings"]) do %>
             <p class="text-sm text-on-surface-variant italic">
-              No entities bound. Policy will apply to all entities.
+              <%= if @policy && (@policy.bindings_detached || @policy.entity_bindings != []) do %>
+                No entities bound. Bind an entity to apply this policy again.
+              <% else %>
+                This policy applies to all entities unless you add a binding.
+              <% end %>
             </p>
           <% else %>
             <%= for entity_id <- @form_data["entity_bindings"] do %>

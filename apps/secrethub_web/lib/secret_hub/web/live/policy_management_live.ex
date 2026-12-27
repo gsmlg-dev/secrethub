@@ -626,7 +626,9 @@ defmodule SecretHub.Web.PolicyManagementLive do
                               {length(policy.entity_bindings)} entity binding(s)
                             </span>
                           <% else %>
-                            <span class="text-xs text-on-surface-variant">No bindings</span>
+                            <span class="text-xs text-on-surface-variant">
+                              {if policy.bindings_detached, do: "No entities", else: "All entities"}
+                            </span>
                           <% end %>
                           {render_conditions_summary(policy)}
                         </div>

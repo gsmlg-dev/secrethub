@@ -1,5 +1,6 @@
 defmodule SecretHub.Agent.Caddy.CLITest do
-  use ExUnit.Case, async: true
+  # These exact diagnostic assertions capture the VM-wide :standard_error device.
+  use ExUnit.Case, async: false
 
   import ExUnit.CaptureIO
   alias SecretHub.Agent.Caddy.CLI

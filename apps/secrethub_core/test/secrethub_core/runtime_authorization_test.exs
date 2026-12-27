@@ -687,6 +687,28 @@ defmodule SecretHub.Core.RuntimeAuthorizationTest do
     end
   end
 
+  test "removing the last Agent binding also clears its legacy assignment", ctx do
+    subject = "agent:" <> ctx.agent.id
+    {:ok, policy} = Policies.get_policy_by_name("runtime-" <> subject)
+    assert {:ok, _} = SecretHub.Core.Agents.assign_policies(ctx.agent.agent_id, [policy.id])
+    assert [%{id: id}] = SecretHub.Core.Agents.get_agent(ctx.agent.agent_id).policies
+    assert id == policy.id
+    assert {:ok, _} = RuntimeAuthorization.authorize_static_read(ctx.principal, ctx.path)
+
+    assert {:ok, %{bindings_detached: true} = detached} =
+             Policies.update_policy(id, %{entity_bindings: []})
+
+    assert SecretHub.Core.Agents.get_agent(ctx.agent.agent_id).policies == []
+    assert %{findings: []} = AuthorizationVersions.report()
+
+    assert {:error, :permission_denied} =
+             RuntimeAuthorization.authorize_static_read(ctx.principal, ctx.path)
+
+    context = %{entity_id: subject, operation: "read", secret_path: ctx.path}
+    assert {:deny, _} = SecretHub.Core.PolicyEvaluator.evaluate_runtime(detached, context)
+    assert %{result: :deny} = SecretHub.Core.PolicyEvaluator.simulate(detached, context)
+  end
+
   test "the Agent and app gates are independent and explicit deny wins", ctx do
     app_policy =
       Repo.get_by!(SecretHub.Shared.Schemas.Policy, name: "runtime-application:" <> ctx.app.id)

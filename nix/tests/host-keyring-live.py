@@ -86,7 +86,8 @@ def rejected(selector, reason):
         f"umask 077; if {cli}{selector} >/run/answer 2>/run/refusal; then exit 1; fi; "
         "test ! -s /run/answer && "
         f"grep -qxF 'secrethub: credential operation failed: {reason}' /run/refusal || "
-        "{ grep -xE 'secrethub: credential operation failed: [A-Z_]+' /run/refusal; exit 1; }",
+        "{ grep -xE 'secrethub: credential operation failed: ([A-Z_]+|Agent unavailable)' "
+        "/run/refusal; exit 1; }",
         timeout=30,
     )
 

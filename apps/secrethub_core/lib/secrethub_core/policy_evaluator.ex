@@ -29,6 +29,8 @@ defmodule SecretHub.Core.PolicyEvaluator do
   def normalize_runtime_path(_), do: {:error, :invalid_path}
 
   @doc "Evaluates stable runtime operations and every condition fail closed."
+  def evaluate_runtime(%{bindings_detached: true}, _context), do: {:deny, :policy_denied}
+
   def evaluate_runtime(policy, context) when is_map(context) do
     doc = policy.policy_document
 
@@ -274,6 +276,9 @@ defmodule SecretHub.Core.PolicyEvaluator do
   end
 
   ## Check Functions
+
+  defp check_entity_binding(%{bindings_detached: true}, _context),
+    do: {:error, "All entity bindings have been removed"}
 
   defp check_entity_binding(policy, context) do
     entity_id = Map.get(context, :entity_id)

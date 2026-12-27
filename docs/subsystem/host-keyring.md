@@ -93,6 +93,23 @@ are reserved for the credential facade. Static runtime reads (including legacy
 reads), Agent static writes and the token-based secret API reject those paths
 even with wildcard grants. Metadata listings omit the reserved entries.
 
+### Removing the last policy binding
+
+Removing the final Agent or application binding leaves the policy detached.
+It grants or denies access to no runtime subject until an entity is explicitly
+bound again. The database enforces this for direct updates as well. Adding a
+binding reactivates the same policy ID. Independent AppRole assignments by
+policy name or ID retain their own rules. Workload-only policies still reject
+removal of their last binding.
+
+Creating a policy with an empty binding list still creates a global policy.
+Migration `20261227000001` preserves existing empty lists because their original
+intent cannot be inferred. Review those policies before upgrading, especially
+wildcard allows. Bind each unintended global policy to its intended subjects
+or delete it. Run the migration with the matching Core release and drain older
+Core processes before changing bindings. Older code interprets every empty
+list as global. Downgrade requires rebinding or deleting all detached policies.
+
 ## Local Agent protocol
 
 Newline-delimited JSON on the existing owner-only socket (frame limit 64 KiB,

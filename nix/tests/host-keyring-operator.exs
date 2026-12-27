@@ -213,7 +213,11 @@ defmodule SecretHub.Test.HostKeyringOperator do
   defp dispatch(%{"action" => "revoke_policy"} = request) do
     agent = agent(request)
     policy = ok(Policies.get_policy_by_name(policy_name(agent)), "policy_not_found")
-    ok(Policies.unbind_policy_from_entity(policy.id, "agent:" <> agent.id), "revoke_failed")
+
+    updated =
+      ok(Policies.unbind_policy_from_entity(policy.id, "agent:" <> agent.id), "revoke_failed")
+
+    check(updated.bindings_detached and updated.entity_bindings == [], "revoke_not_persisted")
     %{"agent_id" => agent.agent_id, "policy_id" => policy.id, "granted" => false}
   end
 
