@@ -5,6 +5,7 @@ defmodule SecretHub.Core.HostCredentialsTest do
   alias SecretHub.Core.{
     AccessAudit,
     Agents,
+    Audit,
     HostCredentials,
     OpenVPN,
     Policies,
