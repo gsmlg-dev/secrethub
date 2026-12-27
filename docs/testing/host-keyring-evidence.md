@@ -53,8 +53,9 @@ All credentials are generated for this run.
 * Join Core and Agent observations for reads, writes, deletes and listings by
   request and attempt. Require a matching denial as well. Verify the signed
   audit chain and check both versions of the managed value for disclosure.
-  Revoke the Agent and require rejection of the old certificate, further reads
-  and new service activation.
+  Revoke the Agent, check the signed revocation against its certificate ID
+  and verify the chain again. Require rejection of the old certificate,
+  further reads and new service activation.
 
 This check covers the Agent endpoint and host consumers. Management UI,
 Caddy, external registries, production hosts and user-profile enrollment

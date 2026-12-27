@@ -21,6 +21,7 @@ defmodule SecretHub.Shared.Schemas.AuditLog do
   @primary_key {:id, :id, autogenerate: true}
   @foreign_key_type :binary_id
   @hash_versions [1, 2]
+  @agent_lifecycle_events ~w(auth.agent_suspended auth.agent_revoked)
   @openvpn_events ~w(openvpn.authority.initialized openvpn.authority.imported
     openvpn.client.imported openvpn.client.issued openvpn.client.disabled
     openvpn.client.enabled openvpn.client.exported openvpn.server.refreshed)
@@ -345,6 +346,7 @@ defmodule SecretHub.Shared.Schemas.AuditLog do
     |> validate_inclusion(:signature_version, [1, 2])
     |> validate_signature_key_id()
     |> validate_hash_version_event_type()
+    |> validate_agent_lifecycle()
     |> validate_operator_read()
     |> validate_access_audit_evidence()
     |> validate_access_retention_evidence()
@@ -475,7 +477,9 @@ defmodule SecretHub.Shared.Schemas.AuditLog do
       "vault_legacy_recovered",
       "vault_sealed",
       "vault_auto_sealed"
-    ] ++ @openvpn_events ++ @external_events ++ @operator_events ++ HumanAuditEvidence.events()
+    ] ++
+      @agent_lifecycle_events ++
+      @openvpn_events ++ @external_events ++ @operator_events ++ HumanAuditEvidence.events()
   end
 
   @client_auth_evidence_error "must contain exactly the sanitized client auth PKI evidence"
@@ -498,6 +502,7 @@ defmodule SecretHub.Shared.Schemas.AuditLog do
 
     v2_supported_event_types =
       @upgrade_event_types ++
+        @agent_lifecycle_events ++
         @external_events ++
         @operator_events ++
         @openvpn_events ++
@@ -515,6 +520,22 @@ defmodule SecretHub.Shared.Schemas.AuditLog do
 
       true ->
         changeset
+    end
+  end
+
+  defp validate_agent_lifecycle(changeset) do
+    if get_field(changeset, :event_type) in @agent_lifecycle_events do
+      agent_id = get_field(changeset, :agent_id)
+
+      with %{"agent_id" => ^agent_id, "certificate_id" => certificate_id} = data
+           when map_size(data) == 2 and is_binary(agent_id) <- get_field(changeset, :event_data),
+           true <- is_nil(certificate_id) or match?({:ok, _}, Ecto.UUID.cast(certificate_id)) do
+        changeset
+      else
+        _ -> add_error(changeset, :event_data, "expected only the Agent and certificate IDs")
+      end
+    else
+      changeset
     end
   end
 

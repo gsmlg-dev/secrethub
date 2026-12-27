@@ -218,6 +218,7 @@ with subtest("revocation blocks live reads and rejects the previously accepted c
     accessible()
     revoked = operator("revoke_agent", agent_id=public_id)
     assert revoked["certificate_revoked"] and revoked["certificate_id"] == leaf
+    assert revoked["revocation_audited"]
     assert websocket_status(cert=True) == "403"
     agent.wait_until_succeeds("! " + wait_ready + "500", timeout=60)
     rejected(owned, "UNAVAILABLE")

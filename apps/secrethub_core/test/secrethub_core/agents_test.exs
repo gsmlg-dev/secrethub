@@ -1,8 +1,7 @@
 defmodule SecretHub.Core.AgentsTest do
   use SecretHub.Core.DataCase, async: false
 
-  alias SecretHub.Core.Repo
-  alias SecretHub.Core.Agents
+  alias SecretHub.Core.{Agents, Audit, Repo}
   alias SecretHub.Shared.Schemas.Agent
 
   defp unique_agent_id, do: "agent-test-#{System.unique_integer([:positive])}"
@@ -179,6 +178,7 @@ defmodule SecretHub.Core.AgentsTest do
       assert {:ok, _} = Agents.suspend_agent(agent.agent_id, "Testing suspension")
       refetched = Agents.get_agent(agent.agent_id)
       assert refetched.status == :suspended
+      assert_disable_event(refetched, "auth.agent_suspended")
     end
 
     test "returns error for unknown agent" do
@@ -192,6 +192,7 @@ defmodule SecretHub.Core.AgentsTest do
       assert {:ok, _} = Agents.revoke_agent(agent.agent_id, "Test revocation")
       refetched = Agents.get_agent(agent.agent_id)
       assert refetched.status == :revoked
+      assert_disable_event(refetched, "auth.agent_revoked")
     end
 
     test "returns error for unknown agent" do
@@ -270,11 +271,26 @@ defmodule SecretHub.Core.AgentsTest do
       {:ok, agent} = register()
       assert {:ok, revoked} = Agents.revoke_agent_certificate(agent.id)
       assert revoked.status == :revoked
+      assert_disable_event(revoked, "auth.agent_revoked")
     end
 
     test "returns error for unknown database ID" do
       assert {:error, "Agent not found"} =
                Agents.revoke_agent_certificate(Ecto.UUID.generate())
     end
+  end
+
+  defp assert_disable_event(agent, type) do
+    assert [log] =
+             Audit.search_logs(%{event_type: type})
+             |> Enum.filter(&(&1.agent_id == agent.agent_id))
+
+    assert log.hash_version == 2
+    assert is_binary(log.signature)
+
+    assert log.event_data == %{
+             "agent_id" => agent.agent_id,
+             "certificate_id" => agent.certificate_id
+           }
   end
 end

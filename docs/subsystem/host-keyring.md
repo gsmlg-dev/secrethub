@@ -110,6 +110,15 @@ or delete it. Run the migration with the matching Core release and drain older
 Core processes before changing bindings. Older code interprets every empty
 list as global. Downgrade requires rebinding or deleting all detached policies.
 
+### Revoking an Agent
+
+Core commits the Agent status, current certificate revocation, lease expiry
+and signed lifecycle event together before disconnecting the runtime.
+`auth.agent_revoked` and `auth.agent_suspended` record the public Agent ID
+and certificate ID without copying free-form reasons into the audit chain.
+An audit failure aborts the transaction. Treat an error as an unconfirmed
+revocation and verify the stored status before assuming access has stopped.
+
 ## Local Agent protocol
 
 Newline-delimited JSON on the existing owner-only socket (frame limit 64 KiB,

@@ -255,10 +255,22 @@ defmodule SecretHub.Test.HostKeyringOperator do
     ok(Agents.revoke_agent(agent.agent_id, "NixOS qualification revocation"), "revoke_failed")
     saved = Agents.get_agent(agent.agent_id)
     check(saved.status == :revoked and saved.certificate.revoked, "revocation_not_persisted")
+    expected = %{"agent_id" => saved.agent_id, "certificate_id" => saved.certificate_id}
+
+    check(
+      Enum.any?(Audit.search_logs(%{event_type: "auth.agent_revoked"}), fn log ->
+        log.agent_id == saved.agent_id and log.event_data == expected and
+          log.hash_version == 2 and log.signature_version == 2
+      end),
+      "revocation_not_audited"
+    )
+
+    check(Audit.verify_chain() == {:ok, :valid}, "invalid_revocation_chain")
 
     %{
       "agent_id" => agent.agent_id,
       "revoked" => true,
+      "revocation_audited" => true,
       "certificate_id" => saved.certificate_id,
       "certificate_revoked" => true
     }

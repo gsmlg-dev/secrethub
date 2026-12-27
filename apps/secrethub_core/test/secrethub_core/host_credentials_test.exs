@@ -4,6 +4,7 @@ defmodule SecretHub.Core.HostCredentialsTest do
 
   alias SecretHub.Core.{
     AccessAudit,
+    Agents,
     HostCredentials,
     OpenVPN,
     Policies,
@@ -336,6 +337,35 @@ defmodule SecretHub.Core.HostCredentialsTest do
       for agent <- [ctx.a, ctx.b] do
         assert {:error, :permission_denied} = call(agent, "credential_get", git_lookup("alice"))
       end
+    end
+
+    test "revocation commits the Agent, certificate and signed audit evidence together", ctx do
+      original = Application.fetch_env(:secrethub_core, :audit_hmac_secret)
+
+      try do
+        Application.put_env(:secrethub_core, :audit_hmac_secret, "")
+        assert {:error, :audit_unavailable} = Agents.revoke_agent(ctx.a.public_id)
+        unchanged = Agents.get_agent(ctx.a.public_id)
+        refute unchanged.status == :revoked
+        refute unchanged.certificate.revoked
+      after
+        case original do
+          {:ok, value} -> Application.put_env(:secrethub_core, :audit_hmac_secret, value)
+          :error -> Application.delete_env(:secrethub_core, :audit_hmac_secret)
+        end
+      end
+
+      assert {:ok, %{status: :revoked}} = Agents.revoke_agent(ctx.a.public_id, "private detail")
+      revoked = Agents.get_agent(ctx.a.public_id)
+      assert revoked.certificate.revoked
+      assert [log] = Audit.search_logs(%{event_type: "auth.agent_revoked"})
+
+      assert log.event_data == %{
+               "agent_id" => ctx.a.public_id,
+               "certificate_id" => revoked.certificate_id
+             }
+
+      assert {:ok, :valid} = Audit.verify_chain()
     end
 
     test "revoked Agents cannot use previously granted credentials", ctx do

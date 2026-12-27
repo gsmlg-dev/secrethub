@@ -197,48 +197,14 @@ defmodule SecretHub.Core.Agents do
   @doc """
   Suspend an agent (temporary disable).
   """
-  def suspend_agent(agent_id, reason \\ nil) do
-    case Repo.get_by(Agent, agent_id: agent_id) do
-      %Agent{} = agent ->
-        Agent.suspend_changeset(agent, reason)
-        |> Repo.update()
-
-        revoke_agent_cert_if_exists(agent.certificate_id, "Agent suspended")
-        disconnect_if_running(agent_id, "suspended")
-        cancel_agent_leases(agent_id)
-        audit_agent_action(agent_id, "agent_suspended", false, %{reason: reason})
-
-        Logger.info("Suspended agent: #{agent_id}")
-
-        {:ok, agent}
-
-      nil ->
-        {:error, "Agent not found"}
-    end
-  end
+  def suspend_agent(agent_id, reason \\ nil),
+    do: disable_agent([agent_id: agent_id], :suspended, reason)
 
   @doc """
   Revoke an agent (permanent disable).
   """
-  def revoke_agent(agent_id, reason \\ nil) do
-    case Repo.get_by(Agent, agent_id: agent_id) do
-      %Agent{} = agent ->
-        Agent.revoke_changeset(agent, reason)
-        |> Repo.update()
-
-        revoke_agent_cert_if_exists(agent.certificate_id, "Agent revoked")
-        disconnect_if_running(agent_id, reason || "revoked")
-        cancel_agent_leases(agent_id)
-        audit_agent_action(agent_id, "agent_revoked", false, %{reason: reason})
-
-        Logger.info("Revoked agent: #{agent_id}")
-
-        {:ok, agent}
-
-      nil ->
-        {:error, "Agent not found"}
-    end
-  end
+  def revoke_agent(agent_id, reason \\ nil),
+    do: disable_agent([agent_id: agent_id], :revoked, reason)
 
   @doc """
   Delete an agent registration.
@@ -492,22 +458,8 @@ defmodule SecretHub.Core.Agents do
 
   Sets agent status to `:revoked` and revokes any associated certificate.
   """
-  def revoke_agent_certificate(agent_db_id, reason \\ nil) do
-    case Repo.get(Agent, agent_db_id) do
-      nil ->
-        {:error, "Agent not found"}
-
-      agent ->
-        result =
-          Agent.revoke_changeset(agent, reason)
-          |> Repo.update()
-
-        revoke_agent_cert_if_exists(agent.certificate_id, reason || "Agent certificate revoked")
-        disconnect_if_running(agent.agent_id, reason || "certificate_revoked")
-
-        result
-    end
-  end
+  def revoke_agent_certificate(agent_db_id, reason \\ nil),
+    do: disable_agent([id: agent_db_id], :revoked, reason)
 
   @doc """
   Get an agent by database ID (bang version). Preloads certificate and policies.
@@ -740,16 +692,65 @@ defmodule SecretHub.Core.Agents do
     end
   end
 
-  defp revoke_agent_cert_if_exists(nil, _reason), do: :ok
+  # Serialize with enrollment and renewal. Only notify the runtime after the
+  # status, current leaf, lease expiry and signed evidence have committed.
+  defp disable_agent(selector, status, reason) do
+    result =
+      Repo.transact(fn ->
+        SecretHub.Core.AuthorizationVersions.lock_global()
 
-  defp revoke_agent_cert_if_exists(certificate_id, reason) do
-    case Repo.get(Certificate, certificate_id) do
-      nil ->
-        :ok
+        case Repo.get_by(Agent, selector) do
+          nil -> {:error, "Agent not found"}
+          agent -> disable_locked(agent, status, reason)
+        end
+      end)
 
-      certificate ->
-        Certificate.revoke_changeset(certificate, reason)
-        |> Repo.update()
+    with {:ok, agent} <- result do
+      disconnect_if_running(agent.agent_id, Atom.to_string(status))
+      Logger.info("Agent #{agent.agent_id} #{status}")
+      {:ok, agent}
+    end
+  end
+
+  defp disable_locked(agent, status, reason) do
+    changeset =
+      case status do
+        :suspended -> Agent.suspend_changeset(agent, reason)
+        :revoked -> Agent.revoke_changeset(agent, reason)
+      end
+
+    with {:ok, updated} <- Repo.update(changeset),
+         :ok <- revoke_agent_certificate_locked(updated.certificate_id, status) do
+      cancel_agent_leases(updated.agent_id)
+
+      case audit_disable(updated) do
+        {:ok, _} -> {:ok, updated}
+        {:error, _} -> {:error, :audit_unavailable}
+      end
+    end
+  end
+
+  defp audit_disable(agent) do
+    Audit.log_event(%{
+      event_type: "auth.agent_#{agent.status}",
+      hash_version: 2,
+      actor_type: "system",
+      actor_id: "secrethub_core",
+      agent_id: agent.agent_id,
+      access_granted: false,
+      event_data: %{"agent_id" => agent.agent_id, "certificate_id" => agent.certificate_id}
+    })
+  end
+
+  defp revoke_agent_certificate_locked(nil, _status), do: :ok
+
+  defp revoke_agent_certificate_locked(certificate_id, status) do
+    with %Certificate{} = certificate <- Repo.get(Certificate, certificate_id),
+         {:ok, _} <- Repo.update(Certificate.revoke_changeset(certificate, "Agent #{status}")) do
+      :ok
+    else
+      nil -> {:error, :certificate_not_found}
+      {:error, reason} -> {:error, reason}
     end
   end
 
