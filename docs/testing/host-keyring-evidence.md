@@ -14,11 +14,51 @@ manual dispatch. Use the workflow run for the revision being qualified.
 | --- | --- |
 | `agent-module` | Module assertions, real system and user preflight, and the installed readiness command without enrollment inputs |
 | `host-keyring-systemd` | KVM guest with systemd, packaged Agent local components, native launcher, Python keyring, unit and UID isolation, cold start, denial, outage, and rotation across reload and restart |
+| `host-keyring-live` | Two KVM guests with PostgreSQL 16, packaged Core and system Agent, enrollment, mTLS, installed clients, rotation, recovery, revocation and signed audit verification |
 
-The VM supplies Core decisions through a test connection. It does not enroll
-or connect to a live Core. Agent/channel tests exercise that boundary
-separately. The VM checks the local audit journal for a release intent and
-compares disposable values inside the guest without printing them.
+The single-guest test supplies decisions through a test connection so it
+can force failures at specific points during systemd activation. It also
+checks a login user's private Agent socket and the local audit journal.
+
+### Live deployment check
+
+Run from the checkout on an x86_64 Linux builder with KVM enabled.
+
+```bash
+nix build --no-write-lock-file --no-link -L .#checks.x86_64-linux.host-keyring-live
+```
+
+The [driver](../../nix/tests/host-keyring-live.py) provisions two disposable
+machines. A test unit runs the packaged Core against an empty database, runs
+migrations and preflight, and starts the release with its Agent HTTPS listener.
+A guest-local operator uses the Core APIs over a private Unix socket to submit
+three of five unseal shares, approve enrollment, manage policies and inspect
+audit records. The shares, private keys and signing key stay in the Core guest.
+The Agent guest runs the NixOS system service with its own SSH and TLS keys.
+All credentials are generated for this run.
+
+* Match the pending enrollment to the independently measured SSH fingerprint.
+  Match the Agent's certificate to the finalized CSR and live connection.
+  Require rejection of a WebSocket upgrade without a client certificate.
+* Check the credential file and environment in a dynamic-user service.
+  Rotation takes effect on restart and leaves the running process unchanged
+  after SIGHUP. Disabling the reference blocks the next activation.
+* Warm an owned credential, remove its policy, interrupt network access and
+  restart Core in separate steps. Check refusals and recovery at each step.
+  A reconnected Agent can be ready while the vault is sealed, so also require
+  an actual read to fail until unseal.
+* Exercise Git HTTP authentication and Docker push, local removal and pull
+  against authenticated loopback services, plus Python keyring and
+  `secrethub exec` through the installed system Agent socket as root.
+* Join Core and Agent observations for reads, writes, deletes and listings by
+  request and attempt. Require a matching denial as well. Verify the signed
+  audit chain and check both versions of the managed value for disclosure.
+  Revoke the Agent and require rejection of the old certificate, further reads
+  and new service activation.
+
+This check covers the Agent endpoint and host consumers. Management UI,
+Caddy, external registries, production hosts and user-profile enrollment
+are outside its scope.
 
 ## Historical baseline
 

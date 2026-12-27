@@ -35,7 +35,17 @@ defmodule SecretHub.Test.HostKeyringOperator do
     request |> dispatch() |> Map.put("ok", true)
   rescue
     exception ->
-      %{"ok" => false, "reason" => "operator_exception", "type" => inspect(exception.__struct__)}
+      # Keep argument values, exception messages and request bodies private.
+      frames =
+        for {module, function, _, location} <- Enum.take(__STACKTRACE__, 5),
+            do: "#{inspect(module)}.#{function}:#{location[:line]}"
+
+      %{
+        "ok" => false,
+        "reason" => "operator_exception",
+        "type" => inspect(exception.__struct__),
+        "frames" => frames
+      }
   catch
     {:operator_error, reason} -> %{"ok" => false, "reason" => reason}
     :exit, _ -> %{"ok" => false, "reason" => "dependency_unavailable"}
@@ -283,9 +293,9 @@ defmodule SecretHub.Test.HostKeyringOperator do
       "agent_id" => agent.agent_id,
       "summary" => ok(Queries.summary(Map.delete(filters, "limit")), "audit_unavailable"),
       "requests" => proofs,
-      "joined_success_count" => Enum.count(proofs, & &1["joined_success"]),
+      "joined_success_operations" =>
+        proofs |> Enum.filter(& &1["joined_success"]) |> Enum.frequencies_by(& &1["operation"]),
       "joined_denied_count" => Enum.count(proofs, & &1["joined_denied"]),
-      "operations" => Enum.frequencies_by(proofs, & &1["operation"]),
       "chain_valid" => Audit.verify_chain() == {:ok, :valid},
       "all_core_events_chained" => events != [] and Enum.all?(events, &chained?/1),
       "canary_versions_checked" => length(values),

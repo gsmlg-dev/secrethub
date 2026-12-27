@@ -84,7 +84,9 @@ def blocked():
 def rejected(selector, reason):
     agent.succeed(
         f"umask 077; if {cli}{selector} >/run/answer 2>/run/refusal; then exit 1; fi; "
-        f"test ! -s /run/answer && grep -qF 'operation failed: {reason}' /run/refusal",
+        "test ! -s /run/answer && "
+        f"grep -qxF 'secrethub: credential operation failed: {reason}' /run/refusal || "
+        "{ grep -xE 'secrethub: credential operation failed: [A-Z_]+' /run/refusal; exit 1; }",
         timeout=30,
     )
 
@@ -168,7 +170,7 @@ with subtest("network partition refuses cached material, then the same Agent rec
         agent.fail("curl -fsS --max-time 3 --cacert /run/issuer.pem https://core:4665/v1/sys/health/live")
         rejected(owned, "UNAVAILABLE")
         agent.wait_until_succeeds("! " + wait_ready + "500", timeout=60)
-        agent.fail(f"systemctl start secrethub-credentials-ready.service", timeout=20)
+        agent.fail("systemctl start secrethub-credentials-ready.service", timeout=20)
     finally:
         agent.succeed("nft delete table inet keyring_test")
     assert identity() == leaf and pid(agent_service) == agent_pid
@@ -191,20 +193,25 @@ with subtest("installed Git, Docker, Python keyring and exec consumers on the sa
     print(agent.succeed("check-host-consumers", timeout=420))
 
 with subtest("Core and Agent agree on signed success and denial observations"):
+    required = {"credential_read", "credential_write", "credential_delete", "credential_list"}
     deadline = time.monotonic() + 100
     while True:
         evidence = operator("evidence", agent_id=public_id)
-        if evidence["joined_success_count"] and evidence["joined_denied_count"]:
+        if required <= evidence["joined_success_operations"].keys() and evidence["joined_denied_count"]:
             break
         assert time.monotonic() < deadline, evidence
         time.sleep(2)
     assert evidence["chain_valid"] and evidence["all_core_events_chained"], evidence
     assert evidence["canary_versions_checked"] >= 2 and not evidence["contains_secret_material"]
-    assert set(evidence["operations"]) >= {
-        "credential_read", "credential_write", "credential_delete", "credential_list"
-    }
-    agent.fail(f"grep -aqF -f /run/owned {state}/access-audit/observations.wal")
-    agent.fail("journalctl -u secrethub-agent.service -u keyring-consumer.service | grep -qF -f /run/owned")
+    # grep returns 1 on no matches and 2 on error. Do not let a missing WAL,
+    # unreadable pattern or failed journal query count as a clean scan.
+    wal = f"{state}/access-audit/observations.wal"
+    agent.succeed(f"test -s /run/owned && test -s {wal}")
+    agent.succeed(f"set +e; grep -aF -f /run/owned {wal} >/dev/null; test $? = 1")
+    agent.succeed(
+        "set +e; journalctl -u secrethub-agent.service -u keyring-consumer.service "
+        "| grep -aF -f /run/owned >/dev/null; test \"${PIPESTATUS[*]}\" = '0 1'"
+    )
 
 with subtest("revocation blocks live reads and rejects the previously accepted client certificate"):
     accessible()

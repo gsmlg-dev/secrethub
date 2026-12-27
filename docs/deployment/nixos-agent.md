@@ -201,6 +201,7 @@ From the SecretHub checkout:
 nix build .#secrethub-agent
 nix build .#checks.x86_64-linux.agent-module
 nix build .#checks.x86_64-linux.host-keyring-systemd
+nix build --no-link -L .#checks.x86_64-linux.host-keyring-live
 ```
 
 `host-keyring-systemd` boots a NixOS VM. A test entry point runs preflight,
@@ -219,6 +220,13 @@ NixOS service and runs the packaged Agent's real preflight for both system and
 user profiles, including the user-owned enrollment key and required bundle
 directory. System-profile checks cover public and private enrollment CAs. It
 also exercises the installed `secrethub_agent wait-credentials` helper without
-loading deployment configuration. These checks do not contact Core; real
-enrollment and authenticated runtime behavior require the Agent/channel tests
-and deployment activation checks.
+loading deployment configuration.
+
+`host-keyring-live` boots two disposable NixOS guests on a KVM builder.
+The packaged system Agent enrolls with a freshly provisioned Core and
+reconnects over mTLS using its persisted identity. The test runs Git, Docker,
+Python keyring, `secrethub exec` and a systemd service against that Agent.
+It checks rotation, loss of authorization, network interruption, Core restart
+and unseal, audit records and certificate revocation. It needs no production
+endpoint or credentials. See the [verification evidence](../testing/host-keyring-evidence.md#live-deployment-check)
+for the boundaries of the test.
