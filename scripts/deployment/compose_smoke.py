@@ -9,11 +9,14 @@ import time
 import uuid
 
 from issue_runtime import management
+import recovery
 from acceptance import Client, Harness, command, require
 
 
 def compose(*args):
-    return command(['./docker-dev.sh', 'compose', *args]).strip()
+    override = os.environ.get('SH_RECOVERY_OVERRIDE')
+    extra = ['-f', override] if override else []
+    return command(['./docker-dev.sh', 'compose', *extra, *args]).strip()
 
 
 def wait_for(check, timeout=120):
@@ -81,12 +84,17 @@ def approve(root, shares):
                            operator_key=root / 'client.key'), root / 'checks')
     harness.shares = shares
     command(['docker', 'cp', 'nix/tests/host-keyring-operator.exs', core + ':/app/tmp/operator.exs'])
-    request = json.dumps(dict(action='approve', fingerprint=fingerprint, hostname='compose-agent'))
+    result = operator(harness, 'approve', fingerprint=fingerprint, hostname='compose-agent')
+    return result['agent_id'], harness
+
+
+def operator(harness, action, **fields):
+    request = json.dumps(dict(action=action, **fields))
     result = harness.evaluate('Code.require_file("/app/tmp/operator.exs"); '
                               'SecretHub.Test.HostKeyringOperator.run(Jason.decode!(~S|' + request + '|))',
                               unseal=True)
-    require(result['ok'])
-    return result['agent_id']
+    require(isinstance(result, dict) and result.get('ok'))
+    return result
 
 
 def exercise(root):
@@ -109,7 +117,7 @@ def exercise(root):
     require(machine.request('/v1/sys/health/live')[0] == 200)
     require(machine.request('/admin/dashboard')[0] in (400, 404))
     print('Verify pending host key, approve fixture and reconnect using persisted identity', flush=True)
-    agent_id = approve(root, shares)
+    agent_id, harness = approve(root, shares)
 
     def connected():
         status, _, value = client.json('/admin/api/dashboard/agents')
@@ -121,6 +129,16 @@ def exercise(root):
     compose('up', '--no-build', '-d', '--wait', '--no-deps', '--force-recreate', 'secrethub-agent')
     wait_for(connected)
     compose('exec', '-T', 'secrethub-agent', '/app/bin/secrethub_agent', 'eval', 'SecretHub.Agent.Preflight.run()')
+
+    print('Seed an authorized host credential and compare only its digest', flush=True)
+    seed = operator(harness, 'seed', agent_id=agent_id)
+    expected = seed['systemd']['sha256']
+    wait_for(lambda: recovery.issue_read(compose) == expected)
+    recovery.renew(compose, wait_for, expected)
+    recovery.database_fault(compose, client, wait_for, expected)
+    recovery.core_fault(compose, root, shares, check_management, unseal, wait_for, expected)
+    recovery.soak(compose, wait_for, expected)
+    recovery.recover(root, compose, wait_for, check_management, unseal, shares, expected, agent_id)
 
 
 def standalone(root, name):

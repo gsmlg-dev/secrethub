@@ -21,7 +21,8 @@ defmodule SecretHub.Agent.Enrollment do
     core_url = Keyword.fetch!(opts, :core_url)
     storage_dir = Keyword.get(opts, :storage_dir, "priv/cert")
 
-    with {:ok, host_key} <- host_key(opts),
+    with :ok <- IdentityStore.require_fresh(storage_dir),
+         {:ok, host_key} <- host_key(opts),
          {:ok, pending} <- create_pending(core_url, host_key, opts),
          pending <- Map.put(pending, "enrollment_core_url", core_url),
          :ok <- notify_pending(pending, opts),
@@ -125,9 +126,8 @@ defmodule SecretHub.Agent.Enrollment do
   end
 
   def store_material(storage_dir, pending, issued, connect_info, tls_identity \\ nil) do
-    with {:ok, material} <- trusted_material(pending, issued, connect_info, tls_identity),
-         :ok <- write_pending_token(storage_dir, pending) do
-      IdentityStore.write(storage_dir, material)
+    with {:ok, material} <- trusted_material(pending, issued, connect_info, tls_identity) do
+      IdentityStore.write_enrollment(storage_dir, pending, material)
     end
   end
 
@@ -185,16 +185,6 @@ defmodule SecretHub.Agent.Enrollment do
   end
 
   defp source_value(_source, _key), do: nil
-
-  defp write_pending_token(storage_dir, pending) do
-    pending_path = Path.join(storage_dir, "pending.json")
-
-    with :ok <- File.mkdir_p(storage_dir),
-         :ok <- File.chmod(storage_dir, 0o700),
-         :ok <- File.write(pending_path, Jason.encode!(pending)) do
-      File.chmod(pending_path, 0o600)
-    end
-  end
 
   def delete_pending_token(storage_dir) do
     pending_path = Path.join(storage_dir, "pending.json")

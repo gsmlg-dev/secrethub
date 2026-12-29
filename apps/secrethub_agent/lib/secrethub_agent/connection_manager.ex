@@ -234,7 +234,7 @@ defmodule SecretHub.Agent.ConnectionManager do
     # Exponential backoff with jitter to prevent thundering herd.
     # Base delay: 1s, 2s, 4s, 8s... capped at 60s
     # Jitter: +/- 25% randomization
-    base_delay = min(:math.pow(2, state.reconnect_attempts) * 1000, 60_000) |> round()
+    base_delay = min(Integer.pow(2, min(state.reconnect_attempts, 6)) * 1000, 60_000)
     jitter = :rand.uniform(max(div(base_delay, 2), 1))
     delay = base_delay + jitter - div(base_delay, 4)
 

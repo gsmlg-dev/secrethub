@@ -1,25 +1,70 @@
 defmodule SecretHub.Core.Preflight do
   @moduledoc "Read-only, redacted release checks. Migrations remain a separate explicit step."
 
-  alias SecretHub.Core.{Audit.SigningKeys, Repo}
+  alias SecretHub.Core.Audit
+  alias SecretHub.Core.Audit.SigningKeys
+  alias SecretHub.Core.Repo
 
   def run do
     Application.load(:secrethub_core)
     Application.load(:secrethub_web)
 
-    schema =
-      try do
-        case Ecto.Migrator.with_repo(Repo, fn repo -> schema_supported?(repo) end) do
-          {:ok, result, _} -> result
-          _ -> false
-        end
-      rescue
-        _ -> false
-      catch
-        _, _ -> false
-      end
+    schema = with_repo(&schema_supported?/1, false)
+    runtime_checks() |> Map.put(:database_schema, schema) |> report()
+  end
 
-    checks = Map.put(runtime_checks(), :database_schema, schema)
+  @doc """
+  Verify a populated ledger with the proposed runtime keys before rotation or
+  recovery. A fresh installation uses the ordinary startup preflight instead.
+  """
+  def verify_audit do
+    Application.load(:secrethub_core)
+    with_repo(&audit_checks/1, audit_status(false, false)) |> report()
+  end
+
+  defp with_repo(check, fallback) do
+    case Ecto.Migrator.with_repo(Repo, check) do
+      {:ok, result, _} -> result
+      _ -> fallback
+    end
+  rescue
+    _ -> fallback
+  catch
+    _, _ -> fallback
+  end
+
+  @doc false
+  def audit_checks(repo) do
+    {:ok, result} =
+      repo.transaction(
+        fn ->
+          # Raw rows, pruning anchors and tombstones must agree on one snapshot.
+          repo.query!("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+          schema = schema_supported?(repo)
+
+          valid =
+            schema and repo.exists?(SecretHub.Shared.Schemas.AuditLog) and
+              Audit.verify_chain() == {:ok, :valid}
+
+          audit_status(schema, valid)
+        end,
+        timeout: :timer.minutes(15)
+      )
+
+    result
+  end
+
+  defp audit_status(schema, valid) do
+    %{
+      database_schema: schema,
+      audit_history: valid,
+      audit_signing_key: signing_key_valid?(Application.get_all_env(:secrethub_core))
+    }
+  end
+
+  defp signing_key_valid?(config), do: match?({:ok, %{version: 2}}, SigningKeys.active(config))
+
+  defp report(checks) do
     passed = Enum.all?(checks, fn {_, passed} -> passed end)
     IO.puts(Jason.encode!(%{role: "core", passed: passed, checks: checks}))
     if passed, do: :ok, else: System.stop(1)
@@ -33,7 +78,7 @@ defmodule SecretHub.Core.Preflight do
 
     %{
       role: Keyword.get(config, :launch_profile) == :single_operator,
-      audit_signing_key: match?({:ok, %{version: 2}}, SigningKeys.active(config)),
+      audit_signing_key: signing_key_valid?(config),
       database_input:
         is_binary(Keyword.get(Application.get_env(:secrethub_core, Repo, []), :url)),
       management_origin: endpoint[:url][:scheme] == "https",

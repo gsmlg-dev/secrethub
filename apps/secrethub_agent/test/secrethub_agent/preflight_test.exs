@@ -45,6 +45,26 @@ defmodule SecretHub.Agent.PreflightTest do
     assert File.read!(Path.join(dir, "agent-key.pem")) == "private-marker"
   end
 
+  test "preflight and runtime agree on interrupted enrollment and invalid TLS state", %{
+    tmp_dir: dir
+  } do
+    path = Path.join(dir, "pending.json")
+    File.write!(path, "orphan")
+    refute Preflight.checks().identity
+    File.rm!(path)
+
+    material =
+      SecretHub.Agent.TestIdentity.material("agent-test", %{
+        "trusted_websocket_endpoint" => "wss://core.example/agent/socket/websocket"
+      })
+
+    assert :ok = IdentityStore.write(dir, material)
+    assert :ok = Preflight.startup_validate()
+    File.write!(Path.join(dir, "agent-key.pem"), "damaged")
+    refute Preflight.checks().identity
+    assert {:error, :agent_preflight_failed} = Preflight.startup_validate()
+  end
+
   test "world-readable host identity is rejected without changing permissions", %{key_path: path} do
     File.chmod!(path, 0o644)
     refute Preflight.checks().host_key

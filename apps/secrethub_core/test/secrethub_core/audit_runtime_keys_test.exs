@@ -2,6 +2,8 @@ defmodule SecretHub.Core.AuditRuntimeKeysTest do
   use SecretHub.Core.DataCase, async: false
 
   alias SecretHub.Core.{Audit, Repo}
+  alias SecretHub.Core.Workers.HashChainVerificationWorker
+  alias SecretHub.Shared.Schemas.AnomalyAlert
   alias SecretHub.Shared.Schemas.AuditLog
 
   setup do
@@ -52,5 +54,34 @@ defmodule SecretHub.Core.AuditRuntimeKeysTest do
     Repo.query!("UPDATE audit_logs SET signing_key_id = 'other' WHERE id = $1", [log.id])
     assert {:error, reason} = Audit.verify_chain()
     assert reason =~ "Invalid signature"
+  end
+
+  test "reusing an ID with conflicting historical material refuses to append" do
+    Application.put_env(:secrethub_core, :audit_hmac_secret, <<11::256>>)
+    Application.put_env(:secrethub_core, :audit_hmac_key_id, "old")
+    assert {:ok, saved} = Audit.log_event(%{event_type: "secret.accessed"})
+    Application.put_env(:secrethub_core, :audit_hmac_secret, <<12::256>>)
+    assert {:error, _} = Audit.verify_chain()
+    Application.put_env(:secrethub_core, :audit_hmac_verification_keys, %{"old" => <<11::256>>})
+
+    assert {:error, :conflicting_audit_key_id} = Audit.log_event(%{event_type: "secret.accessed"})
+    refute SecretHub.Core.Preflight.runtime_checks().audit_signing_key
+    assert Audit.get_last_audit_entry() == saved
+  end
+
+  test "the Styx worker verifies signatures across cursor batches and reports a bounded failure" do
+    for _ <- 1..257, do: assert({:ok, _} = Audit.log_event(%{event_type: "secret.accessed"}))
+    job = %Styx.Job{args: %{"batch_size" => 1}}
+    assert :ok = HashChainVerificationWorker.perform(job)
+    last = Audit.get_last_audit_entry()
+    assert last.sequence_number == 257
+
+    Repo.query!("UPDATE audit_logs SET signature = $1 WHERE id = $2", [
+      String.duplicate("0", 64),
+      last.id
+    ])
+
+    assert {:error, :audit_verification_failed} = HashChainVerificationWorker.perform(job)
+    assert Repo.exists?(from(a in AnomalyAlert, where: a.severity == :critical))
   end
 end

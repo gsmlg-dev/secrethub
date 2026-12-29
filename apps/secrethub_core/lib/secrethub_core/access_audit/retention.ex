@@ -126,11 +126,14 @@ defmodule SecretHub.Core.AccessAudit.Retention do
       do: Repo.rollback(:audit_unavailable)
   end
 
+  # The caller supplies a sequence-ordered cursor inside a transaction.
+  # Only retention metadata needs to stay resident while the raw logs stream.
   def chain_entries(logs) do
     if checkpoint_table?() do
       checkpoints =
         Repo.all(
           from(c in @checkpoints,
+            order_by: c.sequence_number,
             select: %{
               sequence_number: c.sequence_number,
               prune_id: type(c.prune_id, Ecto.UUID),
@@ -140,14 +143,26 @@ defmodule SecretHub.Core.AccessAudit.Retention do
         )
 
       with :ok <- verify_checkpoints(checkpoints),
-           :ok <- verify_anchors(logs, checkpoints),
+           :ok <- verify_anchors(checkpoints),
            :ok <- verify_tombstones(checkpoints) do
-        entries = Enum.map(checkpoints, &checkpoint_entry/1)
-        {:ok, Enum.sort_by(logs ++ entries, & &1.sequence_number)}
+        {:ok, merge_checkpoints(logs, checkpoints)}
       end
     else
       {:ok, logs}
     end
+  end
+
+  defp merge_checkpoints(logs, checkpoints) do
+    Stream.transform(
+      logs,
+      fn -> checkpoints end,
+      fn log, remaining ->
+        {before, rest} = Enum.split_while(remaining, &(&1.sequence_number < log.sequence_number))
+        {Stream.concat(Stream.map(before, &checkpoint_entry/1), [log]), rest}
+      end,
+      fn rest -> {Stream.map(rest, &checkpoint_entry/1), []} end,
+      fn _ -> :ok end
+    )
   end
 
   defp checkpoint_entry(row) do
@@ -380,11 +395,16 @@ defmodule SecretHub.Core.AccessAudit.Retention do
     end
   end
 
-  defp verify_anchors(logs, checkpoints) do
+  defp verify_anchors(checkpoints) do
     markers =
-      Map.new(Enum.filter(logs, &(&1.event_type == "access.retention_checkpoint")), fn log ->
+      from(a in AuditLog,
+        where: a.event_type == "access.retention_checkpoint",
+        select: a.event_data
+      )
+      |> Repo.all()
+      |> Map.new(fn event_data ->
         data =
-          case log.event_data do
+          case event_data do
             %{"access_retention" => data} when is_map(data) -> data
             _ -> nil
           end

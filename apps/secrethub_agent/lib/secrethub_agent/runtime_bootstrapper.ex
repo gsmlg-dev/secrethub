@@ -163,6 +163,13 @@ defmodule SecretHub.Agent.RuntimeBootstrapper do
   @impl true
   def handle_continue(:start_runtime, state) do
     case plan_start(state.state_dir) do
+      {:ok, :needs_enrollment} -> enroll_and_start_runtime(state)
+      plan -> start_persisted_runtime(plan, state)
+    end
+  end
+
+  defp start_persisted_runtime(plan, state) do
+    case plan do
       {:ok, :ready_for_runtime, material} ->
         start_runtime(material, nil, state)
 
@@ -183,7 +190,7 @@ defmodule SecretHub.Agent.RuntimeBootstrapper do
         end
 
       {:ok, :needs_enrollment} ->
-        enroll_and_start_runtime(state)
+        {:stop, :invalid_trusted_material, state}
 
       {:error, reason} ->
         {:stop, reason, state}
@@ -334,12 +341,13 @@ defmodule SecretHub.Agent.RuntimeBootstrapper do
   end
 
   def handle_info(:enrollment_retry, %{runtime_pid: nil} = state) do
-    enroll_and_start_runtime(state)
+    handle_continue(:start_runtime, state)
   end
 
   def handle_info(:enrollment_retry, state), do: {:noreply, state}
 
-  def handle_info(:start_runtime_retry, state), do: handle_continue(:start_runtime, state)
+  def handle_info(:start_runtime_retry, state),
+    do: start_persisted_runtime(plan_start(state.state_dir), state)
 
   def handle_info({:timeout, timer, :renew_runtime_certificate}, %{renewal_timer: timer} = state) do
     {:noreply, check_certificate_renewal(%{state | renewal_timer: nil})}
@@ -431,9 +439,13 @@ defmodule SecretHub.Agent.RuntimeBootstrapper do
           |> Keyword.put(:storage_dir, state.state_dir)
 
         case Enrollment.enroll(enrollment_opts) do
-          {:ok, enrolled} ->
+          {:ok, _enrolled} ->
             report_endpoint_success(endpoint)
-            start_runtime_after_enrollment(enrolled, enrollment_url, state)
+
+            start_persisted_runtime(plan_start(state.state_dir), %{
+              state
+              | enrollment_retry_count: 0
+            })
 
           {:error, {:enrollment_rejected, _payload} = reason} ->
             # An operator decision; retrying would spam new pending requests.
@@ -449,24 +461,6 @@ defmodule SecretHub.Agent.RuntimeBootstrapper do
         # A misconfigured enrollment URL cannot succeed on retry.
         report_endpoint_failure(endpoint)
         {:stop, reason, state}
-    end
-  end
-
-  defp start_runtime_after_enrollment(enrolled, enrollment_url, state) do
-    case IdentityStore.load(state.state_dir) do
-      {:ok, material} ->
-        finalization =
-          pending_finalization(enrollment_url, enrolled.pending, material.connect_info)
-
-        start_enrolled_runtime(
-          material,
-          runtime_accepted_callback(self()),
-          finalization,
-          %{state | enrollment_retry_count: 0}
-        )
-
-      {:error, reason} ->
-        schedule_enrollment_retry(state, reason)
     end
   end
 
@@ -565,10 +559,25 @@ defmodule SecretHub.Agent.RuntimeBootstrapper do
     do: status |> Map.put(:state, :redacted) |> Map.put(:message, :redacted)
 
   defp ready_runtime_plan(state_dir, material) do
-    case load_pending_token(state_dir) do
-      {:ok, pending} -> {:ok, :ready_for_runtime, material, pending}
-      {:error, :missing_pending_token} -> {:ok, :ready_for_runtime, material}
-      {:error, reason} -> {:error, reason}
+    with :ok <- validate_connect_info(material.connect_info),
+         :ok <- CertificateRenewal.validate_persisted(state_dir, material) do
+      case load_pending_token(state_dir, material.identity["enrollment_id"]) do
+        {:ok, pending} -> {:ok, :ready_for_runtime, material, pending}
+        {:error, :missing_pending_token} -> {:ok, :ready_for_runtime, material}
+        {:error, reason} -> {:error, reason}
+      end
+    end
+  end
+
+  defp validate_connect_info(info) do
+    with endpoint when is_binary(endpoint) <- info["trusted_websocket_endpoint"],
+         {:ok, %URI{scheme: "wss", host: host, port: port, userinfo: nil}} <- URI.new(endpoint),
+         true <- binary_present?(host) and (is_nil(port) or port in 1..65_535),
+         server_name = info["expected_core_server_name"],
+         true <- is_nil(server_name) or binary_present?(server_name) do
+      :ok
+    else
+      _ -> {:error, :invalid_trusted_material}
     end
   end
 
@@ -628,10 +637,8 @@ defmodule SecretHub.Agent.RuntimeBootstrapper do
   end
 
   defp finalize_retry_delay_ms(retry_count) do
-    @finalize_retry_base_ms
-    |> Kernel.*(:math.pow(2, max(retry_count - 1, 0)))
-    |> round()
-    |> min(@finalize_retry_max_ms)
+    exponent = min(max(retry_count - 1, 0), 6)
+    min(@finalize_retry_base_ms * Integer.pow(2, exponent), @finalize_retry_max_ms)
   end
 
   defp schedule_runtime_start_retry(finalization, material, callback, reason) do
@@ -654,14 +661,30 @@ defmodule SecretHub.Agent.RuntimeBootstrapper do
     })
   end
 
-  defp load_pending_token(state_dir) do
-    state_dir
-    |> Path.join("pending.json")
-    |> File.read()
-    |> case do
-      {:ok, body} -> Jason.decode(body)
-      {:error, :enoent} -> {:error, :missing_pending_token}
-      {:error, reason} -> {:error, reason}
+  defp load_pending_token(state_dir, enrollment_id) do
+    path = Path.join(state_dir, "pending.json")
+
+    case File.lstat(path) do
+      {:error, :enoent} ->
+        {:error, :missing_pending_token}
+
+      {:ok, %{type: :regular, mode: mode, size: size}}
+      when Bitwise.band(mode, 0o777) == 0o600 and size in 1..65_536 ->
+        with {:ok, data} <- File.read(path),
+             {:ok, %{"enrollment_id" => ^enrollment_id, "pending_token" => token} = pending} <-
+               Jason.decode(data),
+             true <- binary_present?(enrollment_id) and binary_present?(token),
+             url = pending["enrollment_core_url"],
+             true <-
+               is_nil(url) or
+                 (binary_present?(url) and match?({:ok, _}, enrollment_core_url(url))) do
+          {:ok, pending}
+        else
+          _ -> {:error, :invalid_pending_token}
+        end
+
+      _ ->
+        {:error, :invalid_pending_token}
     end
   end
 

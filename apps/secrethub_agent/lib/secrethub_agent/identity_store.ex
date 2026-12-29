@@ -37,12 +37,53 @@ defmodule SecretHub.Agent.IdentityStore do
   }
 
   @doc """
-  Writes trusted runtime material into the Agent state directory.
+  Initializes trusted runtime material or refreshes metadata for the same identity.
+  Only a confirmed renewal may replace an existing certificate and key.
   """
   @spec write(Path.t(), map()) :: :ok | {:error, term()}
   def write(state_dir, material) when is_map(material) do
     locked(state_dir, fn ->
-      do_write(state_dir, material)
+      case do_load(state_dir) do
+        {:ok, current} ->
+          keys = [:agent_id, :certificate_pem, :private_key_pem, :ca_chain_pem, :connect_info]
+
+          if Enum.all?(keys, &(Map.fetch!(current, &1) == fetch_value(material, &1))) and
+               File.lstat(Path.join(state_dir, @renewal_file)) == {:error, :enoent} do
+            do_write(state_dir, material)
+          else
+            {:error, :identity_already_exists}
+          end
+
+        {:error, :missing_trusted_material} ->
+          do_write(state_dir, material)
+
+        {:error, _} = error ->
+          error
+      end
+    end)
+  end
+
+  @doc false
+  def require_fresh(state_dir) do
+    case ensure_trusted_files(state_dir) do
+      {:error, :missing_trusted_material} -> :ok
+      :ok -> {:error, :identity_already_exists}
+      {:error, _} = error -> error
+    end
+  end
+
+  @doc false
+  def write_enrollment(state_dir, pending, material) do
+    locked(state_dir, fn ->
+      # Enrollment may have spent minutes waiting for approval. Check again
+      # under the writer lock, then persist the recovery marker before the key.
+      with :ok <- require_fresh(state_dir),
+           {:ok, encoded} <- encode_json(:pending, pending),
+           :ok <- File.mkdir_p(state_dir),
+           :ok <- File.chmod(state_dir, 0o700),
+           :ok <- atomic_write(state_dir, "pending.json", encoded, 0o600) do
+        do_write(state_dir, material)
+      end
     end)
   end
 
@@ -303,19 +344,37 @@ defmodule SecretHub.Agent.IdentityStore do
          } = journal
        )
        when is_binary(id) and is_binary(previous) and is_binary(csr) and is_binary(key) do
-    case journal do
-      %{"certificate_pem" => certificate, "metadata" => metadata} ->
-        is_binary(certificate) and is_map(metadata)
-
-      %{"certificate_pem" => _} ->
-        false
-
-      _ ->
-        true
+    with {:ok, request} <- X509.CSR.from_pem(csr),
+         {:ok, private_key} <- X509.PrivateKey.from_pem(key),
+         true <- X509.CSR.valid?(request),
+         true <- X509.CSR.subject(request) |> X509.RDNSequence.get_attr("CN") == [id],
+         public_key = X509.PublicKey.derive(private_key),
+         true <- X509.CSR.public_key(request) == public_key do
+      valid_renewal_candidate?(journal, public_key)
+    else
+      _ -> false
     end
+  rescue
+    _ -> false
   end
 
   defp valid_renewal_record?(_), do: false
+
+  # The journal may update certificate metadata only. Never merge an Agent
+  # identifier or a lower UDS authentication floor from a staged record.
+  defp valid_renewal_candidate?(%{"certificate_pem" => pem, "metadata" => metadata}, key)
+       when is_binary(pem) and is_map(metadata) do
+    with {:ok, certificate} <- X509.Certificate.from_pem(pem),
+         true <- X509.Certificate.public_key(certificate) == key,
+         {:ok, parsed} <- Certificate.from_pem(pem) do
+      metadata == CertificateRenewal.metadata(parsed)
+    else
+      _ -> false
+    end
+  end
+
+  defp valid_renewal_candidate?(journal, _key),
+    do: not Map.has_key?(journal, "certificate_pem") and not Map.has_key?(journal, "metadata")
 
   defp apply_renewal(material, nil), do: {:ok, material}
 
@@ -508,15 +567,27 @@ defmodule SecretHub.Agent.IdentityStore do
     {:ok, agent_id}
   end
 
-  defp fetch_agent_id(_identity), do: {:error, :missing_trusted_material}
+  defp fetch_agent_id(_identity), do: {:error, :invalid_trusted_material}
 
   defp ensure_trusted_files(state_dir) do
-    if Enum.all?(@trusted_files, fn {_key, {file, _mode}} ->
-         File.regular?(Path.join(state_dir, file))
-       end) do
-      :ok
-    else
-      {:error, :missing_trusted_material}
+    files =
+      Enum.map(@trusted_files, fn {_key, {name, _}} -> File.lstat(Path.join(state_dir, name)) end)
+
+    cond do
+      Enum.all?(
+        files,
+        &match?({:ok, %{type: :regular, size: size}} when size in 1..1_048_576, &1)
+      ) ->
+        :ok
+
+      Enum.all?(files, &(&1 == {:error, :enoent})) and
+          Enum.all?([@renewal_file, "pending.json", "renew-certificate"], fn name ->
+            File.lstat(Path.join(state_dir, name)) == {:error, :enoent}
+          end) ->
+        {:error, :missing_trusted_material}
+
+      true ->
+        {:error, :invalid_trusted_material}
     end
   end
 
@@ -544,11 +615,8 @@ defmodule SecretHub.Agent.IdentityStore do
   end
 
   defp write_text(state_dir, key, value) do
-    with {file, mode} <- Map.fetch!(@trusted_files, key),
-         path <- Path.join(state_dir, file),
-         :ok <- File.write(path, value) do
-      File.chmod(path, mode)
-    end
+    {file, mode} = Map.fetch!(@trusted_files, key)
+    atomic_write(state_dir, file, value, mode)
   end
 
   defp read_text(state_dir, key) do
@@ -558,7 +626,10 @@ defmodule SecretHub.Agent.IdentityStore do
 
   defp read_json(state_dir, key) do
     with {:ok, body} <- read_text(state_dir, key) do
-      Jason.decode(body)
+      case Jason.decode(body) do
+        {:ok, decoded} -> {:ok, decoded}
+        {:error, _} -> {:error, :invalid_trusted_material}
+      end
     end
   end
 end

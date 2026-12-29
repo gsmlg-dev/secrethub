@@ -78,6 +78,19 @@ defmodule SecretHub.Agent.EndpointManagerTest do
   # ------------------------------------------------------------------
   # 2. get_next_endpoint/0 — round-robin selection
   # ------------------------------------------------------------------
+  test "caps endpoint backoff throughout a long outage and recovers on success" do
+    pid = start_manager()
+    endpoint = hd(@endpoints)
+    :sys.replace_state(pid, &put_in(&1.endpoint_status[endpoint].consecutive_failures, 1_100))
+    EndpointManager.report_failure(endpoint)
+    status = EndpointManager.get_health_status() |> Enum.find(&(&1.url == endpoint))
+    assert DateTime.diff(status.backoff_until, status.last_failure) == 300
+    EndpointManager.report_success(endpoint)
+    recovered = EndpointManager.get_health_status() |> Enum.find(&(&1.url == endpoint))
+    assert recovered.consecutive_failures == 0
+    assert is_nil(recovered.backoff_until)
+  end
+
   describe "get_next_endpoint/0" do
     test "returns the first endpoint on initial call" do
       start_manager()

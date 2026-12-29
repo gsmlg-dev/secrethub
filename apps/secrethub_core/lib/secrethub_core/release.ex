@@ -10,6 +10,9 @@ defmodule SecretHub.Core.Release do
       # Run all pending migrations
       bin/secrethub_core eval "SecretHub.Core.Release.migrate()"
 
+      # Read-only, strict audit key rotation and restore check
+      bin/secrethub_core eval 'SecretHub.Core.Release.verify_audit()'
+
       # Undo migrations down to and including the reviewed migration version.
       bin/secrethub_core eval 'SecretHub.Core.Release.rollback(SecretHub.Core.Repo, String.to_integer(System.fetch_env!("MIGRATION_VERSION")))'
   """
@@ -17,6 +20,8 @@ defmodule SecretHub.Core.Release do
   @app :secrethub_core
 
   def preflight, do: SecretHub.Core.Preflight.run()
+
+  def verify_audit, do: SecretHub.Core.Preflight.verify_audit()
 
   def migrate do
     load_app()

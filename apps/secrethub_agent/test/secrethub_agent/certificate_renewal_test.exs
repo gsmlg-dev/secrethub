@@ -1,7 +1,14 @@
 defmodule SecretHub.Agent.CertificateRenewalTest do
   use ExUnit.Case, async: true
 
-  alias SecretHub.Agent.{CertificateRenewal, Connection, IdentityStore, TLSIdentity}
+  alias SecretHub.Agent.{
+    CertificateRenewal,
+    Connection,
+    IdentityStore,
+    RuntimeBootstrapper,
+    TLSIdentity
+  }
+
   alias X509.Certificate.{Extension, Validity}
 
   @moduletag :tmp_dir
@@ -52,6 +59,58 @@ defmodule SecretHub.Agent.CertificateRenewalTest do
 
     assert {:error, :certificate_expired} =
              CertificateRenewal.decision(dir, material, DateTime.add(now, 3_000, :second))
+  end
+
+  test "an expired original cannot start or reenroll", %{
+    tmp_dir: dir,
+    now: now,
+    ca: ca,
+    ca_key: ca_key
+  } do
+    {:ok, old} = IdentityStore.load(dir)
+    {:ok, key} = X509.PrivateKey.from_pem(old.private_key_pem)
+    expired = issue(X509.PublicKey.derive(key), ca, ca_key, now, -4_000, -10)
+    pem = X509.Certificate.to_pem(expired)
+    File.write!(Path.join(dir, "agent-cert.pem"), pem)
+    assert {:error, :certificate_expired} = RuntimeBootstrapper.plan_start(dir)
+    assert {:error, :identity_already_exists} = IdentityStore.require_fresh(dir)
+    assert File.read!(Path.join(dir, "agent-key.pem")) == old.private_key_pem
+  end
+
+  test "invalid renewal key and attempts to override auth policy are rejected", %{
+    tmp_dir: dir,
+    now: now,
+    ca: ca,
+    ca_key: ca_key
+  } do
+    {:ok, old} = IdentityStore.load(dir)
+
+    assert {:ok, _renewed} =
+             CertificateRenewal.renew(dir, old, fn csr ->
+               {:ok, parsed} = X509.CSR.from_pem(csr)
+               cert = issue(X509.CSR.public_key(parsed), ca, ca_key, now, -300, 2_000)
+               {:ok, %{"certificate_pem" => X509.Certificate.to_pem(cert)}}
+             end)
+
+    assert {:ok, 2} = IdentityStore.persist_minimum_uds_auth_version(dir, 2)
+    path = Path.join(dir, "agent-certificate-renewal.json")
+    journal = Jason.decode!(File.read!(path))
+
+    for invalid <- [
+          Map.put(journal, "private_key_pem", old.private_key_pem),
+          Map.put(journal, "csr_pem", "not-a-request"),
+          put_in(journal, ["metadata", "minimum_uds_auth_version"], 1),
+          put_in(journal, ["metadata", "agent_id"], "another-agent"),
+          put_in(journal, ["metadata", "certificate_fingerprint"], "stale")
+        ] do
+      File.write!(path, Jason.encode!(invalid))
+      assert {:error, :invalid_certificate_renewal_state} = RuntimeBootstrapper.plan_start(dir)
+      assert File.read!(Path.join(dir, "agent-key.pem")) == old.private_key_pem
+    end
+
+    File.write!(path, Jason.encode!(journal))
+    assert {:ok, :ready_for_runtime, material} = RuntimeBootstrapper.plan_start(dir)
+    assert material.identity["minimum_uds_auth_version"] == 2
   end
 
   test "retains the old material on an invalid issuance reply and reuses the exact CSR",
@@ -112,6 +171,7 @@ defmodule SecretHub.Agent.CertificateRenewalTest do
     File.write!(Path.join(dir, "agent-cert.pem"), renewed.certificate_pem)
     assert {:ok, %{private_key_pem: key}} = IdentityStore.load(dir)
     assert key == renewed.private_key_pem
+    assert {:ok, :ready_for_runtime, _} = RuntimeBootstrapper.plan_start(dir)
 
     assert :ok = IdentityStore.confirm_renewal(dir, renewed.certificate_pem)
     refute IdentityStore.renewal_candidate?(dir, renewed.certificate_pem)
@@ -169,8 +229,18 @@ defmodule SecretHub.Agent.CertificateRenewalTest do
     expired = issue(X509.CSR.public_key(csr), ca, ca_key, now, -4_000, -10)
     expired_pem = X509.Certificate.to_pem(expired)
 
+    {:ok, parsed} = SecretHub.Shared.Schemas.Certificate.from_pem(expired_pem)
+
     assert {:ok, replacement} =
-             IdentityStore.save_renewal(dir, old, request.csr_pem, expired_pem, %{})
+             IdentityStore.save_renewal(
+               dir,
+               old,
+               request.csr_pem,
+               expired_pem,
+               CertificateRenewal.metadata(parsed)
+             )
+
+    assert {:ok, :ready_for_runtime, ^replacement} = RuntimeBootstrapper.plan_start(dir)
 
     {:ok, replacement_key} = X509.PrivateKey.from_pem(replacement.private_key_pem)
 

@@ -23,6 +23,9 @@ defmodule SecretHub.Core.Audit.SigningKeys do
       not valid_signing_secret?(secret) ->
         {:error, :invalid_audit_signing_key}
 
+      conflicting_key?(config, id, secret) ->
+        {:error, :conflicting_audit_key_id}
+
       true ->
         {:ok, %{id: id, secret: secret, version: 2}}
     end
@@ -49,6 +52,16 @@ defmodule SecretHub.Core.Audit.SigningKeys do
     case active(config) do
       {:ok, %{id: nil, secret: secret}} -> {:ok, secret}
       _ -> {:error, :unknown_audit_key}
+    end
+  end
+
+  # A single ID must never silently select two different keys. Keep an
+  # identical entry valid while an operator stages or rolls back a rotation.
+  defp conflicting_key?(config, id, secret) do
+    case Keyword.get(config, :audit_hmac_verification_keys, %{}) do
+      %{^id => historical} -> historical != secret
+      keys when is_map(keys) -> false
+      _ -> true
     end
   end
 

@@ -40,8 +40,7 @@ defmodule SecretHub.Agent.RuntimeBootstrapperTest do
       "enrollment_core_url" => "https://enrolled-core.example"
     }
 
-    assert :ok = IdentityStore.write(state_dir, material)
-    assert :ok = File.write(Path.join(state_dir, "pending.json"), Jason.encode!(pending))
+    assert :ok = IdentityStore.write_enrollment(state_dir, pending, material)
 
     assert {:ok, :ready_for_runtime, %IdentityStore{}, ^pending} =
              RuntimeBootstrapper.plan_start(state_dir)
@@ -65,8 +64,7 @@ defmodule SecretHub.Agent.RuntimeBootstrapperTest do
       "enrollment_core_url" => "https://enrolled-core.example"
     }
 
-    assert :ok = IdentityStore.write(state_dir, material)
-    assert :ok = File.write(Path.join(state_dir, "pending.json"), Jason.encode!(pending))
+    assert :ok = IdentityStore.write_enrollment(state_dir, pending, material)
 
     assert {:noreply, state} =
              RuntimeBootstrapper.handle_continue(:start_runtime, %RuntimeBootstrapper{
@@ -75,6 +73,15 @@ defmodule SecretHub.Agent.RuntimeBootstrapperTest do
              })
 
     assert state.pending_finalization.core_url == "https://enrolled-core.example"
+  end
+
+  test "loss of the entire mount during runtime retry never starts a new enrollment", %{
+    tmp_dir: dir
+  } do
+    state = %RuntimeBootstrapper{state_dir: dir}
+
+    assert {:stop, :invalid_trusted_material, ^state} =
+             RuntimeBootstrapper.handle_info(:start_runtime_retry, state)
   end
 
   test "plan_start returns needs enrollment when trusted identity is missing", %{tmp_dir: tmp_dir} do
@@ -121,7 +128,7 @@ defmodule SecretHub.Agent.RuntimeBootstrapperTest do
   end
 
   test "builds trusted runtime options from loaded material" do
-    private_key_pem = private_key_pem()
+    private_key_pem = valid_material().private_key_pem
 
     connect_info = %{
       "trusted_websocket_endpoint" => "wss://core.example/agent/socket/websocket",
@@ -250,7 +257,7 @@ defmodule SecretHub.Agent.RuntimeBootstrapperTest do
         pending: pending,
         timer: timer,
         phase: :waiting_for_runtime,
-        retry_count: 0
+        retry_count: 1_100
       }
     }
 
@@ -261,7 +268,8 @@ defmodule SecretHub.Agent.RuntimeBootstrapperTest do
              )
 
     assert retry_state.pending_finalization.phase == :finalize_success_retry
-    assert retry_state.pending_finalization.retry_count == 1
+    assert retry_state.pending_finalization.retry_count == 1_101
+    assert Process.read_timer(retry_state.pending_finalization.timer) in 55_000..60_000
     assert File.exists?(Path.join(state_dir, "pending.json"))
 
     assert {:noreply, finalized_state} =
@@ -271,50 +279,87 @@ defmodule SecretHub.Agent.RuntimeBootstrapperTest do
     refute File.exists?(Path.join(state_dir, "pending.json"))
   end
 
-  test "trusted runtime start failure keeps pending token and schedules retry", %{
-    tmp_dir: tmp_dir
+  test "a malformed private key blocks restart without deleting pending state", %{tmp_dir: dir} do
+    pending = %{"enrollment_id" => "enrollment-1", "pending_token" => "pending-token"}
+    material = %{valid_material() | private_key_pem: "not a private key"}
+    assert :ok = IdentityStore.write_enrollment(dir, pending, material)
+    state = %RuntimeBootstrapper{state_dir: dir}
+
+    assert {:stop, :invalid_trusted_material, ^state} =
+             RuntimeBootstrapper.handle_continue(:start_runtime, state)
+
+    assert File.read!(Path.join(dir, "agent-key.pem")) == material.private_key_pem
+    assert Jason.decode!(File.read!(Path.join(dir, "pending.json"))) == pending
+  end
+
+  test "partial state appearing during an outage blocks automatic retries and writes", %{
+    tmp_dir: dir
   } do
-    SecretHub.Agent.HTTPTest.verify_on_exit!()
+    path = Path.join(dir, "agent-key.pem")
+    File.write!(path, "surviving key")
+    state = %RuntimeBootstrapper{state_dir: dir}
 
-    state_dir = Path.join(tmp_dir, "agent-state")
+    assert {:stop, :invalid_trusted_material, ^state} =
+             RuntimeBootstrapper.handle_info(:enrollment_retry, state)
 
-    pending = %{
-      "enrollment_id" => "enrollment-1",
-      "pending_token" => "pending-token",
-      "enrollment_core_url" => "https://core.example:4664"
-    }
+    assert {:error, :invalid_trusted_material} =
+             SecretHub.Agent.Enrollment.enroll(storage_dir: dir, core_url: "https://core.example")
 
-    material =
-      valid_material(%{
-        "trusted_websocket_endpoint" => "wss://127.0.0.1:1",
-        "expected_core_server_name" => "localhost",
-        "connect_timeout_ms" => 10_000
-      })
-      |> Map.put(:private_key_pem, "not a private key")
+    assert {:error, :invalid_trusted_material} =
+             IdentityStore.write_enrollment(dir, %{}, valid_material())
 
-    assert :ok = IdentityStore.write(state_dir, material)
-    assert :ok = File.write(Path.join(state_dir, "pending.json"), Jason.encode!(pending))
+    assert File.ls!(dir) == ["agent-key.pem"]
+    assert File.read!(path) == "surviving key"
+  end
 
-    Application.put_env(:secrethub_agent, :enrollment_http_options,
-      transport: SecretHub.Agent.HTTPTest.transport(__MODULE__)
-    )
+  test "startup rejects mismatched keys, CA, identity metadata and endpoints", %{tmp_dir: dir} do
+    original = valid_material()
+    unrelated = valid_material()
 
-    on_exit(fn ->
-      Application.delete_env(:secrethub_agent, :enrollment_http_options)
-    end)
+    for material <- [
+          %{original | private_key_pem: unrelated.private_key_pem},
+          %{original | ca_chain_pem: unrelated.ca_chain_pem},
+          put_in(original, [:identity, "agent_id"], "another-agent"),
+          put_in(original, [:identity, "certificate_fingerprint"], "stale"),
+          put_in(original, [:identity, "certificate_serial"], "invalid"),
+          %{original | connect_info: %{}},
+          put_in(
+            original,
+            [:connect_info, "trusted_websocket_endpoint"],
+            "ws://untrusted.example"
+          ),
+          put_in(original, [:connect_info, "expected_core_server_name"], [])
+        ] do
+      corrupt_dir = Path.join(dir, Integer.to_string(System.unique_integer([:positive])))
+      assert :ok = IdentityStore.write(corrupt_dir, material)
+      assert {:error, :invalid_trusted_material} = RuntimeBootstrapper.plan_start(corrupt_dir)
 
-    assert {:noreply, retry_state} =
-             RuntimeBootstrapper.handle_continue(:start_runtime, %RuntimeBootstrapper{
-               core_url: "https://fallback-core.example",
-               state_dir: state_dir
-             })
+      assert {:error, :identity_already_exists} =
+               IdentityStore.write_enrollment(corrupt_dir, %{}, original)
+    end
+  end
 
-    assert retry_state.runtime_pid == nil
-    assert retry_state.pending_finalization.phase == :runtime_start_retry
-    assert retry_state.pending_finalization.retry_count == 1
-    assert File.exists?(Path.join(state_dir, "pending.json"))
+  test "pending finalization is private, well formed and bound to the persisted enrollment", %{
+    tmp_dir: dir
+  } do
+    pending = %{"enrollment_id" => "enrollment-1", "pending_token" => "private-token"}
+    assert :ok = IdentityStore.write_enrollment(dir, pending, valid_material())
+    path = Path.join(dir, "pending.json")
+    File.chmod!(path, 0o644)
+    assert {:error, :invalid_pending_token} = RuntimeBootstrapper.plan_start(dir)
+    File.chmod!(path, 0o600)
 
-    Process.cancel_timer(retry_state.pending_finalization.timer)
+    for body <- [
+          "private-token",
+          Jason.encode!([]),
+          Jason.encode!(Map.put(pending, "enrollment_id", "other")),
+          Jason.encode!(Map.put(pending, "pending_token", nil)),
+          Jason.encode!(Map.put(pending, "enrollment_core_url", []))
+        ] do
+      File.write!(path, body)
+      assert {:error, :invalid_pending_token} = RuntimeBootstrapper.plan_start(dir)
+      assert File.read!(path) == body
+    end
   end
 
   test "runtime accept timeout keeps trusted material and reschedules", %{tmp_dir: tmp_dir} do
@@ -448,37 +493,7 @@ defmodule SecretHub.Agent.RuntimeBootstrapperTest do
            "trusted_websocket_endpoint" => "wss://core.example/agent/socket/websocket"
          }
        ) do
-    {private_key_pem, certificate_pem} = certificate_material()
-
-    %{
-      agent_id: "agent-1",
-      certificate_pem: certificate_pem,
-      private_key_pem: private_key_pem,
-      ca_chain_pem: certificate_pem,
-      connect_info: connect_info,
-      identity: %{
-        "agent_id" => "agent-1",
-        "enrollment_id" => "enrollment-1",
-        "certificate_fingerprint" => "SHA256:certificate"
-      }
-    }
-  end
-
-  defp private_key_pem do
-    {private_key_pem, _certificate_pem} = certificate_material()
-    private_key_pem
-  end
-
-  defp certificate_material do
-    private_key = :public_key.generate_key({:rsa, 2048, 65_537})
-    private_key_pem = X509.PrivateKey.to_pem(private_key, wrap: true)
-
-    certificate_pem =
-      private_key
-      |> X509.Certificate.self_signed("/CN=agent-1")
-      |> X509.Certificate.to_pem()
-
-    {private_key_pem, certificate_pem}
+    SecretHub.Agent.TestIdentity.material("agent-1", connect_info)
   end
 
   defp test_host_key(tmp_dir) do

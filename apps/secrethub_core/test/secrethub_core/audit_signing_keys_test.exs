@@ -15,6 +15,16 @@ defmodule SecretHub.Core.AuditSigningKeysTest do
     end
   end
 
+  test "a staged key ID must agree with the active key" do
+    key = <<19::256>>
+    config = [env: :prod, audit_hmac_key_id: "active", audit_hmac_secret: key]
+    same = Keyword.put(config, :audit_hmac_verification_keys, %{"active" => key})
+    conflict = Keyword.put(config, :audit_hmac_verification_keys, %{"active" => <<20::256>>})
+    assert {:ok, %{version: 2}} = SigningKeys.active(same)
+    assert {:error, :conflicting_audit_key_id} = SigningKeys.active(conflict)
+    assert {:error, :unknown_audit_key} = SigningKeys.verification_key(conflict, "active", 2)
+  end
+
   test "runtime active keys and historical keys are independent of hash versions" do
     first = <<1::256>>
     second = <<2::256>>

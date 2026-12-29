@@ -724,73 +724,32 @@ Access: https://secrethub.company.com/admin/performance
 
 ## Backup & Recovery
 
-### Backup Schedule
+Follow the [database recovery rehearsal](testing/disaster-recovery-procedures.md)
+and [launch operations runbook](security/launch-operations.md#backup-and-full-restore).
+Record the actual backup schedule, independently held key material, destination,
+retention policy and last verified restore for this installation.
 
-| Data | Frequency | Retention | Location |
-|------|-----------|-----------|----------|
-| **Database Full** | Daily | 30 days | S3 + RDS Snapshots |
-| **Audit Logs** | Weekly | 7 years | S3 Glacier |
-| **Configuration** | On Change | 90 days | Git + S3 |
-| **Unseal Keys** | N/A | Permanent | HSM/KMS |
+### Database backup
 
-### Backup Procedures
+Use the matching PostgreSQL clients, private `DATABASE_URL_FILE`, a protected
+`BACKUP_DIR` and the nonsecret deployment and recovery references documented in
+the rehearsal guide. Run `scripts/backup-database.sh`. Retain the versioned
+manifest and database archive together. Keep Vault recovery shares and
+historical audit verification keys in their independent recovery systems.
 
-#### Database Backup
+### Restore from backup
 
-```bash
-#!/bin/bash
-# daily-backup.sh
+Choose an authenticated backup source and a newly provisioned, isolated,
+empty database with no other clients. Set `RESTORE_DATABASE_URL_FILE` to a
+private runtime file for this target. Pass the exact manifest path to
+`scripts/restore-database.sh`. Never run an unreviewed SQL dump against a
+live database or put a connection URL on the command line.
 
-BACKUP_DIR="/var/backups/secrethub"
-DATE=$(date +%Y%m%d)
-
-# Backup database
-pg_dump $DATABASE_URL | gzip > $BACKUP_DIR/db-$DATE.sql.gz
-
-# Upload to S3
-aws s3 cp $BACKUP_DIR/db-$DATE.sql.gz \
-  s3://secrethub-backups/daily/
-
-# Keep local backups for 7 days
-find $BACKUP_DIR -name "db-*.sql.gz" -mtime +7 -delete
-
-# Verify backup
-if aws s3 ls s3://secrethub-backups/daily/db-$DATE.sql.gz; then
-  echo "Backup successful: db-$DATE.sql.gz"
-else
-  echo "ERROR: Backup failed!"
-  exit 1
-fi
-```
-
-### Recovery Procedures
-
-#### Restore from Backup
-
-```bash
-# 1. Download backup from S3
-aws s3 cp s3://secrethub-backups/daily/db-20251103.sql.gz .
-
-# 2. Stop Core instances
-for host in core-1 core-2 core-3; do
-  ssh $host "sudo systemctl stop secrethub-core"
-done
-
-# 3. Restore database
-gunzip db-20251103.sql.gz
-psql $DATABASE_URL < db-20251103.sql
-
-# 4. Verify restoration
-psql $DATABASE_URL -c "SELECT COUNT(*) FROM secrets;"
-
-# 5. Start Core instances
-for host in core-1 core-2 core-3; do
-  ssh $host "sudo systemctl start secrethub-core"
-done
-
-# 6. Verify system health
-curl https://secrethub.company.com/v1/sys/health
-```
+Keep production traffic blocked until application checks pass. Verify the
+expected Vault identity, original shares, old ciphertext, historical signatures,
+Agent identity and the latest authorization and revocation evidence. A database
+restore report alone does not authorize reopening. If evidence is incomplete,
+preserve the isolated copy and keep issuance and publication on hold.
 
 ---
 

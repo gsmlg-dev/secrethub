@@ -49,6 +49,64 @@ defmodule SecretHub.Agent.IdentityStoreTest do
     assert {:error, :missing_trusted_material} = IdentityStore.load(tmp_dir)
   end
 
+  test "incomplete and orphan state cannot be mistaken for a first boot", %{tmp_dir: dir} do
+    for name <- ~w(agent-cert.pem agent-key.pem ca-chain.pem connect-info.json identity.json
+                    pending.json agent-certificate-renewal.json renew-certificate) do
+      path = Path.join(dir, name)
+      File.write!(path, "keep-me")
+      assert {:error, :invalid_trusted_material} = IdentityStore.load(dir)
+      assert {:error, :invalid_trusted_material} = IdentityStore.write(dir, valid_material())
+      assert File.ls!(dir) == [name]
+      assert File.read!(path) == "keep-me"
+      File.rm!(path)
+    end
+  end
+
+  test "symlinks including dangling links are refused on load and enrollment", %{tmp_dir: dir} do
+    path = Path.join(dir, "agent-key.pem")
+    target = Path.join(dir, "outside")
+    :ok = File.ln_s(target, path)
+    assert {:error, :invalid_trusted_material} = IdentityStore.load(dir)
+
+    assert {:error, :invalid_trusted_material} =
+             IdentityStore.write_enrollment(dir, %{}, valid_material())
+
+    refute File.exists?(target)
+
+    File.rm!(path)
+    assert :ok = IdentityStore.write(dir, valid_material())
+    File.rename!(path, target)
+    :ok = File.ln_s(target, path)
+    assert {:error, :invalid_trusted_material} = IdentityStore.load(dir)
+    assert {:error, :invalid_trusted_material} = IdentityStore.write(dir, valid_material())
+    assert File.read_link!(path) == target
+    assert File.read!(target) == valid_material().private_key_pem
+  end
+
+  test "invalid identities return a bounded reason and cannot be overwritten", %{tmp_dir: dir} do
+    assert :ok = IdentityStore.write(dir, valid_material())
+    path = Path.join(dir, "identity.json")
+
+    for body <- ["", "{sensitive", "[]", "{}", ~s({"agent_id":""}), ~s({"agent_id":1})] do
+      File.write!(path, body)
+      assert {:error, :invalid_trusted_material} = IdentityStore.load(dir)
+      assert {:error, :invalid_trusted_material} = IdentityStore.write(dir, valid_material())
+      assert File.read!(path) == body
+    end
+  end
+
+  test "a second enrollment cannot replace a completed identity", %{tmp_dir: dir} do
+    assert :ok = IdentityStore.write(dir, valid_material())
+    replacement = %{valid_material() | private_key_pem: "another-key"}
+    assert {:error, :identity_already_exists} = IdentityStore.write(dir, replacement)
+
+    assert {:error, :identity_already_exists} =
+             IdentityStore.write_enrollment(dir, %{}, replacement)
+
+    refute File.exists?(Path.join(dir, "pending.json"))
+    assert File.read!(Path.join(dir, "agent-key.pem")) == valid_material().private_key_pem
+  end
+
   test "load rejects a non-object connect-info file", %{tmp_dir: tmp_dir} do
     state_dir = Path.join(tmp_dir, "agent-state")
     assert :ok = IdentityStore.write(state_dir, valid_material())

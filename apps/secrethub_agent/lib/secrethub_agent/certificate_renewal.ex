@@ -17,6 +17,62 @@ defmodule SecretHub.Agent.CertificateRenewal do
     end
   end
 
+  @doc false
+  def validate_persisted(state_dir, material) do
+    case validate_leaf(material) do
+      {:error, :certificate_expired} ->
+        # Connection probes the original after an interrupted rotation if the
+        # replacement has expired. Require a usable original before startup.
+        case IdentityStore.previous_for_renewal(state_dir, material.certificate_pem) do
+          {:ok, original} -> validate_leaf(original)
+          _ -> {:error, :certificate_expired}
+        end
+
+      result ->
+        result
+    end
+  end
+
+  defp validate_leaf(material) do
+    with [{:Certificate, der, :not_encrypted}] <-
+           :public_key.pem_decode(material.certificate_pem),
+         {:ok, leaf} <- X509.Certificate.from_der(der),
+         {:ok, key} <- X509.PrivateKey.from_pem(material.private_key_pem),
+         true <- X509.Certificate.public_key(leaf) == X509.PublicKey.derive(key),
+         true <- agent_leaf?(leaf, material.agent_id),
+         {:ok, parsed} <- Certificate.from_pem(material.certificate_pem),
+         true <- metadata_matches?(material.identity, parsed) do
+      cond do
+        DateTime.compare(parsed.valid_until, DateTime.utc_now()) != :gt ->
+          {:error, :certificate_expired}
+
+        trusted_issuer?(material.ca_chain_pem, der) ->
+          :ok
+
+        true ->
+          {:error, :invalid_trusted_material}
+      end
+    else
+      _ -> {:error, :invalid_trusted_material}
+    end
+  rescue
+    _ -> {:error, :invalid_trusted_material}
+  end
+
+  defp metadata_matches?(identity, certificate) do
+    expected = metadata(certificate)
+    Map.take(identity, Map.keys(expected)) == Map.take(expected, Map.keys(identity))
+  end
+
+  @doc false
+  def metadata(cert) do
+    %{
+      "certificate_fingerprint" => cert.fingerprint,
+      "certificate_serial" => cert.serial_number,
+      "valid_until" => DateTime.to_iso8601(cert.valid_until)
+    }
+  end
+
   def decision(state_dir, %IdentityStore{} = material, now \\ DateTime.utc_now()) do
     case Certificate.from_pem(material.certificate_pem) do
       {:ok, %{valid_from: %DateTime{} = from, valid_until: %DateTime{} = until} = cert} ->
@@ -91,12 +147,7 @@ defmodule SecretHub.Agent.CertificateRenewal do
          {:ok, before} <- Certificate.from_pem(material.certificate_pem),
          {:ok, updated} <- Certificate.from_pem(pem),
          true <- fresh_lifetime?(updated, before) do
-      {:ok, pem,
-       %{
-         "certificate_fingerprint" => updated.fingerprint,
-         "certificate_serial" => updated.serial_number,
-         "valid_until" => DateTime.to_iso8601(updated.valid_until)
-       }}
+      {:ok, pem, metadata(updated)}
     else
       _ -> {:error, :invalid_renewed_certificate}
     end
@@ -117,15 +168,30 @@ defmodule SecretHub.Agent.CertificateRenewal do
     do: DateTime.add(from, div(DateTime.diff(until, from) * 7 + 9, 10), :second)
 
   defp matching_identity?(current, replacement, agent_id) do
-    X509.Certificate.subject(replacement, "CN") == [agent_id] and
-      X509.Certificate.subject(replacement, "O") == ["SecretHub Agents"] and
+    agent_leaf?(replacement, agent_id) and
       same_extension?(current, replacement, :subject_alt_name) and
       same_extension?(current, replacement, :basic_constraints) and
-      same_extension?(current, replacement, :key_usage) and
+      same_extension?(current, replacement, :key_usage)
+  end
+
+  defp agent_leaf?(replacement, agent_id) do
+    X509.Certificate.subject(replacement, "CN") == [agent_id] and
+      X509.Certificate.subject(replacement, "O") == ["SecretHub Agents"] and
+      agent_san?(replacement, agent_id) and
       match?(
         {:Extension, _, _, [@client_auth]},
         X509.Certificate.extension(replacement, :ext_key_usage)
       )
+  end
+
+  defp agent_san?(leaf, agent_id) do
+    case X509.Certificate.extension(leaf, :subject_alt_name) do
+      {:Extension, _, _, names} ->
+        {:uniformResourceIdentifier, to_charlist("urn:secrethub:agent:#{agent_id}")} in names
+
+      _ ->
+        false
+    end
   end
 
   defp same_extension?(current, replacement, type),

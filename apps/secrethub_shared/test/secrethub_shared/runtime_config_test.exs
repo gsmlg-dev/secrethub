@@ -54,6 +54,17 @@ defmodule SecretHub.Shared.RuntimeConfigTest do
     end
   end
 
+  test "duplicate verification IDs cannot silently replace historical material" do
+    for input <- [
+          ~s({"old":"YQ==","old":"Yg=="}),
+          ~S({"old":"YQ==","o\u006cd":"YQ=="})
+        ] do
+      assert_raise ArgumentError, "AUDIT_HMAC_VERIFICATION_KEYS: invalid_keyring", fn ->
+        RuntimeConfig.verification_keys!(input)
+      end
+    end
+  end
+
   test "management origins require exact HTTPS origins without wildcard hosts or URL extras" do
     assert URI.to_string(RuntimeConfig.https_origin!("ORIGIN", "https://admin.example:8443/")) ==
              "https://admin.example:8443"

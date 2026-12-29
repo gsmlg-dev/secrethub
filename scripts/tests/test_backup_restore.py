@@ -33,10 +33,18 @@ import json, os, pathlib, sys
 name = pathlib.Path(sys.argv[0]).name
 with open(os.environ["FAKE_EVENTS"], "a") as events: events.write(name + "\\n")
 args = sys.argv[1:]
+for key in ("DATABASE_URL", "RESTORE_DATABASE_URL", "DATABASE_URL_FILE", "RESTORE_DATABASE_URL_FILE",
+            "PGHOSTADDR", "PGSERVICE", "AUDIT_HMAC_KEY", "SECRET_KEY_BASE"):
+    assert key not in os.environ
+assert "private-db-password" not in repr(args)
 if "--version" in args:
     print(name + " (PostgreSQL) " + os.environ.get("FAKE_CLIENT_VERSION", "16.14")); sys.exit(0)
-if name == "aws": sys.exit(0 if os.environ.get("FAKE_AWS_OK") == "1" else 91)
+if name == "aws":
+    assert "PGPASSWORD" not in os.environ
+    sys.exit(0 if os.environ.get("FAKE_AWS_OK") == "1" else 91)
 if name == "pg_dump":
+    assert os.environ["PGDATABASE"] == "fixture"
+    assert os.environ["PGPASSWORD"] == "private-db-password"
     output = next((a.split("=", 1)[1] for a in args if a.startswith("--file=")), None)
     if output is None and "--file" in args: output = args[args.index("--file") + 1]
     if output:
@@ -46,14 +54,27 @@ elif name == "pg_restore":
     if "--list" in args: print("fixture archive")
     else:
         output = next((a.split("=", 1)[1] for a in args if a.startswith("--file=")), None)
-        if output: pathlib.Path(output).write_text("CREATE TABLE fixture (id integer);")
+        if output == os.devnull:
+            if os.environ.get("FAKE_ARCHIVE_INVALID") == "1":
+                print("private-db-password should never be logged", file=sys.stderr)
+                sys.exit(8)
+        elif output:
+            assert "--exit-on-error" in args and "--format=custom" in args
+            assert not pathlib.Path(args[-1]).samefile(next(pathlib.Path(os.environ["BACKUP_DIR"]).glob("*.dump")))
+            pathlib.Path(output).write_text("CREATE TABLE fixture (id integer);")
         else: print("CREATE TABLE fixture (id integer);")
 elif name == "psql":
     query = args[args.index("-c") + 1] if "-c" in args else sys.stdin.read()
     if "json_build_object" in query: print(pathlib.Path(os.environ["FAKE_INVENTORY"]).read_text())
     elif "server_version_num" in query: print("160014")
-    elif os.environ.get("FAKE_TARGET_POPULATED") == "1":
-        print("private-db-password should never be logged", file=sys.stderr); sys.exit(42)
+    else:
+        assert "--single-transaction" in args and "--set=ON_ERROR_STOP=1" in args
+        guard, restore, verify = [pathlib.Path(arg.split("=", 1)[1]).read_text() for arg in args if arg.startswith("--file=")]
+        assert "empty-target restore" in guard and "CREATE TABLE fixture" in restore
+        assert "Restored inventory mismatch" in verify
+        assert os.environ["PGDATABASE"] == "target"
+        if os.environ.get("FAKE_TARGET_POPULATED") == "1":
+            print("private-db-password should never be logged", file=sys.stderr); sys.exit(42)
 '''
         for name in ["pg_dump", "pg_restore", "psql", "aws"]:
             file = self.bin / name
@@ -70,6 +91,10 @@ elif name == "psql":
                         PG_DUMP=str(self.bin / "pg_dump"), PG_RESTORE=str(self.bin / "pg_restore"), PSQL=str(self.bin / "psql"))
         self.env.pop("AWS_S3_BACKUP_BUCKET", None)
         self.env.pop("SLACK_WEBHOOK_URL", None)
+        self.env.pop("DATABASE_URL_FILE", None)
+        self.env.pop("RESTORE_DATABASE_URL_FILE", None)
+        self.env.pop("RESTORE_REPORT_DIR", None)
+        self.env.pop("BACKUP_LAST_RESTORE_REPORT", None)
 
     def run_script(self, script, *args, **extra):
         return subprocess.run([str(ROOT / "scripts" / script), *args], env=dict(self.env, **extra), text=True, capture_output=True, timeout=15)
@@ -97,6 +122,70 @@ elif name == "psql":
         result = self.run_script("restore-database.sh", str(manifest), "--yes")
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("private-db-password", result.stdout + result.stderr)
+
+    def test_private_url_files_and_isolated_subprocess_environments(self):
+        self.env.update(PGSERVICE="wrong-db", PGHOSTADDR="192.0.2.1",
+                        AUDIT_HMAC_KEY="private-audit", SECRET_KEY_BASE="private-session")
+        for name in ("DATABASE_URL", "RESTORE_DATABASE_URL"):
+            url = self.directory / name
+            url.write_text(self.env.pop(name) + "\r\n")
+            self.env[name + "_FILE"] = str(url)
+        manifest = self.backup()
+        result = self.run_script("restore-database.sh", str(manifest))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("private-db-password", result.stdout + result.stderr + manifest.read_text())
+        self.assertEqual(json.loads((manifest.parent / "latest-restore.json").read_text())["target_database"], "target")
+
+    def test_conflicting_or_malformed_database_inputs_fail_before_tool_access(self):
+        manifest = self.backup()
+        self.events.write_text("")
+        file = self.directory / "url"
+        file.write_text(self.env["RESTORE_DATABASE_URL"])
+        for extra in ({"RESTORE_DATABASE_URL_FILE": str(file)}, {"RESTORE_DATABASE_URL": "postgresql://db/one?dbname=two"},
+                      {"RESTORE_DATABASE_URL": "postgresql://db/one\npostgresql://db/two"}):
+            result = self.run_script("restore-database.sh", str(manifest), **extra)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertNotIn("private-db-password", result.stdout + result.stderr)
+        self.env.pop("RESTORE_DATABASE_URL")
+        self.env["RESTORE_DATABASE_URL_FILE"] = str(file)
+        self.assertNotEqual(self.run_script("restore-database.sh", str(manifest), "--target", file.read_text()).returncode, 0)
+        file.write_text("a" * 4097)
+        self.assertNotEqual(self.run_script("restore-database.sh", str(manifest)).returncode, 0)
+        self.assertEqual(self.events.read_text(), "")
+
+    def test_invalid_archive_does_not_replace_previous_backup(self):
+        manifest = self.backup()
+        files = {p.name: p.read_bytes() for p in manifest.parent.iterdir()}
+        result = self.run_script("backup-database.sh", FAKE_ARCHIVE_INVALID="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("private-db-password", result.stdout + result.stderr)
+        self.assertEqual({p.name: p.read_bytes() for p in manifest.parent.iterdir()}, files)
+
+    def test_incomplete_manifest_fails_before_target_access(self):
+        manifest = self.backup()
+        original = manifest.read_text()
+        self.events.write_text("")
+        for keys in (("inventory", "pki_authorities"), ("inventory", "migration_versions"), ("dump", "client_major"),
+                     ("started_at",), ("deployment", "artifact_digest"), ("external_recovery", "inventory_ref")):
+            payload = json.loads(original)
+            current = payload
+            for key in keys[:-1]:
+                current = current[key]
+            del current[keys[-1]]
+            manifest.write_text(json.dumps(payload))
+            result = self.run_script("restore-database.sh", str(manifest))
+            self.assertNotEqual(result.returncode, 0, keys)
+        self.assertEqual(self.events.read_text(), "")
+
+    def test_symlink_archive_rejected_even_if_length_and_digest_match(self):
+        manifest = self.backup()
+        archive = manifest.parent / json.loads(manifest.read_text())["dump"]["file"]
+        outside = self.directory / "outside.dump"
+        archive.rename(outside)
+        archive.symlink_to(outside)
+        self.events.write_text("")
+        self.assertNotEqual(self.run_script("restore-database.sh", str(manifest)).returncode, 0)
+        self.assertEqual(self.events.read_text(), "")
 
     def test_checksum_mismatch_is_rejected_before_target_access(self):
         manifest = self.backup()
@@ -188,6 +277,8 @@ class DatabaseRestoreIntegrationTest(unittest.TestCase):
         directory = Path(self.temp.name)
         self.env = dict(os.environ, BACKUP_DIR=str(directory), BACKUP_DEPLOYMENT_REF="isolated-test-fixture", BACKUP_ARTIFACT_DIGEST="sha256:" + "b" * 64, BACKUP_RECOVERY_INVENTORY_REF="test-material-held-outside-backup")
         self.env.pop("AWS_S3_BACKUP_BUCKET", None)
+        for key in ("DATABASE_URL_FILE", "RESTORE_DATABASE_URL_FILE", "RESTORE_REPORT_DIR", "BACKUP_LAST_RESTORE_REPORT"):
+            self.env.pop(key, None)
         from urllib.parse import quote
         base = "postgresql://" + quote(self.admin_env.get("PGUSER", "secrethub")) + "@localhost/"
         query = "?host=" + quote(self.admin_env["PGHOST"], safe="/") + "&port=" + self.admin_env.get("PGPORT", "5432")
@@ -235,6 +326,34 @@ class DatabaseRestoreIntegrationTest(unittest.TestCase):
         self.assertNotEqual(restored.returncode, 0)
         self.assertEqual(self.run_sql(self.target_env, "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public'").strip(), "0")
         self.assertFalse((self.manifest_path.parent / "latest-restore.json").exists())
+
+    def test_security_inventory_mismatch_rolls_back_import_before_commit(self):
+        self.assertEqual(self.run_script("backup-database.sh").returncode, 0)
+        manifest = json.loads(self.manifest_path.read_text())
+        manifest["inventory"]["pki_authorities"][0]["crl_number"] += 1
+        self.manifest_path.write_text(json.dumps(manifest))
+        self.assertNotEqual(self.run_script("restore-database.sh").returncode, 0)
+        self.assertEqual(self.run_sql(self.target_env, "SELECT to_regclass('public.schema_migrations') IS NULL").strip(), "t")
+        self.assertFalse((self.manifest_path.parent / "latest-restore.json").exists())
+
+    def test_truncated_dump_with_valid_toc_does_not_replace_latest(self):
+        self.assertEqual(self.run_script("backup-database.sh").returncode, 0)
+        manifest = self.manifest_path.read_bytes()
+        wrapper = self.manifest_path.parent / "incomplete-dump.py"
+        real_tool = self.env.get("PG_DUMP", "pg_dump")
+        wrapper.write_text(
+            "#!/usr/bin/env python3\nimport os, subprocess, sys\nargs = sys.argv[1:]\n"
+            + "subprocess.run([" + repr(real_tool) + "] + args, check=True)\n"
+            + "for a in args:\n"
+            + "    if a.startswith('--file='):\n"
+            + "        path = a.split('=', 1)[1]\n"
+            + "        os.truncate(path, os.path.getsize(path) - 23)\n"
+        )
+        wrapper.chmod(0o755)
+        self.env["PG_DUMP"] = str(wrapper)
+        self.assertNotEqual(self.run_script("backup-database.sh").returncode, 0)
+        self.assertEqual(self.manifest_path.read_bytes(), manifest)
+        self.assertEqual(len(list(self.manifest_path.parent.glob("*.dump"))), 1)
 
 
 if __name__ == "__main__":

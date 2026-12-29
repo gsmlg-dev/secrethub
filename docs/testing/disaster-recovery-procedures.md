@@ -62,14 +62,27 @@ role must match the reviewed runtime's intended object ownership and grants.
 
 ## Backup
 
-Supply `DATABASE_URL` through the existing protected environment mechanism. Do
-not paste credentials into commands or logs. Configure `BACKUP_DIR`,
+Prefer `DATABASE_URL_FILE` pointing to a private, regular file with a single
+PostgreSQL URL, up to 4096 bytes. The alternative is a protected `DATABASE_URL`
+environment value. Supplying both fails. Include the database in the URL path.
+The helper accepts libpq parameters for network or TLS settings and accepts
+`socket_dir` as an alias for a Unix socket directory in `host`. It ignores
+ambient PostgreSQL routing settings such as `PGSERVICE` and `PGHOSTADDR`.
+A protected `PGPASSFILE` may supply the password. The helper never prompts.
+Keep credentials out of arguments, recovery references and logs.
+
+Configure `BACKUP_DIR`,
 `BACKUP_DEPLOYMENT_REF`, an exact `BACKUP_ARTIFACT_DIGEST` of the form
 `sha256:<64 lowercase hex digits>`, and `BACKUP_RECOVERY_INVENTORY_REF`.
 
 ```bash
 scripts/backup-database.sh
 ```
+
+The backup validates the client versions and reads the complete custom
+archive through `pg_restore` before publishing it. This catches truncated
+data blocks that a table-of-contents listing can miss. A validation failure
+leaves the previous backup marker unchanged.
 
 Each successful backup creates a private `.dump` and `.manifest.json` pair and
 atomically updates `latest-backup.json`. The manifest records UTC start/finish
@@ -94,22 +107,29 @@ configuration system, with dumps and manifests retained together.
 ## Empty-target restore
 
 Keep Core and consumers offline or isolated from production traffic. Explicitly
-select a newly provisioned empty database through `RESTORE_DATABASE_URL`; the
-script never defaults the target to source `DATABASE_URL`. Select the pinned
-PostgreSQL clients and the local manifest, or an explicit S3 manifest URL:
+select a newly provisioned empty database through `RESTORE_DATABASE_URL_FILE`
+or `RESTORE_DATABASE_URL`. The script never falls back to the backup source.
+Use a private `TMPDIR` with space for a copy of the archive and the expanded
+SQL. Reserve separate space for the restored database and WAL. Select the
+pinned PostgreSQL clients and the local manifest, or an explicit S3 manifest URL.
 
 ```bash
 scripts/restore-database.sh /operator/existing/destination/backup.manifest.json
 ```
 
-The script validates the supported manifest, local filename, checksum, archive
-length, archive framing, and matching server/client major before importing. It
-requires an empty target with no other clients. Required preprovisioned extension
-objects are allowed; unrelated tables, sequences, types, routines, or schemas
-are rejected. Empty-target verification and import occur in one transaction;
-a late SQL failure rolls back imported objects. There is no schema drop,
-connection termination, verification bypass, or automatic retry that overwrites
-state. `--yes` is only a compatibility flag; verification is always enforced.
+The script validates the versioned manifest and copies the selected archive
+into a private directory. It imports only the verified bytes. Local archive
+symlinks are refused. The checksum, length, archive decode and client version
+are checked before contacting the target. The target server major must match.
+Use a trusted source because restoring a dump executes SQL from that archive.
+
+The target must be empty with no other clients. Required preprovisioned
+extension objects are allowed. Unrelated tables, sequences, types, routines,
+schemas and large objects are rejected. The target guard, import and comparison
+of the restored Vault, migration, PKI, audit and extension inventories all run
+inside a single PostgreSQL transaction. A late SQL error or inventory mismatch
+rolls back imported objects. There is no schema drop, connection termination,
+verification bypass or automatic retry. `--yes` is only a compatibility flag.
 A repeated restore to a populated target fails without replacing its contents.
 
 Restore clients receive credentials through process environment instead of
@@ -117,8 +137,7 @@ command arguments. The helper suppresses PostgreSQL diagnostics because errors
 can include connection credentials or COPY values. Logs identify the failed
 operation generically; investigate only in the protected isolated environment.
 
-After import, the script compares the restored schema/security inventory with
-the manifest. Persistent private `restore-<id>.json` and `latest-restore.json`
+After commit, persistent private `restore-<id>.json` and `latest-restore.json`
 reports record the measured database duration, backup checksum/time, and
 `status=database_restored`. They explicitly list application checks still
 required. Choose `RESTORE_REPORT_DIR` or `--report-dir` for reports when needed;
@@ -179,7 +198,8 @@ scripts/test-backup-restore.sh
 
 The real fixture clones the migrated test template into uniquely named,
 test-owned databases, adds only test data, restores to another empty fixture,
-checks inventory and opaque bytes, rejects repeated restore, and proves rollback
-on a late injected SQL failure. It removes only its own newly created fixtures.
+checks inventory and opaque bytes, rejects repeated restore and a truncated
+backup, and proves rollback on both a late SQL failure and a CRL inventory
+mismatch. It removes only its own newly created fixtures.
 No S3/bucket policy or production data is accessed. Report these checks as
 scoped database/tooling evidence; the full application gate remains separate.

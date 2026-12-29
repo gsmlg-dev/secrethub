@@ -1,7 +1,7 @@
 defmodule SecretHub.Core.AccessAuditRetentionTest do
   use ExUnit.Case, async: false
   import Ecto.Query
-  alias SecretHub.Core.{AccessAudit, Audit, Repo, RuntimeDatabaseFixture}
+  alias SecretHub.Core.{AccessAudit, Audit, Preflight, Repo, RuntimeDatabaseFixture}
   alias SecretHub.Core.AccessAudit.{Observation, Request}
   alias SecretHub.Shared.AccessAudit.Event
   alias SecretHub.Shared.Schemas.{Agent, Certificate}
@@ -64,6 +64,66 @@ defmodule SecretHub.Core.AccessAuditRetentionTest do
 
     assert {:error, :invalid_retention_policy} =
              AccessAudit.prune(enabled: true, raw_days: 30, aggregate_days: 1)
+  end
+
+  test "recovery verifies old signatures even after pruning and two key changes", ctx do
+    names = [:audit_hmac_secret, :audit_hmac_key_id, :audit_hmac_verification_keys]
+    original = Map.new(names, &{&1, Application.fetch_env(:secrethub_core, &1)})
+
+    on_exit(fn ->
+      for {name, value} <- original do
+        case value do
+          {:ok, saved} -> Application.put_env(:secrethub_core, name, saved)
+          :error -> Application.delete_env(:secrethub_core, name)
+        end
+      end
+    end)
+
+    legacy = :crypto.strong_rand_bytes(32)
+    first = :crypto.strong_rand_bytes(32)
+    second = :crypto.strong_rand_bytes(32)
+    Application.put_env(:secrethub_core, :audit_hmac_secret, legacy)
+    Application.delete_env(:secrethub_core, :audit_hmac_key_id)
+    Application.put_env(:secrethub_core, :audit_hmac_verification_keys, %{})
+
+    # A new schema can be healthy but cannot prove recovery.
+    refute Preflight.audit_checks(Repo).audit_history
+    assert {:ok, _} = AccessAudit.ingest(ctx.identity, [event(ctx, 1)])
+    age_requests(40)
+
+    Application.put_env(:secrethub_core, :audit_hmac_secret, first)
+    Application.put_env(:secrethub_core, :audit_hmac_key_id, "first")
+    Application.put_env(:secrethub_core, :audit_hmac_verification_keys, %{"legacy" => legacy})
+    assert {:ok, %{checkpoints: 1}} = AccessAudit.prune(enabled: true)
+    assert Repo.aggregate(Observation, :count) == 0
+
+    Application.put_env(:secrethub_core, :audit_hmac_key_id, "second")
+    Application.put_env(:secrethub_core, :audit_hmac_secret, second)
+    before_rotation = Audit.get_last_audit_entry()
+
+    for incomplete <- [
+          %{"legacy" => legacy},
+          %{"first" => first},
+          %{"first" => first, "legacy" => second},
+          %{"first" => second, "legacy" => legacy}
+        ] do
+      Application.put_env(:secrethub_core, :audit_hmac_verification_keys, incomplete)
+
+      assert %{audit_history: false, database_schema: true, audit_signing_key: true} =
+               Preflight.audit_checks(Repo)
+    end
+
+    Application.put_env(:secrethub_core, :audit_hmac_verification_keys, %{
+      "first" => first,
+      "legacy" => legacy
+    })
+
+    assert %{audit_history: true, database_schema: true, audit_signing_key: true} =
+             Preflight.audit_checks(Repo)
+
+    assert Audit.get_last_audit_entry() == before_rotation
+    assert {:ok, %{signing_key_id: "second"}} = Audit.log_event(%{event_type: "secret.accessed"})
+    assert Preflight.audit_checks(Repo).audit_history
   end
 
   test "manual raw expiry preserves aggregate, signed chain and non-access audit records", ctx do

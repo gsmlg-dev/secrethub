@@ -353,8 +353,8 @@ defmodule SecretHub.Agent.EndpointManager do
 
   defp calculate_backoff(consecutive_failures) do
     # Exponential backoff: 5s, 10s, 20s, 40s, ..., max 300s
-    backoff = @initial_backoff_seconds * :math.pow(2, consecutive_failures - 1)
-    min(round(backoff), @max_backoff_seconds)
+    backoff = @initial_backoff_seconds * Integer.pow(2, min(consecutive_failures - 1, 6))
+    min(backoff, @max_backoff_seconds)
   end
 
   defp perform_health_checks(state) do

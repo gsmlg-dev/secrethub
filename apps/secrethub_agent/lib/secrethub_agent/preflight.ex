@@ -2,7 +2,7 @@ defmodule SecretHub.Agent.Preflight do
   @moduledoc "Redacted checks run as the real Agent service UID. No Core DB inputs are read."
 
   import Bitwise
-  alias SecretHub.Agent.{HostKey, IdentityStore}
+  alias SecretHub.Agent.{HostKey, RuntimeBootstrapper}
 
   def checks do
     config = Application.get_all_env(:secrethub_agent)
@@ -95,21 +95,9 @@ defmodule SecretHub.Agent.Preflight do
   defp valid_identity?(nil), do: false
 
   defp valid_identity?(path) do
-    # A completely fresh directory may enroll. Any partially existing identity is blocking.
-    case IdentityStore.load(path) do
-      {:ok, _} ->
-        true
-
-      {:error, :missing_trusted_material} ->
-        Enum.all?(
-          ~w(agent-cert.pem agent-key.pem ca-chain.pem connect-info.json identity.json),
-          fn name ->
-            not File.exists?(Path.join(path, name))
-          end
-        )
-
-      _ ->
-        false
+    case RuntimeBootstrapper.plan_start(path) do
+      {:error, _} -> false
+      _ -> true
     end
   end
 end

@@ -200,16 +200,45 @@ defmodule SecretHub.Core.Audit do
   """
   @spec verify_chain() :: {:ok, :valid} | {:error, String.t()}
   def verify_chain do
-    query =
-      from(a in AuditLog,
-        order_by: [asc: a.sequence_number]
-      )
+    {:ok, result} = Repo.transaction(&verify_snapshot/0, timeout: :timer.minutes(15))
+    result
+  end
 
-    with {:ok, logs} <- Retention.chain_entries(Repo.all(query)) do
-      case logs do
-        [] -> {:ok, :valid}
-        [first | rest] -> verify_chain_start(first, rest)
+  defp verify_snapshot do
+    logs =
+      from(a in AuditLog, order_by: [asc: a.sequence_number])
+      |> Repo.stream(max_rows: 256)
+
+    with {:ok, entries} <- Retention.chain_entries(logs) do
+      case Enum.reduce_while(entries, {0, "GENESIS"}, &verify_link/2) do
+        {:error, _} = error -> error
+        _ -> {:ok, :valid}
       end
+    end
+  end
+
+  defp verify_link(log, {previous_sequence, previous_hash}) do
+    with :ok <- verify_position(log, previous_sequence, previous_hash),
+         :ok <- verify_entry(log) do
+      {:cont, {log.sequence_number, log.current_hash}}
+    else
+      error -> {:halt, error}
+    end
+  end
+
+  defp verify_position(log, sequence, hash) do
+    cond do
+      sequence == 0 and log.sequence_number != 1 ->
+        {:error, "Chain does not start at sequence 1"}
+
+      log.sequence_number != sequence + 1 ->
+        {:error, "Sequence gap detected: expected #{sequence + 1}, got #{log.sequence_number}"}
+
+      log.previous_hash != hash ->
+        {:error, "Hash chain broken at sequence #{log.sequence_number}: previous_hash mismatch"}
+
+      true ->
+        :ok
     end
   end
 
@@ -222,16 +251,6 @@ defmodule SecretHub.Core.Audit do
   @doc false
   def verify_retention_signature(%AuditLog{} = log),
     do: if(verify_signature(log), do: :ok, else: {:error, :invalid_retention_signature})
-
-  defp verify_chain_start(first, rest) do
-    if first.sequence_number != 1 do
-      {:error, "Chain does not start at sequence 1"}
-    else
-      with :ok <- verify_entry(first) do
-        verify_chain_recursive(first, rest, 1)
-      end
-    end
-  end
 
   @doc """
   Search audit logs with filters.
@@ -622,24 +641,5 @@ defmodule SecretHub.Core.Audit do
   defp verify_entry(log) do
     {:error,
      "Unsupported hash version #{inspect(log.hash_version)} at sequence #{log.sequence_number}"}
-  end
-
-  defp verify_chain_recursive(_prev, [], _expected_seq), do: {:ok, :valid}
-
-  defp verify_chain_recursive(prev, [current | rest], expected_seq) do
-    cond do
-      current.sequence_number != expected_seq + 1 ->
-        {:error,
-         "Sequence gap detected: expected #{expected_seq + 1}, got #{current.sequence_number}"}
-
-      current.previous_hash != prev.current_hash ->
-        {:error,
-         "Hash chain broken at sequence #{current.sequence_number}: previous_hash mismatch"}
-
-      true ->
-        with :ok <- verify_entry(current) do
-          verify_chain_recursive(current, rest, expected_seq + 1)
-        end
-    end
   end
 end

@@ -65,7 +65,10 @@ defmodule SecretHub.Shared.RuntimeConfig do
   def verification_keys!(nil), do: %{}
 
   def verification_keys!(encoded) do
-    with {:ok, keys} when is_map(keys) <- Jason.decode(encoded),
+    # Decoding directly to a map silently discards duplicate historical IDs.
+    with {:ok, %Jason.OrderedObject{values: keys}} <-
+           Jason.decode(encoded, objects: :ordered_objects),
+         true <- length(keys) == map_size(Map.new(keys)),
          true <-
            Enum.all?(keys, fn {id, key} ->
              is_binary(id) and Regex.match?(~r/\A[a-zA-Z0-9_.-]{1,64}\z/, id) and

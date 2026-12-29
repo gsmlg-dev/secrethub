@@ -215,29 +215,10 @@ defmodule SecretHub.Agent.ApplicationTest do
     agent_id = Keyword.get(overrides, :agent_id, "agent-test-localhost")
     endpoint = Keyword.get(overrides, :endpoint, "wss://127.0.0.1:1")
 
-    private_key = :public_key.generate_key({:rsa, 2048, 65_537})
-    private_key_pem = X509.PrivateKey.to_pem(private_key, wrap: true)
-
-    certificate_pem =
-      private_key
-      |> X509.Certificate.self_signed("/CN=#{agent_id}")
-      |> X509.Certificate.to_pem()
-
-    %{
-      agent_id: agent_id,
-      certificate_pem: certificate_pem,
-      private_key_pem: private_key_pem,
-      ca_chain_pem: certificate_pem,
-      connect_info: %{
-        "trusted_websocket_endpoint" => endpoint,
-        "expected_core_server_name" => "localhost"
-      },
-      identity: %{
-        "agent_id" => agent_id,
-        "enrollment_id" => "enrollment-test",
-        "certificate_fingerprint" => "SHA256:certificate"
-      }
-    }
+    SecretHub.Agent.TestIdentity.material(agent_id, %{
+      "trusted_websocket_endpoint" => endpoint,
+      "expected_core_server_name" => "localhost"
+    })
   end
 
   defp stop_registered_process(name) do
