@@ -1,0 +1,80 @@
+"""Validate one bounded, uninterrupted sequence of numeric observations."""
+import json
+import math
+from pathlib import Path
+import sys
+
+
+def expect(valid):
+    if not valid:
+        raise ValueError('Incomplete or inconsistent soak evidence')
+
+
+def check(path, seconds, rollback=False):
+    expect(60 <= seconds <= 259200 and path.stat().st_size <= 4 * 1024 * 1024)
+    rows = [json.loads(line) for line in path.read_text(encoding='ascii').splitlines()]
+    expect(len(rows) > 0)
+    for row in rows:
+        expect(isinstance(row, dict) and 'event' in row)
+        expect(all(type(v) in (int, float) and math.isfinite(v)
+                   for k, v in row.items() if k != 'event'))
+    names = [r['event'] for r in rows]
+    required = ['postgres_recovery', 'core_recovery', 'soak_start', 'soak_complete',
+                'fleet_before_restart', 'fleet_reconnect', 'fleet_after_restart', 'fleet_audit',
+                'backup', 'database_restored', 'restore_first_read', 'restore_verified',
+                'deployment_complete']
+    if rollback:
+        required[2:2] = ['rollback', 'upgrade']
+    expect([n for n in names if n in required] == required)
+    expect(names[-1] == 'deployment_complete' and rows[-1]['passed'] == 1)
+    by_name = {r['event']: r for r in rows}
+    if rollback:
+        expect(by_name['rollback']['seconds'] > 0 and by_name['upgrade']['seconds'] > 0)
+    for event in ('postgres_recovery', 'core_recovery', 'fleet_reconnect', 'backup', 'database_restored'):
+        expect(by_name[event]['seconds'] > 0)
+    expect(by_name['restore_verified']['seconds'] >= by_name['restore_first_read']['seconds']
+           >= by_name['database_restored']['seconds'])
+    expect(by_name['database_restored']['checked_anchors'] >= 14)
+    size = by_name['fleet_reconnect']['agents']
+    expect(2 <= size <= 8 and by_name['restore_first_read']['identities'] == size + 1)
+    measured = by_name['fleet_before_restart']['reads']
+    expect(measured >= size and measured % size == 0)
+    expect(by_name['fleet_after_restart']['reads'] == measured)
+    for event in ('fleet_before_restart', 'fleet_after_restart', 'fleet_audit'):
+        expect(by_name[event]['agents'] == size)
+    sustained = by_name.get('fleet_sustained', {}).get('reads', 0)
+    expect(by_name['fleet_audit']['confirmed_reads'] == 2 * (measured + 2 * size + sustained))
+    start, end = names.index('soak_start'), names.index('soak_complete')
+    expect(rows[start]['requested_seconds'] == seconds and end > start + 1)
+    expect(names.count('soak_sample') == end - start - 1)
+    final = rows[end]
+    expect(final['samples'] == end - start)
+    expect(final['seconds'] >= seconds and final['restarts'] >= 1)
+    expect(final['timestamp'] - rows[start]['timestamp'] >= seconds - 1)
+    timestamp = rows[start]['timestamp']
+    last = reads = restarts = 0
+    for row in rows[start + 1:end + 1]:
+        # The normal interval never exceeds five minutes. Allow one minute
+        # for normal restart overhead, but fail idle or suspended intervals.
+        expect(0 < row['seconds'] - last <= 360 and 0 <= row['timestamp'] - timestamp <= 361)
+        timestamp = row['timestamp']
+        expect(row['reads'] >= reads and row['restarts'] >= restarts)
+        if row is not final:
+            expect(row['event'] == 'soak_sample' and row['reads'] > reads)
+            expect(row['connected'] == 1 and row['ready'] == row['registry'] == row['management'] == 1)
+            for service in ('core', 'agent'):
+                expect(min(row[service + '_' + field] for field in ('rss_kib', 'threads', 'fds')) > 0)
+            expect(min(row[key] for key in ('processes', 'ports', 'tables',
+                                            'memory_bytes', 'ets_bytes')) > 0)
+        last, reads, restarts = row['seconds'], row['reads'], row['restarts']
+    expect(reads >= 3)
+    return reads
+
+
+if __name__ == '__main__':
+    try:
+        expect(len(sys.argv) == 3 or (len(sys.argv) == 4 and sys.argv[3] in ('0', '1')))
+        result = check(Path(sys.argv[1]), int(sys.argv[2]), rollback=sys.argv[3:] == ['1'])
+    except (OSError, KeyError, IndexError, ValueError, OverflowError, TypeError):
+        sys.exit('Invalid or incomplete qualification report')
+    print(f'Soak evidence checked, {result} primary reads')

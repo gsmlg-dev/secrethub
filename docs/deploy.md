@@ -12,6 +12,9 @@ password, Redis or distributed Erlang is required.
 | Agent and machine API | HTTPS and WSS on `4665` when enabled | Enrollment and machine routes enforce their own proofs. The Agent socket requires a verified Core-issued client certificate |
 | Local credentials | Agent Unix socket | Processes allowed to use that identity and its policies |
 
+Before promotion, review [production qualification](testing/production-qualification.md)
+for monitoring, recovery timings, rollback limits and continuous test evidence.
+
 ## Local Docker Compose installation
 
 Use a new checkout on a trusted Linux host with Docker Compose v2, Python 3,

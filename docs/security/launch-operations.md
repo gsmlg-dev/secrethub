@@ -130,8 +130,12 @@ may still hold the last count. Monitor missing samples independently.
 Probe management and secrets readiness separately. Each probe emits
 `secrethub.health.readiness.ready` by service and
 `secrethub.health.check.passing` by service and check. Both use 1 for success
-and 0 for failure. Probe traffic drives these events. No new database polling
-or external alert delivery is enabled. See the [Agent recovery guide](agent-recovery.md)
+and 0 for failure. The optional management-only Prometheus scrape performs
+these live probes and queries PostgreSQL. If durable key validation fails
+during an outage, plan for explicit unseal even when Core stayed up.
+See [monitoring setup and alert thresholds](../testing/production-qualification.md#monitoring)
+for the network boundary, backup checker and example dashboard. Alert delivery
+remains external. See the [Agent recovery guide](agent-recovery.md)
 and [audit key rotation guide](audit-key-rotation.md) for response procedures.
 
 | Signal | Observe | Operator action |

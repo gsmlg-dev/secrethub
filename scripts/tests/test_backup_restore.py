@@ -147,6 +147,25 @@ elif name == "psql":
         manifest.unlink()
         check(False)
 
+    def test_backup_textfile_replaces_last_good_check_on_invalid_archive(self):
+        manifest = self.backup()
+        output = self.directory / "textfile"
+        output.mkdir()
+        script = ROOT / "scripts/qualification/backup-metrics.sh"
+        for valid in (True, False):
+            if not valid:
+                manifest.unlink()
+            result = subprocess.run(["bash", str(script), str(manifest.parent), str(output)],
+                                    env=self.env, capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 0 if valid else 1)
+            target = output / "secrethub.prom"
+            self.assertEqual(list(output.iterdir()), [target])
+            self.assertEqual(target.stat().st_mode & 0o777, 0o644)
+            values = dict(line.split() for line in target.read_text().splitlines())
+            self.assertEqual(values["secrethub_backup_archive_valid"], str(int(valid)))
+            self.assertIn("secrethub_backup_check_timestamp_seconds", values)
+            self.assertEqual("secrethub_backup_finished_timestamp_seconds" in values, valid)
+
     def test_restore_requires_explicit_separate_target(self):
         manifest = self.backup()
         self.env.pop("RESTORE_DATABASE_URL")

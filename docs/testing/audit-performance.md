@@ -62,3 +62,26 @@ Each non-empty prune batch adds a signed marker. Verification throughput uses
 logical positions including checkpoints and those markers. Compare timings
 across runs on the same host, database version and storage class. This fixture
 does not measure cross-month partition changes, cold cache or disk reclamation.
+
+## Reference measurement
+
+The [Phase 4 harness](https://github.com/gsmlg-dev/secrethub/commit/56203a55800d2c8f6d87405f53d5fd3750e23a66)
+ran on disposable PostgreSQL 17.12 with two BEAM schedulers. This single-writer
+run used 50,000 signed appends and 1,000 access observations.
+
+| Operation | Observed |
+| --- | ---: |
+| Signed appends | 311.954 s, 160.28/s |
+| Core access observations | 10.499 s, 95.24/s |
+| Latest 25, p95 | 23.599 ms |
+| Latest ten by actor, p95 | 15.510 ms |
+| Historical lookup, p95 | 13.275 ms, indexed plan |
+| Verify 51,000 positions before pruning | 2.973 s |
+| Prune 1,000 raw observations in 100 batches | 2.244 s |
+| Verify 51,100 positions after pruning | 3.492 s |
+| Expire 1,000 aggregates | 0.736 s |
+| Verify 51,200 positions after expiry | 3.283 s |
+
+The final ledger retained 50,200 rows and 1,000 signed checkpoints. Hardware
+and cache state affect timing. Rerun on the deployment storage class before
+setting an alert or maintenance window from these numbers.

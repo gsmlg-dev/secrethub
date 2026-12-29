@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add [production qualification](docs/testing/production-qualification.md) for
+  concurrent Agent reads and reconnects, continuous operation, signed audit
+  retention, compatible Core rollback and timed recovery. Provide management
+  metrics, an offline backup checker, Prometheus rules and a Grafana dashboard.
+
 - Verify the restored database inventory before commit and rehearse recovery
   with real Core and Agent releases. See [database recovery](docs/testing/disaster-recovery-procedures.md).
 - Reject incomplete or invalid persisted Agent identities and cap reconnect

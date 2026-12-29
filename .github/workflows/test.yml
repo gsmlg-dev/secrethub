@@ -87,6 +87,9 @@ jobs:
           REDIS_URL: redis://localhost:6379
         run: mix test --cover --export-coverage ci
 
+      - name: Verify archive failure handling and restore transactions on isolated PostgreSQL
+        run: bash scripts/qualification/backup-fixture.sh
+
       - name: Exercise signed history search, pruning and full verification
         env:
           MIX_ENV: test

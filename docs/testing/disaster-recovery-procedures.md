@@ -20,7 +20,9 @@ a killed Core, explicit unseal, reconnects and an incomplete identity copy
 with networking disabled. A push runs a short smoke test. Manual dispatch can
 set `soak_seconds` from 60 to 7200, with a default of 1800. The driver samples
 RSS, thread and descriptor counts and reports peak changes. Its limits catch
-large regressions only. Use longer workload tests to determine capacity.
+large regressions only. The [production qualification guide](production-qualification.md)
+covers the separate continuous run, compatible rollback, two to eight additional
+Agents, simultaneous reconnects and evidence interpretation.
 
 The driver stops writers, holds the signed audit head and table digests outside
 PostgreSQL, then runs the repository backup and restore scripts against a
@@ -28,7 +30,8 @@ separate empty PostgreSQL 16 volume. It checks the stored inventory, tests
 missing and restored historical audit keys, starts sealed, uses the original
 shares, verifies old reads, issues a certificate against the original CA,
 revokes and restores a policy, and checks audit continuity under both key IDs.
-The Agent volume is copied independently from the stopped source. Secrets,
+It compares all Agent and enrollment IDs but copies only the primary Agent's
+private volume independently from the stopped source. Secrets,
 shares and private keys stay within the ephemeral fixture. These checks assume
 no post-backup changes and do not replace reconciliation of actual revocations,
 watermarks, lost writes or external trust on a live deployment.
@@ -215,10 +218,13 @@ isolated Unix socket, pinned tool paths, and an already migrated test template:
 
 ```bash
 scripts/test-backup-restore.sh
-# Set SECRET_HUB_BACKUP_TEST_ADMIN_URL, SECRET_HUB_BACKUP_TEST_TEMPLATE,
-# PG_DUMP, PG_RESTORE and PSQL to isolated fixture settings, then run again.
+# Linux, unprivileged test user, PostgreSQL binaries in PATH and test deps installed
+bash scripts/qualification/backup-fixture.sh
 ```
 
+The Test workflow uses the second command. It creates a fresh socket-only
+cluster in a private temporary directory, migrates a test template and sets
+the fixture-specific opt-in variables for the duration of the command.
 The real fixture clones the migrated test template into uniquely named,
 test-owned databases, adds only test data, restores to another empty fixture,
 checks inventory and opaque bytes, rejects repeated restore and a truncated

@@ -174,14 +174,14 @@ def archive(directory, project, image, restore=False):
             '--entrypoint', '/bin/bash', 'secrethub-recovery-tools:local', '/tools/' + script]
     if restore:
         args.append('/backup/latest-backup.json')
-    subprocess.run(args, check=True, timeout=180)
+    subprocess.run(args, check=True, timeout=1800)
 
 
 def verify(expected):
     result = subprocess.run(['./docker-dev.sh', 'compose', '-f', os.environ['SH_RECOVERY_OVERRIDE'],
                              'run', '--no-deps', '--rm', '-T', 'migrate', 'eval',
                              'SecretHub.Core.Release.verify_audit()'],
-                            capture_output=True, timeout=120)
+                            capture_output=True, timeout=960)
     reports = [json.loads(line) for line in result.stdout.splitlines() if line.startswith(b'{"')]
     require(result.returncode == (0 if expected else 1) and len(reports) == 1)
     require(reports[0]['checks']['database_schema'] and reports[0]['checks']['audit_signing_key'])
@@ -345,18 +345,25 @@ def sample(compose, service):
     return rss, threads, descriptors
 
 
+def resources(snapshot):
+    return {service.removeprefix('secrethub-') + '_' + field: value
+            for service, values in snapshot.items()
+            for field, value in zip(('rss_kib', 'threads', 'fds'), values)}
+
+
 def soak(compose, wait_for, expected, client):
     seconds = int(os.environ.get('SH_SOAK_SECONDS', '90'))
     require(60 <= seconds <= 259200)
-    start = time.monotonic()
     count = 0
     services = ['secrethub-core', 'secrethub-agent']
     baseline = {service: sample(compose, service) for service in services}
     leaf = identity(compose)
     peak = baseline.copy()
     beam = scrape(client)
+    require(min(beam['agent_expiry'], beam['server_expiry']) > time.time() + seconds)
     high = beam.copy()
-    record('soak_start', requested_seconds=seconds, **beam)
+    record('soak_start', requested_seconds=seconds, **resources(baseline), **beam)
+    start = time.monotonic()
     interval = min(300, max(15, seconds // 100))
     next_sample = start + interval
     reconnect_max = 0
@@ -378,22 +385,22 @@ def soak(compose, wait_for, expected, client):
             restarts += 1
         now = time.monotonic()
         if now >= next_sample or seconds <= 300:
+            snapshot = {service: sample(compose, service) for service in services}
             for service in services:
-                current = sample(compose, service)
-                peak[service] = tuple(map(max, zip(peak[service], current)))
+                peak[service] = tuple(map(max, zip(peak[service], snapshot[service])))
         if now >= next_sample:
             current = scrape(client)
             sample_count += 1
             for name in beam:
                 high[name] = max(high[name], current.get(name, 0))
             record('soak_sample', seconds=elapsed(start), reads=count, restarts=restarts,
-                   core_rss_peak_kib=peak['secrethub-core'][0],
-                   agent_rss_peak_kib=peak['secrethub-agent'][0], **current)
+                   **resources(snapshot), **current)
             next_sample = now + interval
         time.sleep(2)
     require(restarts >= 1 and count >= 3 and sample_count >= 2)
     record('soak_complete', seconds=elapsed(start), reads=count, restarts=restarts,
            max_restart_seconds=reconnect_max, samples=sample_count,
+           **{'peak_' + key: value for key, value in resources(peak).items()},
            **{'peak_' + key: high[key] for key in ('processes', 'ports', 'tables', 'memory_bytes', 'ets_bytes')})
     for name, budget in [('processes', 2048), ('ports', 512), ('tables', 256),
                          ('memory_bytes', 256 * 1024 * 1024), ('ets_bytes', 128 * 1024 * 1024)]:
