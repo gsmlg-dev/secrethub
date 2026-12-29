@@ -1,0 +1,46 @@
+name: Deployment
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: &deployment_paths
+      - .github/workflows/deployment.yml
+      - .dockerignore
+      - Dockerfile.*
+      - docker-*
+      - infrastructure/caddy/Caddyfile.compose
+      - scripts/deployment/**
+      - scripts/prelaunch/acceptance.py
+      - nix/tests/host-keyring-operator.exs
+      - apps/**
+      - config/**
+      - rel/**
+      - mix.*
+      - package*.json
+  pull_request:
+    branches: [main]
+    paths: *deployment_paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deployment-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  release-images:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build production images without publishing
+        run: |
+          docker build -f Dockerfile.core -t secrethub-core:local .
+          docker build -f Dockerfile.core-standalone -t secrethub-standalone:local .
+          docker build -f Dockerfile.agent -t secrethub-agent:local .
+      - name: Exercise isolated releases, Caddy mTLS, enrollment and recovery
+        run: python3 -B scripts/deployment/compose_smoke.py

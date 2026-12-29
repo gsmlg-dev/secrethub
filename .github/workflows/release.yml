@@ -102,9 +102,6 @@ jobs:
             apps/secrethub_cli/mix.exs
             apps/secrethub_sdk/mix.exs
             apps/secrethub_human/mix.exs
-            Dockerfile.core-standalone
-            apps/secrethub_core/Dockerfile
-            apps/secrethub_agent/Dockerfile
           )
 
           for file in "${version_files[@]}"; do
@@ -481,6 +478,11 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ needs.prepare-release.outputs.release_sha }}
+
+      - name: Register arm64 emulation
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3

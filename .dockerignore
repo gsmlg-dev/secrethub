@@ -1,109 +1,45 @@
-# Docker build ignore patterns
-
-# Git
-.git
-.gitignore
-.gitattributes
-
-# CI/CD
-.github
-.gitlab-ci.yml
-
-# Development tools
-.devenv
-.devenv.flake.nix
-devenv.nix
-devenv.lock
-.direnv
-.envrc
-
-# Mix artifacts
-_build/
-deps/
-erl_crash.dump
-*.ez
-mix.lock.old
-
-# Testing
-test/
-apps/*/test/
-cover/
-.coveralls
-.excoveralls
-.credo.exs
-
-# IDE
-.vscode/
-.idea/
-*.swp
-*.swo
-*~
-.elixir_ls/
-.lexical/
-
-# Documentation
-docs/
-*.md
-!README.md
-CHANGELOG*
-LICENSE*
-CONTRIBUTING*
-
-# Logs
-logs/
-log/
-*.log
-
-# Local development
-.env
-.env.*
-!.env.example
-tmp/
-temp/
-*.tmp
-
-# OS
-.DS_Store
-Thumbs.db
-
-# Node modules
-node_modules/
-npm-debug.log
-yarn-error.log
-
-# Dialyzer
-priv/plts/
-*.plt
-*.plt.hash
-
-# Release artifacts
-rel/*
+# Default deny. Do not send the checkout, .secrethub-compose, release archives,
+# enrollment material or local state to the builder or its shared cache.
+**
+!mix.exs
+!mix.lock
+!package.json
+!package-lock.json
+!config/*.exs
+!apps/*/mix.exs
+!apps/*/lib/**
+!apps/secrethub_cli/config/*.exs
+!apps/secrethub_cli/priv/completion/**
+!apps/secrethub_agent/priv/kubernetes/**
+!apps/*/priv/repo/migrations/*.exs
+!apps/secrethub_human/priv/static/human.css
+!apps/secrethub_human/priv/static/human.html
+!apps/secrethub_human/priv/static/human.js
+!apps/secrethub_web/package.json
+!apps/secrethub_web/assets/**
+!apps/secrethub_web/priv/gettext/**
+!apps/secrethub_web/priv/static/favicon.ico
+!apps/secrethub_web/priv/static/images/logo.svg
+!apps/secrethub_web/priv/static/robots.txt
 !rel/env.sh.eex
 !rel/env.bat.eex
-!rel/agent/
-releases/
-burrito_out/
+!rel/agent/overlays/config/agent.example.toml
+!rel/core/overlays/external-pki-version
+!scripts/prelaunch/static-consumer.py
 
-# Infrastructure
-infrastructure/
-terraform/
-ansible/
-k8s/
-kubernetes/
-helm/
+# Also exclude local files nested in an allowed source directory.
+**/.git
+**/.env*
+**/.npmrc
+**/node_modules
+**/_build
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
 
-# Database
-*.db
-*.sqlite
-*.sqlite3
-
-# Isolated worktrees, private runtime state, and locally installed assets
-.trees/
-**/node_modules/
-**/_build/
-**/priv/cert/
-**/priv/keys/
-*.pem
-*.key
-*.p12
-*.pfx
+# Only these pinned public roots and their metadata ship in Core.
+!apps/secrethub_core/priv/pki/PUBLIC-TRUST-NOTICE.txt
+!apps/secrethub_core/priv/pki/letsencrypt-staging-manifest.json
+!apps/secrethub_core/priv/pki/letsencrypt-stg-root-x1.pem
+!apps/secrethub_core/priv/pki/letsencrypt-stg-root-x2.pem

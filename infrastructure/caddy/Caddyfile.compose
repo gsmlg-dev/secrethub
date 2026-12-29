@@ -1,0 +1,19 @@
+{
+	admin off
+	auto_https off
+	persist_config off
+	servers {
+		strict_sni_host
+	}
+}
+
+https://localhost:8443 {
+	tls /run/secrets/server-crt /run/secrets/server-key {
+		client_auth {
+			mode require_and_verify
+			trust_pool file /run/secrets/client-ca
+		}
+	}
+
+	reverse_proxy 127.0.0.1:4664
+}

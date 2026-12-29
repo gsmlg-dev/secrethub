@@ -117,3 +117,6 @@ priv/cert/*.key
 # Local operator secrets and brainstorming artifacts
 .secrets.txt
 .superpowers/
+
+# Single-host Compose material
+/.secrethub-compose/

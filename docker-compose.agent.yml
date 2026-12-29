@@ -1,0 +1,50 @@
+# Enable only after the initialized Core has issued its runtime certificate.
+services:
+  secrethub-core:
+    environment:
+      SECRET_HUB_AGENT_ENDPOINT_SERVER: "true"
+      SECRET_HUB_AGENT_ENDPOINT_HOST: secrethub-core
+      SECRET_HUB_AGENT_ENDPOINT_PORT: "4665"
+      SECRET_HUB_AGENT_ENDPOINT_CERT_PATH: /run/secrets/runtime-crt
+      SECRET_HUB_AGENT_ENDPOINT_KEY_PATH: /run/secrets/runtime-key
+      SECRET_HUB_AGENT_ENDPOINT_CA_CERT_PATH: /run/secrets/runtime-ca
+    secrets: [runtime-crt, runtime-key, runtime-ca]
+    ports:
+      - "127.0.0.1:4665:4665"
+
+  secrethub-agent:
+    image: secrethub-agent:local
+    build:
+      context: .
+      dockerfile: Dockerfile.agent
+    pull_policy: never
+    hostname: compose-agent
+    depends_on:
+      secrethub-core:
+        condition: service_healthy
+    networks: [runtime]
+    group_add: ["${SH_FILE_GID}"]
+    environment:
+      SECRET_HUB_AGENT_CORE_URL: https://secrethub-core:4665
+      SECRET_HUB_AGENT_HOST_KEY_PATH: /run/secrets/agent-host-key
+      SECRET_HUB_AGENT_ENROLLMENT_CA_PATH: /run/secrets/runtime-ca
+    secrets: [agent-host-key, runtime-ca]
+    volumes:
+      - agent_identity:/var/lib/secrethub
+    healthcheck:
+      interval: 5s
+      timeout: 4s
+      retries: 12
+      start_period: 30s
+
+volumes:
+  agent_identity: {}
+secrets:
+  runtime-crt:
+    file: ${SH_DIR}/runtime/server.crt
+  runtime-key:
+    file: ${SH_DIR}/runtime/server.key
+  runtime-ca:
+    file: ${SH_DIR}/runtime/ca.crt
+  agent-host-key:
+    file: ${SH_DIR}/agent-host-key

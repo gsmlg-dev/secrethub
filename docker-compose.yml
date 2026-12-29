@@ -1,124 +1,109 @@
-# SecretHub Development Environment with Docker Compose
-# Runs Core, Agent, PostgreSQL, and Redis services together
-
-version: '3.8'
+# Single-host example. Use ./docker-dev.sh to select the right files and group.
+x-core: &core
+  image: secrethub-core:local
+  pull_policy: never
+  group_add: ["${SH_FILE_GID:?use ./docker-dev.sh}"]
+  environment:
+    SECRETHUB_ROLE: core
+    PHX_SERVER: "true"
+    PORT: "4664"
+    RELEASE_DISTRIBUTION: none
+    SECRET_HUB_CLUSTER_NODE_ID: compose-core
+    SECRET_HUB_MANAGEMENT_ORIGIN: https://localhost:8443
+    SECRET_HUB_MANAGEMENT_BIND_IP: 127.0.0.1
+    SECRET_HUB_ACME_ENABLED: "false"
+    DATABASE_URL_FILE: /run/secrets/database-url
+    SECRET_KEY_BASE_FILE: /run/secrets/key-base
+    AUDIT_HMAC_KEY_FILE: /run/secrets/audit-key
+    AUDIT_HMAC_KEY_ID: compose-1
+  secrets: [database-url, key-base, audit-key]
+  networks: [database]
 
 services:
-  # PostgreSQL Database
   postgres:
     image: postgres:16-alpine
-    container_name: secrethub-postgres
     environment:
-      POSTGRES_DB: secrethub_dev
       POSTGRES_USER: secrethub
-      POSTGRES_PASSWORD: secrethub_dev_password
-      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"
-    ports:
-      - "5432:5432"
+      POSTGRES_DB: secrethub
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres-password
+    secrets: [postgres-password]
     volumes:
-      - postgres_data:/var/lib/postgresql/data
-      - ./infrastructure/postgres/init:/docker-entrypoint-initdb.d
-    networks:
-      - secrethub-network
+      - core_pg16:/var/lib/postgresql/data
+    networks: [database]
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U secrethub -d secrethub_dev"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-    restart: unless-stopped
-
-  # Redis Cache
-  redis:
-    image: redis:7-alpine
-    container_name: secrethub-redis
-    ports:
-      - "6379:6379"
-    volumes:
-      - redis_data:/data
-    networks:
-      - secrethub-network
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 10s
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "secrethub", "-d", "secrethub"]
+      interval: 3s
       timeout: 3s
-      retries: 3
-    restart: unless-stopped
-    command: redis-server --appendonly yes
+      retries: 30
 
-  # SecretHub Core Service
-  secrethub-core:
-    build:
-      context: .
-      dockerfile: ./apps/secrethub_core/Dockerfile
-    container_name: secrethub-core
-    environment:
-      - MIX_ENV=dev
-      - DATABASE_URL=postgresql://secrethub:secrethub_dev_password@postgres:5432/secrethub_dev
-      - REDIS_URL=redis://redis:6379
-      - SECRET_KEY_BASE=dev-secret-key-base-change-in-production
-      - PHX_HOST=0.0.0.0
-      - PHX_PORT=4000
-      - AGENT_SOCKET_PATH=/tmp/secrethub-agent.sock
-    ports:
-      - "4000:4000"
-      - "4001:4001"  # WebSocket port for agents
-    volumes:
-      - ./logs/secrethub-core:/app/var/log
-      - agent_socket:/tmp
-    networks:
-      - secrethub-network
+  migrate:
+    <<: *core
     depends_on:
       postgres:
         condition: service_healthy
-      redis:
-        condition: service_healthy
-    restart: unless-stopped
+    command: ["eval", "SecretHub.Core.Release.migrate()"]
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:4000/health"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 60s
+      disable: true
 
-  # SecretHub Agent
-  secrethub-agent:
+  secrethub-core:
+    <<: *core
     build:
       context: .
-      dockerfile: ./apps/secrethub_agent/Dockerfile
-    container_name: secrethub-agent
-    environment:
-      - AGENT_ID=agent-dev-01
-      - CORE_URL=ws://secrethub-core:4001
-      - AGENT_SOCKET_PATH=/tmp/secrethub-agent.sock
-    volumes:
-      - agent_socket:/tmp
-      - ./configs/agent:/app/etc/certs
-    networks:
-      - secrethub-network
+      dockerfile: Dockerfile.core
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - /app/bin/secrethub_core eval 'SecretHub.Core.Release.preflight()' && exec /app/bin/secrethub_core start
+    networks: [database, runtime]
+    # Shared network namespace with Caddy. The management backend stays loopback-only.
+    ports:
+      - "127.0.0.1:8443:8443"
+    healthcheck:
+      interval: 5s
+      timeout: 4s
+      retries: 12
+      start_period: 30s
+
+  caddy:
+    image: caddy:2.11-alpine
+    network_mode: service:secrethub-core
     depends_on:
       secrethub-core:
         condition: service_healthy
-    restart: unless-stopped
-    healthcheck:
-      test: ["CMD", "test", "-S", "/app/var/log"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 30s
+        restart: true
+    user: "1003:1003"
+    group_add: ["${SH_FILE_GID}"]
+    read_only: true
+    cap_drop: [ALL]
+    tmpfs: [/tmp, /data, /config]
+    configs:
+      - source: management
+        target: /etc/caddy/Caddyfile
+    secrets: [server-crt, server-key, client-ca]
 
-# Named Volumes
-volumes:
-  postgres_data:
-    driver: local
-  redis_data:
-    driver: local
-  agent_socket:
-    driver: local
-
-# Networks
 networks:
-  secrethub-network:
-    driver: bridge
-    ipam:
-      config:
-        - subnet: 172.20.0.0/16
+  database:
+    internal: true
+  runtime: {}
+volumes:
+  core_pg16: {}
+configs:
+  management:
+    file: ./infrastructure/caddy/Caddyfile.compose
+secrets:
+  postgres-password:
+    file: ${SH_DIR}/postgres-password
+  database-url:
+    file: ${SH_DIR}/database-url
+  key-base:
+    file: ${SH_DIR}/key-base
+  audit-key:
+    file: ${SH_DIR}/audit-key
+  server-crt:
+    file: ${SH_DIR}/server.crt
+  server-key:
+    file: ${SH_DIR}/server.key
+  client-ca:
+    file: ${SH_DIR}/client-ca.crt

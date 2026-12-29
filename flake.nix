@@ -8,6 +8,15 @@
   };
 
   outputs = { self, nixpkgs, nixpkgs-intel-darwin, flake-utils }:
+    let
+      # Even an absolute string can retain context from a Nix store dependency.
+      runtimeCredentialValid = path:
+        path != null && !builtins.hasContext path
+        && builtins.match "/[^[:cntrl:]%]+" path != null
+        && !(nixpkgs.lib.hasPrefix "/nix/store/" "${path}/")
+        && !(nixpkgs.lib.any (part: builtins.elem part [ "" "." ".." ])
+          (builtins.tail (nixpkgs.lib.splitString "/" path)));
+    in
     flake-utils.lib.eachSystem [
       "x86_64-linux"
       "aarch64-linux"
@@ -73,6 +82,58 @@
             inherit pkgs;
             lockfiles = [ ./package-lock.json ./nix/tailwind-runtime.json ];
           };
+
+          # Keep OCI entrypoints and writable paths in sync with the production
+          # images. mixRelease removes its build-time cookie from the Nix store.
+          releaseImage = { role, uid, environment, extraConfig ? { } }:
+            let
+              name = "secrethub-${role}";
+              binary = "/bin/secrethub_${role}";
+              entrypoint = pkgs.writeShellScript "${name}-entrypoint" ''
+                set -eo pipefail
+                umask 077
+                RELEASE_COOKIE="$(head -c 32 /dev/urandom | base64)"
+                export RELEASE_COOKIE
+                # Older Nix image invocations supplied the full executable path.
+                if [ "$1" = "${binary}" ]; then shift; fi
+                exec ${binary} "$@"
+              '';
+            in
+            pkgs.dockerTools.buildLayeredImage {
+              inherit name;
+              tag = version;
+              contents = [
+                self.packages.${system}.${name}
+                pkgs.cacert
+                pkgs.busybox
+              ];
+              extraCommands = ''
+                mkdir -p app/tmp var/lib/secrethub var/run/secrethub
+              '' + lib.optionalString (role == "agent") ''
+                mkdir -p var/lib/secrethub/agent var/lib/secrethub/pki/client-auth
+              '';
+              fakeRootCommands = ''
+                chown -R ${uid}:${uid} app/tmp var/lib/secrethub var/run/secrethub
+                chmod -R 0700 app/tmp var/lib/secrethub var/run/secrethub
+              '';
+              config = {
+                User = "${uid}:${uid}";
+                WorkingDir = "/app";
+                Entrypoint = [ "${entrypoint}" ];
+                Cmd = [ "start" ];
+                Env = [
+                  "PATH=/bin"
+                  "HOME=/app"
+                  "LANG=C.UTF-8"
+                  "MIX_ENV=prod"
+                  "RELEASE_DISTRIBUTION=none"
+                  "ERL_CRASH_DUMP=/dev/null"
+                  "TMPDIR=/app/tmp"
+                  "RELEASE_TMP=/app/tmp"
+                  "SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
+                ] ++ environment;
+              } // extraConfig;
+            };
 
         in
         {
@@ -182,48 +243,28 @@
             default = self.packages.${system}.secrethub-core;
 
             # Docker/OCI images
-            docker-core = pkgs.dockerTools.buildImage {
-              name = "secrethub-core";
-              tag = version;
-              copyToRoot = pkgs.buildEnv {
-                name = "secrethub-core-root";
-                paths = [
-                  self.packages.${system}.secrethub-core
-                  pkgs.cacert
-                  pkgs.busybox
-                ];
-              };
-              config = {
-                Cmd = [ "/bin/secrethub_core" "start" ];
-                Env = [
-                  "PHX_SERVER=true"
-                  "LANG=C.UTF-8"
-                ];
-                ExposedPorts."4664/tcp" = { };
-              };
+            docker-core = releaseImage {
+              role = "core";
+              uid = "1001";
+              environment = [ "SECRETHUB_ROLE=core" "PHX_SERVER=true" "PORT=4664" ];
+              extraConfig.ExposedPorts."4665/tcp" = { };
             };
 
-            docker-agent = pkgs.dockerTools.buildImage {
-              name = "secrethub-agent";
-              tag = version;
-              copyToRoot = pkgs.buildEnv {
-                name = "secrethub-agent-root";
-                paths = [
-                  self.packages.${system}.secrethub-agent
-                  pkgs.cacert
-                  pkgs.busybox
-                ];
-              };
-              config = {
-                Cmd = [ "/bin/secrethub_agent" "start" ];
-                Env = [ "LANG=C.UTF-8" ];
-              };
+            docker-agent = releaseImage {
+              role = "agent";
+              uid = "1002";
+              environment = [
+                "SECRET_HUB_AGENT_STATE_DIR=/var/lib/secrethub/agent"
+                "SECRET_HUB_AGENT_SOCKET_PATH=/var/run/secrethub/agent.sock"
+                "SECRET_HUB_CLIENT_AUTH_BUNDLE_DIR=/var/lib/secrethub/pki/client-auth"
+              ];
             };
           };
 
           checks = lib.optionalAttrs pkgs.stdenv.isLinux {
             agent-module = import ./nix/tests/agent-module.nix {
               inherit nixpkgs pkgs;
+              coreModule = self.nixosModules.default;
               agentModule = self.nixosModules.agent;
             };
 
@@ -284,9 +325,87 @@
       nixosModules.default = { config, lib, pkgs, ... }:
         let
           cfg = config.services.secrethub;
+          endpoint = cfg.agentEndpoint;
+          credentialOption = description: lib.mkOption {
+            type = lib.types.nullOr lib.types.str;
+            default = null;
+            inherit description;
+          };
+          credentials = {
+            database-url = cfg.databaseUrlFile;
+            secret-key-base = cfg.secretKeyBaseFile;
+            audit-hmac-key = cfg.auditHmacKeyFile;
+          } // lib.optionalAttrs (cfg.auditHmacVerificationKeysFile != null) {
+            audit-history = cfg.auditHmacVerificationKeysFile;
+          } // lib.optionalAttrs endpoint.enable {
+            agent-cert = endpoint.certificateFile;
+            agent-key = endpoint.keyFile;
+            agent-ca = endpoint.caFile;
+          };
+          # mixRelease removes the build cookie. Distribution is disabled.
+          launch = command: ''
+            set -eo pipefail
+            RELEASE_COOKIE="$(head -c 32 /dev/urandom | base64)"
+            export RELEASE_COOKIE
+            exec ${cfg.package}/bin/secrethub_core ${command}
+          '';
+          common = name: {
+            after = [ "network-online.target" "postgresql.service" "postgresql-setup.service" ];
+            wants = [ "network-online.target" ] ++ lib.optional config.services.postgresql.enable "postgresql.service";
+            path = [ pkgs.coreutils ];
+            environment = {
+              SECRETHUB_ROLE = "core";
+              PHX_SERVER = "true";
+              PORT = toString cfg.port;
+              SECRET_HUB_MANAGEMENT_ORIGIN = cfg.managementOrigin;
+              SECRET_HUB_MANAGEMENT_BIND_IP = "127.0.0.1";
+              SECRET_HUB_TRUSTED_PROXY_IP = "127.0.0.1";
+              SECRET_HUB_CLUSTER_NODE_ID = cfg.nodeId;
+              SECRET_HUB_AGENT_ENDPOINT_SERVER = lib.boolToString endpoint.enable;
+              SECRET_HUB_AGENT_ENDPOINT_PORT = toString endpoint.port;
+              DATABASE_URL_FILE = "%d/database-url";
+              SECRET_KEY_BASE_FILE = "%d/secret-key-base";
+              AUDIT_HMAC_KEY_FILE = "%d/audit-hmac-key";
+              AUDIT_HMAC_KEY_ID = cfg.auditHmacKeyId;
+              RELEASE_DISTRIBUTION = "none";
+              RELEASE_TMP = "/run/${name}";
+              TMPDIR = "/run/${name}";
+              ERL_CRASH_DUMP = "/dev/null";
+              LANG = "C.UTF-8";
+            } // lib.optionalAttrs (cfg.auditHmacVerificationKeysFile != null) {
+              AUDIT_HMAC_VERIFICATION_KEYS_FILE = "%d/audit-history";
+            } // lib.optionalAttrs endpoint.enable {
+              SECRET_HUB_AGENT_ENDPOINT_HOST = endpoint.host;
+              SECRET_HUB_AGENT_ENDPOINT_CERT_PATH = "%d/agent-cert";
+              SECRET_HUB_AGENT_ENDPOINT_KEY_PATH = "%d/agent-key";
+              SECRET_HUB_AGENT_ENDPOINT_CA_CERT_PATH = "%d/agent-ca";
+            };
+            serviceConfig = {
+              DynamicUser = true;
+              User = "secrethub";
+              RuntimeDirectory = name;
+              RuntimeDirectoryMode = "0700";
+              WorkingDirectory = "/run/${name}";
+              UMask = "0077";
+              LimitCORE = 0;
+              LoadCredential = lib.mapAttrsToList (id: path: "${id}:${toString path}") credentials;
+            };
+          };
+          core = common "secrethub";
+          migrate = common "secrethub-migrate";
         in
         {
+          imports = [
+            (lib.mkRemovedOptionModule [ "services" "secrethub" "databaseUrl" ]
+              "Use databaseUrlFile with a quoted, absolute runtime path. Rotate the old database password.")
+          ];
+
           options.services.secrethub = {
+            autoStart = lib.mkOption {
+              type = lib.types.bool;
+              default = true;
+              description = "Start Core at boot. Disable during initial setup or a planned migration.";
+            };
             enable = lib.mkEnableOption "SecretHub Core service";
 
             package = lib.mkOption {
@@ -299,24 +418,28 @@
             port = lib.mkOption {
               type = lib.types.port;
               default = 4664;
-              description = "Port for the SecretHub web interface.";
+              description = "Loopback HTTP port behind the local operator mTLS proxy.";
             };
 
             host = lib.mkOption {
               type = lib.types.str;
               default = "localhost";
-              description = "Hostname for the SecretHub web interface.";
+              description = "External hostname used to derive the default management origin.";
             };
 
-            databaseUrl = lib.mkOption {
+            managementOrigin = lib.mkOption {
               type = lib.types.str;
-              description = "PostgreSQL connection URL.";
-              example = "postgresql://secrethub:password@localhost/secrethub_prod";
+              default = "https://${cfg.host}";
+              defaultText = lib.literalExpression "\"https://\${cfg.host}\"";
+              description = "Canonical HTTPS origin served by Caddy with mandatory operator mTLS.";
             };
-
-            secretKeyBaseFile = lib.mkOption {
-              type = lib.types.path;
-              description = "Path to file containing SECRET_KEY_BASE.";
+            databaseUrlFile = credentialOption "Absolute runtime path to the PostgreSQL URL file.";
+            secretKeyBaseFile = credentialOption "Absolute runtime path to a stable SECRET_KEY_BASE file.";
+            auditHmacKeyFile = credentialOption "Absolute runtime path to the base64 audit signing key.";
+            auditHmacVerificationKeysFile = credentialOption "Optional runtime file mapping historical key IDs to base64 keys as JSON.";
+            auditHmacKeyId = lib.mkOption {
+              type = lib.types.str;
+              description = "ID of the current audit signing key.";
             };
 
             nodeId = lib.mkOption {
@@ -328,41 +451,84 @@
             openFirewall = lib.mkOption {
               type = lib.types.bool;
               default = false;
-              description = "Whether to open the firewall port.";
+              description = "Legacy option. Management is loopback-only and this must remain false.";
+            };
+            agentEndpoint = {
+              enable = lib.mkEnableOption "the dual-stack Agent and machine TLS listener";
+              host = lib.mkOption {
+                type = lib.types.str;
+                default = "";
+                description = "Advertised DNS name or IPv4 address covered by the server certificate.";
+              };
+              port = lib.mkOption {
+                type = lib.types.port;
+                default = 4665;
+                description = "Agent HTTPS and WSS port.";
+              };
+              certificateFile = credentialOption "Runtime path to the Agent listener PEM server certificate chain.";
+              keyFile = credentialOption "Runtime path to the Agent listener PEM private key.";
+              caFile = credentialOption "Runtime path to the Agent client certificate authority PEM.";
+              openFirewall = lib.mkEnableOption "opening the Agent TLS port in the host firewall";
             };
           };
 
           config = lib.mkIf cfg.enable {
-            networking.firewall.allowedTCPPorts = lib.mkIf cfg.openFirewall [ cfg.port ];
+            assertions = [
+              {
+                assertion = lib.all runtimeCredentialValid (lib.attrValues credentials);
+                message = "services.secrethub.databaseUrlFile, secretKeyBaseFile, auditHmacKeyFile and any enabled TLS or historical key files require absolute runtime paths outside the Nix store.";
+              }
+              {
+                assertion = builtins.match "[A-Za-z0-9_.-]{1,64}" cfg.auditHmacKeyId != null;
+                message = "services.secrethub.auditHmacKeyId must be a valid audit key ID.";
+              }
+              {
+                assertion = builtins.match "[^[:space:]%]+" cfg.nodeId != null;
+                message = "services.secrethub.nodeId must be a nonempty, stable replica ID.";
+              }
+              {
+                assertion = builtins.match "https://[A-Za-z0-9.-]+(:[0-9]+)?/?" cfg.managementOrigin != null;
+                message = "services.secrethub.managementOrigin must be a canonical HTTPS origin without a path.";
+              }
+              {
+                assertion = !cfg.openFirewall;
+                message = "services.secrethub.openFirewall cannot expose management. Use Caddy with operator mTLS.";
+              }
+              {
+                assertion = cfg.port != endpoint.port && cfg.port > 0 && endpoint.port > 0;
+                message = "services.secrethub.port and agentEndpoint.port must be distinct positive ports.";
+              }
+              {
+                assertion = !endpoint.enable || builtins.match "[A-Za-z0-9][A-Za-z0-9.-]*" endpoint.host != null;
+                message = "services.secrethub.agentEndpoint.host must advertise a DNS name or IPv4 address.";
+              }
+              {
+                assertion = !endpoint.openFirewall || endpoint.enable;
+                message = "services.secrethub.agentEndpoint.openFirewall requires the Agent listener.";
+              }
+            ];
+            networking.firewall.allowedTCPPorts = lib.optional (endpoint.enable && endpoint.openFirewall) endpoint.port;
 
-            systemd.services.secrethub = {
+            # Migration is operator-initiated. A schema mismatch prevents normal startup.
+            systemd.services.secrethub-migrate = migrate // {
+              description = "Apply pending SecretHub Core migrations";
+              before = [ "secrethub.service" ];
+              serviceConfig = migrate.serviceConfig // { Type = "oneshot"; };
+              script = launch "eval 'SecretHub.Core.Release.migrate()'";
+            };
+            systemd.services.secrethub = core // {
               description = "SecretHub Core Service";
-              after = [ "network.target" "postgresql.service" ];
-              wantedBy = [ "multi-user.target" ];
-
-              environment = {
-                PHX_SERVER = "true";
-                PHX_HOST = cfg.host;
-                PORT = toString cfg.port;
-                DATABASE_URL = cfg.databaseUrl;
-                SECRET_HUB_CLUSTER_NODE_ID = cfg.nodeId;
-                RELEASE_COOKIE = "secrethub-prod";
-                LANG = "C.UTF-8";
-              };
-
-              serviceConfig = {
+              wantedBy = lib.optional cfg.autoStart "multi-user.target";
+              serviceConfig = core.serviceConfig // {
                 Type = "exec";
                 Restart = "on-failure";
                 RestartSec = 5;
-                DynamicUser = true;
                 StateDirectory = "secrethub";
-                LoadCredential = "secret_key_base:${cfg.secretKeyBaseFile}";
+                StateDirectoryMode = "0700";
+                WorkingDirectory = "/var/lib/secrethub";
               };
-
-              script = ''
-                export SECRET_KEY_BASE=$(cat ''${CREDENTIALS_DIRECTORY}/secret_key_base)
-                exec ${cfg.package}/bin/secrethub_core start
-              '';
+              preStart = launch "eval 'SecretHub.Core.Release.preflight()'";
+              script = launch "start";
             };
           };
         };
@@ -384,10 +550,6 @@
             type = lib.types.nullOr lib.types.str;
             default = null;
           };
-          runtimeCredentialValid = path:
-            path != null && builtins.match "/[^[:cntrl:]]+" path != null
-            && !(lib.hasPrefix "/nix/store/" path) && !(lib.hasInfix "/../" path)
-            && !(lib.hasInfix "/./" path) && !(lib.hasInfix "//" path);
           providersEnabled = cfg.credentialProviders != { };
           httpProvider = provider: builtins.elem provider.field [ "http_basic" "http_proxy" ];
           # Identifiers only: binding IDs, fields and unit names, never values.
@@ -637,7 +799,7 @@
                 message = "services.secrethub-agent.coreUrl must be an HTTPS enrollment URL without credentials, query or fragment.";
               }
               {
-                assertion = lib.hasPrefix "/" cfg.hostKeyPath && !(lib.hasPrefix "/nix/store/" cfg.hostKeyPath);
+                assertion = runtimeCredentialValid cfg.hostKeyPath;
                 message = "services.secrethub-agent.hostKeyPath must be an absolute runtime path outside the Nix store.";
               }
               {
@@ -787,12 +949,12 @@
                 RuntimeDirectoryMode = "0700";
                 WorkingDirectory = "/var/lib/secrethub-agent";
                 UMask = "0077";
+                LimitCORE = 0;
                 LoadCredential = [ "ssh-host-key:${cfg.hostKeyPath}" ]
                   ++ lib.optional (cfg.enrollmentCaPath != null) "enrollment-ca:${cfg.enrollmentCaPath}"
                   ++ lib.optionals csi.enable (lib.mapAttrsToList (name: path: "${name}:${toString path}") csiCredentials);
               } // lib.optionalAttrs csi.enable {
                 ReadWritePaths = [ csiDirectory ];
-                LimitCORE = 0;
               };
 
               preStart = ''
@@ -879,6 +1041,7 @@
                 RuntimeDirectory = "secrethub";
                 RuntimeDirectoryMode = "0700";
                 UMask = "0077";
+                LimitCORE = 0;
               };
               # The per-user enrollment identity is a generated key owned by
               # the user, never the machine's root-only SSH host key.

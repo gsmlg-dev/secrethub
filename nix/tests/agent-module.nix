@@ -1,4 +1,4 @@
-{ nixpkgs, pkgs, agentModule }:
+{ nixpkgs, pkgs, agentModule, coreModule }:
 let
   inherit (pkgs) lib;
   evaluate = settings: nixpkgs.lib.nixosSystem {
@@ -84,7 +84,82 @@ let
     lib.filter (item: !item.assertion && lib.hasPrefix "services.secrethub-agent." item.message) config.assertions;
   rejected = overrides:
     agentFailures (evaluate (settings // overrides)).config != [ ];
+  evaluateCore = overrides: (nixpkgs.lib.nixosSystem {
+    system = pkgs.stdenv.hostPlatform.system;
+    modules = [
+      coreModule
+      {
+        system.stateVersion = "25.11";
+        services.secrethub = {
+          enable = true;
+          host = "admin.example.test";
+          nodeId = "core-a";
+          databaseUrlFile = "/run/keys/database-url";
+          secretKeyBaseFile = "/run/keys/secret-key-base";
+          auditHmacKeyFile = "/run/keys/audit-hmac-key";
+          auditHmacKeyId = "current";
+        } // overrides;
+      }
+    ];
+  }).config;
+  coreFailures = config:
+    lib.filter (item: !item.assertion && lib.hasPrefix "services.secrethub." item.message) config.assertions;
+  coreRejected = overrides: coreFailures (evaluateCore overrides) != [ ];
+  core = evaluateCore { };
+  coreService = core.systemd.services.secrethub;
+  migration = core.systemd.services.secrethub-migrate;
+  tls = evaluateCore {
+    autoStart = false;
+    managementOrigin = "https://admin.example.test:8443";
+    auditHmacVerificationKeysFile = "/run/keys/history.json";
+    agentEndpoint = {
+      enable = true;
+      host = "core.example.test";
+      certificateFile = "/run/keys/server.pem";
+      keyFile = "/run/keys/server.key";
+      caFile = "/run/keys/issuer.pem";
+      openFirewall = true;
+    };
+  };
+  tlsService = tls.systemd.services.secrethub;
   checks = [
+    (lib.assertMsg (coreFailures core == [ ] && coreFailures tls == [ ]
+      && coreService.environment.SECRET_HUB_MANAGEMENT_ORIGIN == "https://admin.example.test"
+      && coreService.environment.SECRET_HUB_MANAGEMENT_BIND_IP == "127.0.0.1"
+      && coreService.environment.SECRET_HUB_TRUSTED_PROXY_IP == "127.0.0.1"
+      && coreService.environment.SECRET_HUB_AGENT_ENDPOINT_SERVER == "false"
+      && !(builtins.elem 4664 core.networking.firewall.allowedTCPPorts)
+      && !(builtins.elem 4665 core.networking.firewall.allowedTCPPorts)
+      && !(builtins.elem 4664 tls.networking.firewall.allowedTCPPorts)
+      && builtins.elem 4665 tls.networking.firewall.allowedTCPPorts
+      && tlsService.environment.SECRET_HUB_AGENT_ENDPOINT_SERVER == "true"
+      && tlsService.environment.SECRET_HUB_AGENT_ENDPOINT_KEY_PATH == "%d/agent-key"
+      && tlsService.environment.AUDIT_HMAC_VERIFICATION_KEYS_FILE == "%d/audit-history"
+      && builtins.elem "agent-key:/run/keys/server.key" tlsService.serviceConfig.LoadCredential)
+      "Core must keep management private and expose only the explicitly enabled Agent TLS port")
+    (lib.assertMsg (migration.wantedBy == [ ] && tlsService.wantedBy == [ ]
+      && builtins.elem "multi-user.target" coreService.wantedBy
+      && migration.serviceConfig.Type == "oneshot"
+      && lib.hasInfix "Release.preflight()" coreService.preStart
+      && lib.hasInfix "secrethub_core start" coreService.script
+      && !(lib.hasInfix "migrate" coreService.preStart)
+      && lib.hasInfix "Release.migrate()" migration.script
+      && !(coreService.environment ? DATABASE_URL)
+      && !(coreService.environment ? RELEASE_COOKIE)
+      && coreService.environment.RELEASE_DISTRIBUTION == "none"
+      && coreService.serviceConfig.LoadCredential == migration.serviceConfig.LoadCredential
+      && builtins.elem "database-url:/run/keys/database-url" coreService.serviceConfig.LoadCredential
+      && coreService.serviceConfig.LimitCORE == 0 && service.serviceConfig.LimitCORE == 0
+      && userService.serviceConfig.LimitCORE == 0)
+      "Core migration requires explicit operator action and shares the protected runtime inputs")
+    (lib.assertMsg (coreRejected { port = 4665; }
+      && coreRejected { openFirewall = true; }
+      && coreRejected { agentEndpoint = { enable = true; host = "core.example.test"; }; }
+      && coreRejected { databaseUrlFile = "/nix/store/example"; }
+      && coreRejected { auditHmacKeyFile = "/run/../nix/store/example"; }
+      && rejected { hostKeyPath = "/run/../nix/store/example"; })
+      "Unsafe listeners and private paths must fail evaluation")
+
     (lib.assertMsg (userService.environment.SECRET_HUB_CLIENT_AUTH_BUNDLE_DIR == "%S/secrethub-agent/client-auth"
       && lib.hasInfix ''install -d -m 0700 "$SECRET_HUB_CLIENT_AUTH_BUNDLE_DIR"'' userService.preStart)
       "The real user Agent requires its own prepared client-auth bundle directory")
@@ -225,7 +300,11 @@ let
 in
 assert lib.all (result: result) checks;
 pkgs.runCommand "secrethub-agent-module-check" {
-  nativeBuildInputs = [ pkgs.openssh pkgs.openssl pkgs.python3 ];
+  nativeBuildInputs = [ pkgs.openssh pkgs.openssl pkgs.python3 pkgs.postgresql_16 ];
+  coreEnvironmentFile = pkgs.writeText "core-environment.json" (builtins.toJSON coreService.environment);
+  corePreStartFile = pkgs.writeText "core-pre-start" coreService.preStart;
+  migrationEnvironmentFile = pkgs.writeText "migration-environment.json" (builtins.toJSON migration.environment);
+  migrationFile = pkgs.writeText "core-migrate" migration.script;
   environmentFile = pkgs.writeText "agent-service-environment.json" (builtins.toJSON service.environment);
   preStartFile = pkgs.writeText "agent-pre-start" service.preStart;
   startFile = pkgs.writeText "agent-start" service.script;
@@ -311,6 +390,50 @@ pkgs.runCommand "secrethub-agent-module-check" {
       env=helper_env, text=True, capture_output=True, timeout=10)
   assert result.returncode == 1 and "readiness timed out" in result.stderr, result.stdout + result.stderr
   assert result.stdout == "", result.stdout
+  PY
+  # Keep the database local to this build and exercise the actual Core module
+  # scripts against the packaged release, without a VM, TCP, or production keys.
+  export PGDATA="$TMPDIR/pg"
+  initdb --no-locale --encoding=UTF8 --username=secrethub --auth=trust > /dev/null
+  pg_ctl -l "$TMPDIR/pg.log" -o "-c listen_addresses= -k $TMPDIR" -w start
+  trap 'pg_ctl -m immediate -w stop' EXIT
+
+  python3 - <<'PY'
+  import base64
+  import json
+  import os
+  import subprocess
+  from pathlib import Path
+
+  root = Path(os.environ["TMPDIR"])
+  creds = root / "credentials"
+  creds.mkdir(mode=0o700)
+  (creds / "database-url").write_text("postgresql://secrethub@localhost/postgres?socket_dir=" + str(root))
+  (creds / "secret-key-base").write_bytes(base64.b64encode(os.urandom(64)))
+  (creds / "audit-hmac-key").write_bytes(base64.b64encode(os.urandom(32)))
+
+  def run_unit(environment, script, expected):
+      values = json.loads(Path(os.environ[environment]).read_text())
+      env = {k: v.replace("/run/secrethub", str(root / "secrethub")).replace("%d", str(creds))
+             for k, v in values.items()}
+      env["ERL_FLAGS"] = "+S 2:2"
+      Path(env["RELEASE_TMP"]).mkdir(mode=0o700, exist_ok=True)
+      result = subprocess.run(["${pkgs.bash}/bin/bash", "-eu", os.environ[script]],
+                              cwd=env["RELEASE_TMP"], env=env, text=True, capture_output=True, timeout=180)
+      assert result.returncode == expected, result.stdout + result.stderr
+      return result.stdout
+
+  def preflight(passed):
+      output = run_unit("coreEnvironmentFile", "corePreStartFile", 0 if passed else 1)
+      reports = [json.loads(line) for line in output.splitlines() if line.startswith("{")]
+      report = reports[-1]
+      assert report["role"] == "core" and report["passed"] == passed, report
+      assert report["checks"]["database_schema"] == passed, report
+
+  preflight(False)
+  run_unit("migrationEnvironmentFile", "migrationFile", 0)
+  preflight(True)
+  print("Packaged Core refused the empty schema and passed after explicit migration")
   PY
   touch "$out"
 ''

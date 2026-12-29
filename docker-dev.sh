@@ -1,75 +1,59 @@
-#!/bin/bash
-# Development Docker script for SecretHub
-# Sets up and runs complete development environment
+#!/usr/bin/env bash
+# Local, single-host release exercise. Never initializes or unseals a Vault.
+set -euo pipefail
+cd "$(dirname "$0")"
+umask 077
+export SH_DIR="${SECRETHUB_COMPOSE_DIR:-$PWD/.secrethub-compose}"
+export SH_FILE_GID
+SH_FILE_GID=$(id -g)
+[[ $SH_DIR = /* ]] || { echo "Use an absolute SECRETHUB_COMPOSE_DIR" >&2; exit 1; }
 
-set -e
+if [[ ${1:-} == init ]]; then
+  # A second init must never replace a key for an existing database.
+  mkdir -m 700 -- "$SH_DIR"
+  cd "$SH_DIR"
+  openssl rand -hex 32 > postgres-password
+  printf 'postgresql://secrethub:%s@postgres:5432/secrethub\n' "$(cat postgres-password)" > database-url
+  openssl rand -hex 48 > key-base
+  openssl rand -base64 32 > audit-key
+  ssh-keygen -q -t ecdsa -b 256 -m PEM -N '' -f agent-host-key
+  for role in server client; do
+    openssl req -new -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+      -subj "/CN=Local management $role CA" -days 365 -addext basicConstraints=critical,CA:TRUE \
+      -addext keyUsage=critical,keyCertSign,cRLSign -keyout "$role-ca.key" -out "$role-ca.crt"
+    openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+      -subj "/CN=local-$role" -keyout "$role.key" -out "$role.csr"
+    printf 'basicConstraints=critical,CA:FALSE\nextendedKeyUsage=%sAuth\n' "$role" > extensions
+    if [[ $role == server ]]; then echo 'subjectAltName=DNS:localhost' >> extensions; fi
+    openssl x509 -req -in "$role.csr" -CA "$role-ca.crt" -CAkey "$role-ca.key" \
+      -CAcreateserial -days 90 -extfile extensions -out "$role.crt"
+    rm -- extensions "$role.csr" "$role-ca.srl"
+  done
+  # Compose file secrets are bind mounts on Linux. Only the individual files
+  # are mounted. The host directory stays 0700, including for PostgreSQL.
+  chmod 440 agent-host-key database-url key-base audit-key server.crt server.key client-ca.crt
+  chmod 444 postgres-password
+  echo "Local material created. Keep this directory private and retain it with the data volumes."
+  exit
+fi
 
-echo "🐳 SecretHub Docker Development Environment Setup"
-echo "=============================================="
-
-# Function to check if service is healthy
-check_service_health() {
-    local service=$1
-    echo "Checking $service health..."
-    for i in {1..30}; do
-        if docker compose ps "$service" | grep -q "healthy"; then
-            echo "✅ $service is healthy"
-            return 0
-        fi
-        echo "⏳ Waiting for $service... ($i/30)"
-        sleep 2
-    done
-    echo "❌ $service failed to become healthy"
-    return 1
-}
-
-# Function to show logs
-show_logs() {
-    local service=$1
-    echo "📋 Showing logs for $service (Ctrl+C to exit):"
-    docker compose logs -f "$service"
-}
-
-# Build and start services
-echo "🏗 Building Docker images..."
-docker compose build
-
-echo "🚀 Starting development environment..."
-docker compose up -d
-
-# Wait for services to be healthy
-echo "🏥 Checking service health..."
-check_service_health "postgres" || {
-    echo "❌ PostgreSQL failed to start"
-    docker compose down
-    exit 1
-}
-
-check_service_health "redis" || {
-    echo "❌ Redis failed to start"
-    docker compose down
-    exit 1
-}
-
-check_service_health "secrethub-core" || {
-    echo "❌ SecretHub Core failed to start"
-    show_logs "secrethub-core"
-    exit 1
-}
-
-echo "✅ All services are healthy!"
-echo ""
-echo "🌐 Services available at:"
-echo "  • SecretHub Core: http://localhost:4000"
-echo "  • Health Check: http://localhost:4000/health"
-echo "  • PostgreSQL: localhost:5432"
-echo "  • Redis: localhost:6379"
-echo ""
-echo "📋 Useful commands:"
-echo "  • View logs:     docker compose logs -f [service-name]"
-echo "  • Stop services:  docker compose down"
-echo "  • Restart:        docker compose restart [service-name]"
-echo "  • Shell into Core: docker exec -it secrethub-core bash"
-echo "  • Shell into Agent: docker exec -it secrethub-agent bash"
-echo ""
-echo "🎯 Development environment ready!"
+[[ -d $SH_DIR ]] || { echo "Run ./docker-dev.sh init once or restore your original material" >&2; exit 1; }
+files=(-f docker-compose.yml)
+if [[ -d $SH_DIR/runtime ]]; then files+=(-f docker-compose.agent.yml); fi
+compose() { docker compose "${files[@]}" "$@"; }
+case "${1:-}" in
+  up)
+    compose build
+    # A container sharing another container's namespace must be recreated too.
+    compose rm --stop --force caddy
+    compose up -d --wait --wait-timeout 180
+    ;;
+  enable-agent)
+    python3 -B scripts/deployment/issue_runtime.py
+    echo "Run ./docker-dev.sh up and unseal again after the Core restarts."
+    ssh-keygen -lf "$SH_DIR/agent-host-key.pub" -E sha256
+    ;;
+  down) compose down ;;
+  compose) shift; compose "$@" ;;
+  *) echo "Usage: $0 init|up|enable-agent|down|compose [args...]" >&2; exit 2 ;;
+esac

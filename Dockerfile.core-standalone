@@ -1,13 +1,14 @@
+# syntax=docker/dockerfile:1
 FROM elixir:1.18.4-otp-28-alpine@sha256:d8313656ddc1e96c0ee90e680e430c861abd00082ad16ea4a532163dc1031f21 AS builder
-RUN apk add --no-cache build-base git
+RUN apk add --no-cache build-base git ca-certificates
 WORKDIR /app
-ENV MIX_ENV=prod
+ENV MIX_ENV=prod HEX_HTTP_CONCURRENCY=2 HEX_HTTP_TIMEOUT=120
 RUN mix local.hex --force && mix local.rebar --force
 COPY mix.exs mix.lock ./
 COPY config ./config
 COPY apps ./apps
 COPY rel ./rel
-RUN mix deps.get --only prod && mix deps.compile
+RUN mix deps.get --only prod --check-locked && mix deps.compile --skip-umbrella-children
 COPY package.json package-lock.json ./
 RUN mix npm.ci
 ARG SECRET_HUB_GIT_REF
@@ -17,168 +18,114 @@ ENV SECRET_HUB_GIT_REF=$SECRET_HUB_GIT_REF SECRET_HUB_GIT_SHA=$SECRET_HUB_GIT_SH
 RUN mix compile --warnings-as-errors
 RUN mix duskmoon_bundler.build secrethub_web --tailwind
 RUN mix phx.digest --no-compile
-RUN mix release secrethub_core
+RUN mix release secrethub_core \
+    && test -s _build/prod/rel/secrethub_core/external-pki-version \
+    && test -s _build/prod/rel/secrethub_core/lib/secrethub_web-*/priv/static/cache_manifest.json \
+    && test -s _build/prod/rel/secrethub_core/lib/secrethub_core-*/priv/pki/letsencrypt-stg-root-x1.pem \
+    && test -s _build/prod/rel/secrethub_core/lib/secrethub_core-*/priv/pki/letsencrypt-stg-root-x2.pem
 
-
-# =====================================
-# Runtime Stage
-# =====================================
 FROM alpine:3.22@sha256:5291449c3df73caf6ed85e649dec1b9e818b39a5d8c871e97afc13e9cd5e8fa8 AS runtime
-
-# Install runtime dependencies including PostgreSQL 16
-RUN apk add --no-cache \
-    openssl \
-    ncurses-libs \
-    ca-certificates \
-    curl \
-    libgcc \
-    libstdc++ \
-    postgresql16 \
-    postgresql16-contrib \
-    su-exec \
-    bash \
-    && rm -rf /var/cache/apk/*
-
-# Create secrethub user (postgres user/group already created by postgresql16 package)
-RUN addgroup -g 1001 -S secrethub && \
-    adduser -D -u 1001 -G secrethub -S secrethub
-
-# Create data directory for PostgreSQL persistence
-RUN mkdir -p /data/postgres /data/secrethub && \
-    chown -R postgres:postgres /data/postgres && \
-    chown -R secrethub:secrethub /data/secrethub
-
-# Create PostgreSQL run directory (for Unix domain socket)
-RUN mkdir -p /run/postgresql && \
-    chown -R postgres:postgres /run/postgresql && \
-    chmod 2775 /run/postgresql
-
-# Create application directory
+RUN apk add --no-cache openssl ncurses-libs ca-certificates curl libgcc libstdc++ zlib \
+    postgresql16 postgresql16-client postgresql16-contrib su-exec bash
+RUN addgroup -g 1001 -S secrethub && adduser -D -u 1001 -G secrethub -S secrethub
 WORKDIR /app
+# Keep executable code and boot configuration read-only to the serving UID.
+COPY --from=builder /app/_build/prod/rel/secrethub_core ./
+ENV HOME=/app MIX_ENV=prod RELEASE_DISTRIBUTION=none ERL_CRASH_DUMP=/dev/null \
+    TMPDIR=/app/tmp RELEASE_TMP=/app/tmp
+RUN mkdir -p /app/tmp /var/lib/secrethub /var/run/secrethub \
+    && chown secrethub:secrethub /app/tmp /var/lib/secrethub /var/run/secrethub \
+    && chmod 0700 /app/tmp /var/lib/secrethub /var/run/secrethub
+ENV PHX_SERVER=true PORT=4664
+EXPOSE 4665
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+    CMD host="${SECRET_HUB_MANAGEMENT_BIND_IP:-127.0.0.1}"; \
+        case "$host" in *:*) host="[$host]";; esac; \
+        curl --noproxy '*' -fsS --max-time 3 "http://${host}:${PORT}/v1/sys/health/live" >/dev/null || exit 1
+# The existing /data/postgres volume layout is retained. Enforce peer auth even
+# when an older volume contains a permissive pg_hba.conf.
+VOLUME ["/data"]
+ENV PATH=/usr/libexec/postgresql16:$PATH
+COPY <<'HBA' /etc/secrethub/pg_hba.conf
+local   all   postgres    peer
+local   all   secrethub   peer
+local   all   all         reject
+HBA
 
-# Copy built OTP release from builder stage
-COPY --from=builder --chown=secrethub:secrethub /app/_build/prod/rel/secrethub_core ./
-
-# Create entrypoint script
 COPY --chmod=755 <<'EOF' /usr/local/bin/entrypoint.sh
 #!/bin/bash
-set -e
+set -euo pipefail
+umask 077
+PGDATA=/data/postgres
+PGRUN=/run/postgresql
+database=${POSTGRES_DATABASE:-secrethub}
 
-# Configuration
-PGDATA="/data/postgres"
-PGRUN="/run/postgresql"
-PGUSER="secrethub"
-PGPASSWORD="${POSTGRES_PASSWORD:-secrethub_standalone_password}"
-PGDATABASE="${POSTGRES_DATABASE:-secrethub}"
+if [[ -v DATABASE_URL || -v DATABASE_URL_FILE ]]; then
+    echo 'For an external database use the Core image. Standalone manages its own database.' >&2
+    exit 1
+fi
+if [[ ! $database =~ ^[a-z_][a-z0-9_]{0,62}$ || $database == postgres || $database == template[01] ]]; then
+    echo 'Invalid standalone POSTGRES_DATABASE.' >&2
+    exit 1
+fi
+unset POSTGRES_PASSWORD POSTGRES_PASSWORD_FILE PGPASSWORD
 
-# Initialize PostgreSQL if data directory is empty
-if [ ! -s "$PGDATA/PG_VERSION" ]; then
-    echo "==> Initializing PostgreSQL database..."
+# PostgreSQL receives no Core environment, including the audit and session keys.
+pg() {
+    su-exec postgres env -i PATH="$PATH" HOME=/var/lib/postgresql "$@"
+}
 
-    # Initialize database cluster as postgres user
-    su-exec postgres initdb -D "$PGDATA" --auth-local=trust --auth-host=scram-sha-256
-    echo "==> PostgreSQL initialized successfully"
+if [[ -L $PGDATA ]]; then
+    echo 'Refusing a symlink as the PostgreSQL data directory.' >&2
+    exit 1
+fi
+mkdir -p "$PGDATA" "$PGRUN"
+chown postgres:postgres "$PGDATA" "$PGRUN"
+chmod 0700 "$PGDATA"
+chmod 0755 "$PGRUN"
+if [[ ! -s $PGDATA/PG_VERSION ]]; then
+    pg initdb -D "$PGDATA" --username=postgres --auth-local=peer --auth-host=scram-sha-256 --encoding=UTF8 --locale=C
+elif [[ $(< "$PGDATA/PG_VERSION") != 16 ]]; then
+    echo 'Standalone requires a PostgreSQL 16 data directory.' >&2
+    exit 1
 fi
 
-# Always ensure correct PostgreSQL configuration (handles upgrades)
-echo "==> Configuring PostgreSQL..."
-cat > "$PGDATA/postgresql.conf" <<PGCONF
-# SecretHub standalone PostgreSQL configuration
-listen_addresses = '127.0.0.1'
-port = 5432
-unix_socket_directories = '$PGRUN'
-max_connections = 100
-shared_buffers = 128MB
-dynamic_shared_memory_type = posix
-log_destination = 'stderr'
-logging_collector = off
-log_line_prefix = '%m [%p] '
-log_timezone = 'UTC'
-datestyle = 'iso, mdy'
-timezone = 'UTC'
-lc_messages = 'en_US.UTF-8'
-lc_monetary = 'en_US.UTF-8'
-lc_numeric = 'en_US.UTF-8'
-lc_time = 'en_US.UTF-8'
-default_text_search_config = 'pg_catalog.english'
-PGCONF
+# Keep PID 1 alive to forward termination and stop PostgreSQL after Core.
+core_pid=
+shutdown() {
+    trap - TERM INT
+    if [[ -n $core_pid ]]; then
+        kill -TERM "$core_pid" 2>/dev/null || true
+        wait "$core_pid" || true
+    fi
+    pg pg_ctl -D "$PGDATA" stop -m fast -w -t 30
+}
+pg pg_ctl -D "$PGDATA" -l "$PGDATA/postgresql.log" -w -t 60 \
+    -o "-c listen_addresses='' -c port=5432 -c unix_socket_directories=$PGRUN -c hba_file=/etc/secrethub/pg_hba.conf" start
+trap shutdown EXIT
+trap 'exit 0' TERM INT
 
-# Configure client authentication
-cat > "$PGDATA/pg_hba.conf" <<PGHBA
-# TYPE  DATABASE        USER            ADDRESS                 METHOD
-local   all             all                                     trust
-host    all             all             127.0.0.1/32            scram-sha-256
-PGHBA
+pg psql -X -v ON_ERROR_STOP=1 -h "$PGRUN" -p 5432 -d postgres -v database="$database" <<'SQL'
+SELECT 'CREATE ROLE secrethub LOGIN' WHERE NOT EXISTS
+    (SELECT 1 FROM pg_roles WHERE rolname = 'secrethub') \gexec
+ALTER ROLE secrethub LOGIN NOCREATEDB PASSWORD NULL;
+SELECT format('CREATE DATABASE %I OWNER secrethub', :'database') WHERE NOT EXISTS
+    (SELECT 1 FROM pg_database WHERE datname = :'database') \gexec
+SQL
+pg psql -X -v ON_ERROR_STOP=1 -h "$PGRUN" -p 5432 -d "$database" <<'SQL'
+CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+SQL
 
-chown postgres:postgres "$PGDATA/postgresql.conf" "$PGDATA/pg_hba.conf"
-
-# Start PostgreSQL
-echo "==> Starting PostgreSQL..."
-su-exec postgres pg_ctl -D "$PGDATA" -l /data/postgres/postgresql.log start -w -t 60
-
-# Wait for PostgreSQL to be ready
-echo "==> Waiting for PostgreSQL to be ready..."
-until su-exec postgres pg_isready -h "$PGRUN" -q; do
-    sleep 1
-done
-
-# Create database and user if they don't exist
-echo "==> Setting up database..."
-su-exec postgres psql -h "$PGRUN" -c "SELECT 1 FROM pg_roles WHERE rolname='$PGUSER'" | grep -q 1 || \
-    su-exec postgres psql -h "$PGRUN" -c "CREATE USER $PGUSER WITH PASSWORD '$PGPASSWORD' CREATEDB;"
-
-su-exec postgres psql -h "$PGRUN" -tc "SELECT 1 FROM pg_database WHERE datname='$PGDATABASE'" | grep -q 1 || \
-    su-exec postgres psql -h "$PGRUN" -c "CREATE DATABASE $PGDATABASE OWNER $PGUSER;"
-
-# Enable extensions
-su-exec postgres psql -h "$PGRUN" -d "$PGDATABASE" -c "CREATE EXTENSION IF NOT EXISTS \"uuid-ossp\";" 2>/dev/null || true
-su-exec postgres psql -h "$PGRUN" -d "$PGDATABASE" -c "CREATE EXTENSION IF NOT EXISTS \"pgcrypto\";" 2>/dev/null || true
-
-# Set database URL using localhost (internal only, not exposed)
-export DATABASE_URL="postgresql://$PGUSER:$PGPASSWORD@127.0.0.1:5432/$PGDATABASE"
-
-# Run migrations
-echo "==> Running database migrations..."
+export DATABASE_URL="postgresql://secrethub@localhost:5432/$database?socket_dir=$PGRUN"
 su-exec secrethub /app/bin/secrethub_core eval "SecretHub.Core.Release.migrate()"
-
-echo "==> Starting SecretHub Core..."
-
-# Handle graceful shutdown
-trap 'echo "==> Shutting down..."; /app/bin/secrethub_core stop; su-exec postgres pg_ctl -D "$PGDATA" stop -m fast; exit 0' SIGTERM SIGINT
-
-# Start SecretHub Core as secrethub user
-exec su-exec secrethub /app/bin/secrethub_core start
+su-exec secrethub /app/bin/secrethub_core start &
+core_pid=$!
+status=0
+wait "$core_pid" || status=$?
+core_pid=
+exit "$status"
 EOF
 
-# Set environment
-ENV HOME=/app
-ENV PORT=4737
-ENV MIX_ENV=prod
-ENV PHX_SERVER=true
-ENV RELEASE_DISTRIBUTION=none
-ENV ERL_CRASH_DUMP=/dev/null
-ENV TMPDIR=/app/tmp
-
-# Create necessary directories
-RUN mkdir -p /app/var/log /app/tmp && \
-    chown -R secrethub:secrethub /app
-
-# Expose port
-EXPOSE 4737
-
-# Define data volume
-VOLUME ["/data"]
-
-# Health check
-HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
-    CMD curl -f http://127.0.0.1:4737/v1/sys/health/live || exit 1
-
-# Entrypoint
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
-
-# Labels for orchestration
-LABEL maintainer="SecretHub Development Team" \
-      version="1.0.0-rc.43" \
-      description="SecretHub Core Standalone - Enterprise secrets management with embedded PostgreSQL" \
-      org.opencontainers.image.source="https://github.com/gsmlg-dev/secrethub" \
-      org.opencontainers.image.licenses="MIT"
+LABEL org.opencontainers.image.source="https://github.com/gsmlg-dev/secrethub" org.opencontainers.image.licenses="MIT"

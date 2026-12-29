@@ -223,12 +223,96 @@ printf '{application, %s, [{vsn, "1.0.0-rc.15"}]}.\\n' "$2" > "$target/lib/$2-1.
         self.assertNotIn("DATABASE_URL=", builder)
         self.assertNotIn("SECRET_KEY_BASE=", builder)
 
-    def test_standalone_boot_uses_service_uid_and_local_liveness(self):
-        dockerfile = (ROOT / "Dockerfile.core-standalone").read_text()
-        self.assertIn("RELEASE_DISTRIBUTION=none", dockerfile)
-        self.assertIn("su-exec secrethub /app/bin/secrethub_core eval", dockerfile)
-        self.assertIn("http://127.0.0.1:4737/v1/sys/health/live", dockerfile)
-        self.assertNotIn("RELEASE_COOKIE=change-me-in-production", dockerfile)
+    def test_separate_service_images_and_shared_core_release(self):
+        core, standalone, agent = [
+            (ROOT / ("Dockerfile." + role)).read_text()
+            for role in ("core", "core-standalone", "agent")
+        ]
+        self.assertEqual(core.split(" AS runtime")[0], standalone.split(" AS runtime")[0])
+        for image in [core, standalone, agent]:
+            self.assertIn("mix deps.get --only prod --check-locked", image)
+            self.assertIn("RELEASE_DISTRIBUTION=none", image)
+            self.assertIn("ERL_CRASH_DUMP=/dev/null", image)
+            self.assertNotIn("--chown=secrethub", image)
+        for role, image, uid in [("core", core, 1001), ("agent", agent, 1002)]:
+            with self.subTest(role=role):
+                self.assertIn(f"adduser -D -u {uid} ", image)
+                self.assertIn("USER secrethub", image)
+                self.assertIn(f'ENTRYPOINT ["/app/bin/secrethub_{role}"]', image)
+                self.assertIn('CMD ["start"]', image)
+                self.assertFalse((ROOT / f"apps/secrethub_{role}/Dockerfile").exists())
+        self.assertNotIn("mix npm", agent)
+        self.assertNotIn("EXPOSE ", agent)
+        self.assertIn('UNIX-CONNECT:"$SECRET_HUB_AGENT_SOCKET_PATH"', agent)
+        self.assertIn('"message":"pong"', agent)
+        self.assertIn("config validate /app/config/agent.example.toml", agent)
+
+    def test_core_health_uses_private_transport_and_respects_overrides(self):
+        for name in ["Dockerfile.core", "Dockerfile.core-standalone"]:
+            image = (ROOT / name).read_text()
+            self.assertIn("PORT=4664", image)
+            self.assertEqual(re.findall(r"^EXPOSE (.+)$", image, re.M), ["4665"])
+            probe = image.split("HEALTHCHECK ", 1)[1].replace("\\\n", "").split("CMD ", 1)[1].splitlines()[0]
+            for bind, expected in [(None, "127.0.0.1"), ("::1", "[::1]"), ("10.0.0.7", "10.0.0.7")]:
+                with self.subTest(name=name, bind=bind):
+                    env = {"PORT": "4789"}
+                    if bind:
+                        env["SECRET_HUB_MANAGEMENT_BIND_IP"] = bind
+                    result = subprocess.run(
+                        ["sh", "-c", 'curl() { echo "$@" >&2; }\n' + probe],
+                        env=env, capture_output=True, text=True,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn(f"http://{expected}:4789/v1/sys/health/live", result.stderr)
+                    self.assertIn("--noproxy *", result.stderr)
+
+    def test_standalone_uses_peer_auth_and_fails_closed_on_migration_error(self):
+        image = (ROOT / "Dockerfile.core-standalone").read_text()
+        self.assertIn("listen_addresses=''", image)
+        self.assertIn("hba_file=/etc/secrethub/pg_hba.conf", image)
+        self.assertRegex(image, r"local\s+all\s+secrethub\s+peer")
+        self.assertNotIn("trust", image)
+        self.assertNotIn("secrethub_standalone_password", image)
+        script = image.split("<<'EOF' /usr/local/bin/entrypoint.sh\n", 1)[1].split("\nEOF", 1)[0]
+        with tempfile.TemporaryDirectory() as directory:
+            # Exercise PID 1's exit trap without running su-exec, PostgreSQL, or Core.
+            script = script.replace("/data/postgres", directory + "/data")
+            script = script.replace("/run/postgresql", directory + "/run")
+            mocks = """
+chown() { :; }
+su-exec() {
+    if [[ $1 == postgres ]]; then
+        echo "$@"
+    else
+        echo "$3 $DATABASE_URL"
+        if [[ $3 == eval ]]; then return 42; fi
+    fi
+}
+"""
+            result = subprocess.run(["bash"], input=mocks + script, env={"PATH": os.defpath},
+                                    capture_output=True, text=True, cwd=directory)
+            self.assertEqual(result.returncode, 42, result.stderr)
+            self.assertIn("eval postgresql://secrethub@localhost:5432/secrethub?socket_dir=", result.stdout)
+            self.assertNotIn("start postgresql://", result.stdout)
+            self.assertIn("stop -m fast", result.stdout)
+            for invalid in [{"POSTGRES_DATABASE": "db?invalid=1"}, {"DATABASE_URL_FILE": "/external"}]:
+                result = subprocess.run(["bash"], input=mocks + script, env=invalid,
+                                        capture_output=True, text=True, cwd=directory)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(result.stdout)
+
+    def test_context_allows_release_overlays_and_explicit_public_roots(self):
+        rules = [line for line in (ROOT / ".dockerignore").read_text().splitlines()
+                 if line and not line.startswith("#")]
+        self.assertEqual(rules[0], "**")
+        self.assertIn("!rel/core/overlays/external-pki-version", rules)
+        self.assertIn("!rel/agent/overlays/config/agent.example.toml", rules)
+        pem_exceptions = [line for line in rules if line.startswith("!") and line.endswith(".pem")]
+        self.assertCountEqual(pem_exceptions, [
+            f"!apps/secrethub_core/priv/pki/letsencrypt-stg-root-x{number}.pem" for number in (1, 2)
+        ])
+        for line in pem_exceptions:
+            self.assertGreater(rules.index(line), rules.index("**/*.pem"))
 
     def test_release_notes_link_runtime_and_upgrade_requirements(self):
         workflow = (ROOT / ".github/workflows/release.yml").read_text()

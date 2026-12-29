@@ -11,6 +11,12 @@ which take precedence over a present Agent TOML file.
 
 ## Core prerequisites
 
+For Core on NixOS, import `secrethub.nixosModules.default` on its host. Follow
+the [Core deployment and upgrade steps](../../nix/README.md#core-service) for
+the private management proxy, explicit migration, startup preflight and
+`services.secrethub.agentEndpoint`. The Agent module can run independently on
+a different host. It never needs Core database or signing credentials.
+
 Core must be initialized, unsealed, and configured with its Agent PKI. The host
 needs outbound access to one Agent URL, such as `https://core.example.com:4665`.
 This Core listener serves enrollment HTTPS, existing machine HTTP APIs, and
@@ -51,7 +57,7 @@ hardware, boot, and filesystem configuration in `configuration.nix`.
 ```nix
 {
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-25.11";
+    nixpkgs.url = "github:NixOS/nixpkgs/release-26.11";
     secrethub.url = "github:gsmlg-dev/secrethub";
   };
 
