@@ -1,11 +1,22 @@
 <div class="min-h-screen flex flex-col">
-  <.dm_appbar title="SecretHub" title_to={~p"/"} class="appbar-primary" sticky>
+  <.dm_appbar
+    title="SecretHub"
+    title_to={~p"/"}
+    class="appbar-primary flex-wrap py-2 max-sm:text-sm"
+    sticky
+  >
+    <:logo><.dm_icon name="brand:secrethub" variant="mono" class="size-8" /></:logo>
     <:after_title><.version_badge /></:after_title>
-    <:menu to={~p"/vault/init"}>Initialize</:menu>
-    <:menu to={~p"/vault/unseal"}>Unseal</:menu>
-    <:menu to={~p"/admin/dashboard"}>Management</:menu>
+    <:menu to={~p"/vault/init"} class="max-sm:px-2!">Initialize</:menu>
+    <:menu to={~p"/vault/unseal"} class="max-sm:px-2!">Unseal</:menu>
+    <:menu to={~p"/admin/dashboard"} class="max-sm:px-2!">Management</:menu>
     <:user_profile>
-      <.dm_theme_switcher id="app-theme-toggle" />
+      <.dm_theme_switcher id="app-theme-toggle" class="theme-controller-dropdown-icon">
+        <:trigger>
+          <.dm_icon name="ui:palette" class="size-5" />
+          <span class="max-sm:hidden">Theme</span>
+        </:trigger>
+      </.dm_theme_switcher>
     </:user_profile>
   </.dm_appbar>
 

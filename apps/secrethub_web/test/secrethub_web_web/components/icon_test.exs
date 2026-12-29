@@ -7,7 +7,7 @@ defmodule SecretHub.Web.IconTest do
 
   @source_root Path.expand("../../../lib/secret_hub/web", __DIR__)
 
-  test "all UI icon IDs in templates and action data resolve to original artwork" do
+  test "all UI and brand icon IDs in templates and action data resolve to original artwork" do
     paths = Path.wildcard(Path.join(@source_root, "**/*.{ex,heex}"))
     assert paths != []
 
@@ -17,10 +17,17 @@ defmodule SecretHub.Web.IconTest do
       refute source =~ ~r/<\.(?:icon|dm_mdi|dm_bsi|dm_icon_compat)\b|(?:name=|icon[:=]\s*)"hero-/,
              path
 
-      for [_, name] <- Regex.scan(~r/"(ui:[^"]+)"/, source) do
+      for [_, name] <- Regex.scan(~r/"((?:ui|brand):[^"]+)"/, source) do
         assert {:ok, %{id: ^name}} = Duskmoon.Icons.resolve(name)
       end
     end
+  end
+
+  test "the browser icon is the compact SecretHub mark from the installed catalog" do
+    logo = Application.app_dir(:secrethub_web, "priv/static/images/logo.svg")
+    mark = Duskmoon.Icons.svg_string("brand:secrethub", variant: "small", width: 64, height: 64)
+
+    assert File.read!(logo) |> String.trim() == mark
   end
 
   test "performance targets have labelled icons at both thresholds" do
@@ -32,14 +39,19 @@ defmodule SecretHub.Web.IconTest do
         ] do
       metrics = %{socket.assigns.metrics | connected_agents: agents, p95_latency: latency}
 
-      icons =
+      dashboard =
         render_component(&PerformanceDashboardLive.render/1,
           metrics: metrics,
           auto_refresh: false
         )
         |> LazyHTML.from_fragment()
-        |> LazyHTML.query("svg[role=img][aria-label^=Target]")
 
+      agent =
+        LazyHTML.query(dashboard, "svg[data-icon='brand:secrethub-agent'][aria-hidden=true]")
+
+      assert LazyHTML.attribute(agent, "data-icon-variant") == ["mono"]
+
+      icons = LazyHTML.query(dashboard, "svg[role=img][aria-label^=Target]")
       assert LazyHTML.attribute(icons, "data-icon") == ids
       assert LazyHTML.attribute(icons, "aria-label") == labels
     end

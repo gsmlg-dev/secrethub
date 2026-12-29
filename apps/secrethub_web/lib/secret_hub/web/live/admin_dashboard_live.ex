@@ -45,7 +45,7 @@ defmodule SecretHub.Web.AdminDashboardLive do
           <:title>
             <div class="flex items-center gap-3">
               <div class="p-2 rounded-lg bg-success/10 text-success">
-                <.dm_icon name="ui:server" class="w-6 h-6" />
+                <.dm_icon name="brand:secrethub-agent" variant="mono" class="w-6 h-6" />
               </div>
               <span>Connected Agents on This Core</span>
             </div>

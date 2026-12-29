@@ -37,7 +37,7 @@ defmodule SecretHub.Web.Layouts do
           })
         }
       >
-        <.dm_icon name={item.icon} class="w-5 h-5" />
+        <.dm_icon name={item.icon} variant={item[:icon_variant]} class="w-5 h-5" />
         <span class="admin-sidebar-label">{item.label}</span>
       </:menu>
     </.dm_left_menu_group>

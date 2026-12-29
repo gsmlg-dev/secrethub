@@ -43,7 +43,10 @@ defmodule SecretHub.Web.PerformanceDashboardLive do
 
       <div class="grid gap-4 md:grid-cols-2">
         <.dm_card>
-          <:title>Connected Agents</:title>
+          <:title>
+            <.dm_icon name="brand:secrethub-agent" variant="mono" class="inline size-6 mr-2" />
+            Connected Agents
+          </:title>
           <p class="text-2xl font-bold">{@metrics.connected_agents || "Unavailable"}</p>
           <p :if={is_integer(@metrics.connected_agents)} class="text-sm">
             Reference load 1,000+ <.target_icon met={@metrics.connected_agents >= 1_000} />

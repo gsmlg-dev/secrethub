@@ -10,6 +10,13 @@ defmodule SecretHub.Web.VersionBadgeTest do
     document = LazyHTML.from_fragment(html)
     version = to_string(Application.spec(:secrethub_web, :vsn))
 
+    brand = LazyHTML.query(document, ".appbar-brand[href='/']")
+    assert LazyHTML.text(brand) =~ "SecretHub"
+
+    assert LazyHTML.attribute(LazyHTML.query(brand, "svg[aria-hidden=true]"), "data-icon") == [
+             "brand:secrethub"
+           ]
+
     assert document |> LazyHTML.query(".appbar #app-version") |> LazyHTML.text() =~ "v#{version}"
   end
 

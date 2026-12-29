@@ -2,7 +2,22 @@
   <section class="bg-primary-container text-on-primary-container">
     <div class="container mx-auto px-6 py-14">
       <div class="max-w-4xl">
-        <h1 class="text-6xl font-bold mb-4">SecretHub</h1>
+        <h1 class="mb-4">
+          <span class="sr-only">SecretHub</span>
+          <.dm_icon
+            name="brand:secrethub-lockup"
+            width="390"
+            height="60"
+            class="max-w-full h-auto dark:hidden"
+          />
+          <.dm_icon
+            name="brand:secrethub-lockup"
+            variant="mono"
+            width="390"
+            height="60"
+            class="hidden max-w-full h-auto dark:block!"
+          />
+        </h1>
         <p class="text-2xl mb-2">Enterprise Secrets Management Platform</p>
         <p class="text-lg text-on-surface-variant">
           Secure, scalable, and simple machine-to-machine secret delivery.
@@ -26,7 +41,7 @@
 
       <.dm_card shadow="md">
         <div class="mb-4 text-secondary">
-          <.dm_icon name="ui:agent" class="w-10 h-10" />
+          <.dm_icon name="brand:secrethub-agent" variant="mono" class="w-10 h-10" />
         </div>
         <:title>Agent-Based Delivery</:title>
         <p class="text-on-surface-variant">

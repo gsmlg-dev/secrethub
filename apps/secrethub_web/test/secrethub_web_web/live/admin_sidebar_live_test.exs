@@ -5,6 +5,21 @@ defmodule SecretHub.Web.AdminSidebarLiveTest do
 
   alias SecretHub.Web.AdminSidebarLive
 
+  test "the dashboard link keeps its name when the sidebar hides the wordmark", %{conn: conn} do
+    {:ok, view, _html} = live_isolated(conn, AdminSidebarLive)
+    brand = ".admin-sidebar-brand a[href='/admin/dashboard'][aria-label='SecretHub']"
+
+    assert has_element?(
+             view,
+             "#{brand} svg[data-icon='brand:secrethub']:not(.admin-sidebar-label)"
+           )
+
+    assert has_element?(
+             view,
+             "#{brand} svg.admin-sidebar-label[data-icon='brand:secrethub-wordmark']"
+           )
+  end
+
   test "menu links and both sidebar controls render original icons", %{conn: conn} do
     {:ok, view, html} = live_isolated(conn, AdminSidebarLive)
 
@@ -12,6 +27,7 @@ defmodule SecretHub.Web.AdminSidebarLiveTest do
           {"Secrets", "ui:key"},
           {"Rotators", "ui:key-rotate"},
           {"OpenVPN", "ui:vpn"},
+          {"Agents", "brand:secrethub-agent"},
           {"Pending Agents", "ui:server-add"},
           {"CSR Management", "ui:file-edit"}
         ] do

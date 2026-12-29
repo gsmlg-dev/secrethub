@@ -7,10 +7,17 @@
   <div class="admin-sidebar-brand shrink-0 px-9 py-6">
     <.dm_link
       navigate={~p"/admin/dashboard"}
+      aria-label="SecretHub"
       class="flex items-center gap-2 text-secondary-content"
     >
-      <.dm_icon name="ui:shield-lock" class="h-8 w-8 shrink-0" />
-      <span class="admin-sidebar-label text-xl font-bold uppercase">SecretHub</span>
+      <.dm_icon name="brand:secrethub" variant="mono" class="h-8 w-8 shrink-0" />
+      <.dm_icon
+        name="brand:secrethub-wordmark"
+        variant="mono"
+        width="144"
+        height="24"
+        class="admin-sidebar-label"
+      />
     </.dm_link>
     <div class="admin-sidebar-version ml-10 mt-1">
       <.version_badge id="sidebar-version" size="sm" class="normal-case" />
@@ -77,7 +84,13 @@
             },
             %{id: "openvpn", to: ~p"/admin/openvpn", icon: "ui:vpn", label: "OpenVPN"},
             %{id: "approles", to: ~p"/admin/approles", icon: "ui:users", label: "AppRoles"},
-            %{id: "agents", to: ~p"/admin/agents", icon: "ui:server", label: "Agents"},
+            %{
+              id: "agents",
+              to: ~p"/admin/agents",
+              icon: "brand:secrethub-agent",
+              icon_variant: "mono",
+              label: "Agents"
+            },
             %{
               id: "pending_agents",
               to: ~p"/admin/pending-agents",
