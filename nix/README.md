@@ -117,7 +117,7 @@ The Core package builds frontend assets with `mix npm.ci` and
 `mix duskmoon_bundler.build secrethub_web --tailwind`. Asset compilation does not
 start SecretHub or load production runtime configuration.
 
-The published Vize 10.1.18 GNU compiler requires glibc 2.43 or newer.
+The published Vize 10.1.19 GNU compiler requires glibc 2.43 or newer.
 Linux development and release builds use Nixpkgs 26.11 with glibc 2.44.
 The development shell provides Elixir 1.18, OTP 28 and PostgreSQL 16 from
 that stable input. Run `devenv update` after changing the inputs, then

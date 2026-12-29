@@ -31,7 +31,7 @@ defmodule SecretHub.Agent.MixProject do
       {:phoenix_socket_client, "~> 0.10"},
       {:http_web_socket, "~> 1.0"},
       {:jason, "~> 1.4"},
-      {:grpc_server, "~> 1.1"},
+      {:grpc_server, "~> 1.2"},
       {:protobuf, "~> 0.17"},
       {:toml, "~> 0.7"},
       {:http_fetch, "~> 1.0"},

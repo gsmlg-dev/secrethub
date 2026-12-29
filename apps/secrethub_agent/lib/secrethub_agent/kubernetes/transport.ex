@@ -10,7 +10,7 @@ defmodule SecretHub.Agent.Kubernetes.Transport do
     :ok
   end
 
-  # grpc_server 1.1.0 supplies the Cowboy request worker as the adapter payload.
+  # The gRPC Cowboy adapter supplies the request worker PID in the stream payload.
   # Cowboy's stream callback owns the actual connection and HTTP/2 stream ID.
   def ticket(%GRPC.Server.Stream{payload: %{pid: request_pid}}) do
     case :ets.lookup(@table, request_pid) do

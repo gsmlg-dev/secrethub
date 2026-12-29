@@ -43,7 +43,7 @@ defmodule SecretHub.Core.MixProject do
       {:idna, "~> 8.0"},
       {:styx, "~> 0.2"},
       {:crontab, "~> 1.2"},
-      {:redix, "~> 1.10"},
+      {:redix, "~> 1.11"},
       {:phoenix, "~> 1.8"},
       {:x509, in_umbrella: true},
       {:secrethub_shared, in_umbrella: true},

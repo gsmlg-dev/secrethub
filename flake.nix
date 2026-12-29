@@ -57,7 +57,7 @@
           mixDeps = beamPackages.fetchMixDeps {
             pname = "secrethub-mix-deps";
             inherit version src;
-            sha256 = "sha256-I2itkuD6zLTItYzvZmgh1moiczzBhOXuu4vvaA/ZjgI=";
+            sha256 = "sha256-2cvUli9ay4fd8HEtgVukoJf9pXStnrMw3POTackMGv8=";
             mixEnv = "prod";
           };
 

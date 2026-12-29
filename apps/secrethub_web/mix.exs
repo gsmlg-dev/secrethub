@@ -55,8 +55,8 @@ defmodule SecretHub.Web.MixProject do
       {:phoenix_live_dashboard, "~> 0.9"},
       {:duskmoon_bundler_runtime, "~> 10.1"},
       {:duskmoon_bundler, "~> 10.1", runtime: Mix.env() == :dev},
-      {:duskmoon_phoenix, "~> 2.8"},
-      {:duskmoon_icons, "~> 2.8"},
+      {:duskmoon_phoenix, "~> 2.10"},
+      {:duskmoon_icons, "~> 2.10"},
       # MDEx 0.16 requires a parser for Duskmoon's server-rendered Markdown.
       {:mdex_native, "~> 0.5"},
       {:swoosh, "~> 1.32"},
