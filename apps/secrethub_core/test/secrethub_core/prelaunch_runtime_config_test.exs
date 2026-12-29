@@ -43,6 +43,23 @@ defmodule SecretHub.Core.PrelaunchRuntimeConfigTest do
         target: :host
       )
 
+  test "only explicit true values start the management server" do
+    for value <- ["false", "0", "", "true", "1"] do
+      System.put_env("PHX_SERVER", value)
+      server = read("core")[:secrethub_web][SecretHub.Web.Endpoint][:server]
+      assert server == true == value in ["true", "1"]
+    end
+  end
+
+  test "enabled Agent listener rejects invalid ports before reading TLS inputs" do
+    System.put_env("SECRET_HUB_AGENT_ENDPOINT_SERVER", "true")
+    System.put_env("SECRET_HUB_AGENT_ENDPOINT_PORT", "65536")
+
+    assert_raise ArgumentError, ~r/SECRET_HUB_AGENT_ENDPOINT_PORT: invalid_port/, fn ->
+      read("core")
+    end
+  end
+
   test "Core requires a complete, valid OpenVPN declaration when configured" do
     refute read("core")[:secrethub_core][:openvpn_endpoint]
 

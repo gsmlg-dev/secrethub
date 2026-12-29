@@ -232,13 +232,22 @@ console                      # Start IEx shell with app loaded
 
 # Testing (devenv defaults to MIX_ENV=dev)
 test-all                       # Run all tests with MIX_ENV=test
-MIX_ENV=test mix coveralls.html # Generate coverage report
+MIX_ENV=test mix test --cover --export-coverage ci
+MIX_ENV=test mix test.coverage
+elixir scripts/check_coverage.exs
 
 # Code Quality
 quality         # Run format, credo, dialyzer
 ```
 
 ---
+
+The test workflow exports native line coverage for each tested umbrella
+application. It publishes HTML and `cover/summary.md`, rejects missing reports
+and checks the per-application regression floors in `scripts/check_coverage.exs`.
+The initial floors follow measured results on `fda3b8a`, rounded down with
+headroom for the larger applications. SDK and Human retain their individual
+90% targets and report a warning until those targets are met.
 
 ## 📁 Project Structure
 
@@ -458,24 +467,19 @@ Start with the [deployment guide](docs/deploy.md) for current Core, Agent, and C
 
 ### Docker Images
 
-```bash
-docker pull ghcr.io/gsmlg-dev/secrethub/core:v1.0.0-rc9
-docker pull ghcr.io/gsmlg-dev/secrethub/core-standalone:v1.0.0-rc9
-docker pull ghcr.io/gsmlg-dev/secrethub/agent:v1.0.0-rc9
-```
+For a new local installation run `./docker-dev.sh init` once, then
+`./docker-dev.sh up`. Follow [the deployment guide](docs/deploy.md) to
+configure client certificates, initialize and unseal Vault, create the
+runtime CA and run `./docker-dev.sh enable-agent`. Restart with
+`./docker-dev.sh up`, unseal and verify the pending host fingerprint.
+The management origin is `https://localhost:8443`. Port 4664 stays private.
 
-Core with external PostgreSQL:
+The three image targets are `core`, `core-standalone` and `agent`. Use an
+immutable build with the matching configuration. Separate Core needs an
+explicit migration and preflight. Standalone owns its PostgreSQL volume
+and applies migrations on startup. Back up before replacing either version.
 
-```bash
-docker run -d -p 4664:4664 \
-  -e PHX_SERVER=true \
-  -e PORT=4664 \
-  -e PHX_HOST=secrethub.example.com \
-  -e DATABASE_URL="postgresql://secrethub:password@postgres/secrethub_prod" \
-  -e SECRET_KEY_BASE="$(openssl rand -base64 48)" \
-  -e SECRET_HUB_CLUSTER_NODE_ID=core-replica-a \
-  ghcr.io/gsmlg-dev/secrethub/core:v1.0.0-rc9
-```
+### Agent configuration
 
 Agent builds containing TOML support read `/etc/secrethub/agent.toml` by
 default; select another file with `SECRET_HUB_AGENT_CONFIG_FILE`. Generate a
@@ -508,12 +512,12 @@ For production, run migrations before starting Core, serve the management/admin 
 
 | Service | Required |
 |---------|----------|
-| Core | `PHX_SERVER=true`, `DATABASE_URL`, `SECRET_KEY_BASE`, `PHX_HOST`, `SECRET_HUB_CLUSTER_NODE_ID` |
+| Core | `PHX_SERVER=true`, `DATABASE_URL`, `SECRET_KEY_BASE`, `SECRET_HUB_CLUSTER_NODE_ID`, `AUDIT_HMAC_KEY`, `AUDIT_HMAC_KEY_ID`, `SECRET_HUB_MANAGEMENT_ORIGIN`, `RELEASE_DISTRIBUTION=none` |
 | Core trusted Agent endpoint | `SECRET_HUB_AGENT_ENDPOINT_SERVER=true`, endpoint cert/key/CA paths |
 | Caddy management proxy | Mandatory mTLS client-certificate verification; private connectivity to the Core web backend |
 | Agent | TOML or environment inputs for Core HTTPS URL, SSH host-key path, persistent state, socket, and client-auth bundle directory; [configuration reference](docs/deployment/agent-deployment-guide.md#options-and-environment-overrides) |
 
-The Caddy boundary is the intended management deployment design. Existing Core admin endpoint and certificate-fingerprint configuration must be reconciled with this design; see [docs/deploy.md](docs/deploy.md) for the current deployment configuration.
+Use runtime `_FILE` inputs for secrets. Omit the database URL for standalone. The legacy duplicate admin endpoint is rejected. See the [runtime contract](docs/security/runtime-contract.md).
 
 `SECRET_HUB_CLUSTER_NODE_ID` must be stable across restarts and unique to each
 concurrently running Core replica.

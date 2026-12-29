@@ -10,8 +10,8 @@ defmodule SecretHub.Core.Release do
       # Run all pending migrations
       bin/secrethub_core eval "SecretHub.Core.Release.migrate()"
 
-      # Rollback last migration
-      bin/secrethub_core eval "SecretHub.Core.Release.rollback(SecretHub.Core.Repo, 1)"
+      # Undo migrations down to and including the reviewed migration version.
+      bin/secrethub_core eval 'SecretHub.Core.Release.rollback(SecretHub.Core.Repo, String.to_integer(System.fetch_env!("MIGRATION_VERSION")))'
   """
 
   @app :secrethub_core

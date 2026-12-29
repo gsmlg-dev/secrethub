@@ -25,11 +25,11 @@ config :secrethub_core, :external_pki, %{
 # If you use `mix release`, you need to explicitly enable the server
 # by passing the PHX_SERVER=true when you start it:
 #
-#     PHX_SERVER=true bin/secrethub_web start
+#     PHX_SERVER=true bin/secrethub_core start
 #
 # Alternatively, you can use `mix phx.gen.release` to generate a `bin/server`
 # script that automatically sets the env var above.
-if System.get_env("PHX_SERVER") do
+if System.get_env("PHX_SERVER") in ~w(true 1) do
   config :secrethub_web, SecretHub.Web.Endpoint, server: true
 
   if human_enabled do
@@ -39,7 +39,7 @@ end
 
 if System.get_env("SECRET_HUB_AGENT_ENDPOINT_SERVER") in ~w(true 1) do
   agent_host = System.get_env("SECRET_HUB_AGENT_ENDPOINT_HOST") || "localhost"
-  agent_port = String.to_integer(System.get_env("SECRET_HUB_AGENT_ENDPOINT_PORT") || "4665")
+  agent_port = SecretHub.Shared.RuntimeConfig.port!("SECRET_HUB_AGENT_ENDPOINT_PORT", 4665)
 
   agent_certfile =
     System.get_env("SECRET_HUB_AGENT_ENDPOINT_CERT_PATH") ||

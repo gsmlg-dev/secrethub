@@ -37,10 +37,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Build production images without publishing
-        run: |
-          docker build -f Dockerfile.core -t secrethub-core:local .
-          docker build -f Dockerfile.core-standalone -t secrethub-standalone:local .
-          docker build -f Dockerfile.agent -t secrethub-agent:local .
+      - name: Build standalone without publishing
+        run: docker build -f Dockerfile.core-standalone -t secrethub-standalone:local .
       - name: Exercise isolated releases, Caddy mTLS, enrollment and recovery
         run: python3 -B scripts/deployment/compose_smoke.py

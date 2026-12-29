@@ -107,7 +107,10 @@ def websocket_status(cert=False):
 
 
 start_all()
-with subtest("release migrations, sealed boot, explicit unseal and HTTPS trust"):
+with subtest("legacy schema refusal, scoped upgrade, Vault recovery and unsafe rollback refusal"):
+    core.wait_until_succeeds("test -f /run/keyring-core/upgrade-verified", timeout=300)
+
+with subtest("fresh install, idempotent migration, sealed boot, explicit unseal and HTTPS trust"):
     wait_core()
     assert operator("unseal")["state"] == "unsealed"
     agent.wait_for_unit("multi-user.target")

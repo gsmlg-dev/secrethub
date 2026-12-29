@@ -21,17 +21,16 @@ management. Securing that boundary is a deployment prerequisite, and the
 production candidate gate must demonstrate that outside clients cannot reach
 it directly. Source tests alone cannot prove the live Caddy or firewall setup.
 
-`SecretHub.Web.MachineEndpoint` exposes a separate, explicit machine route set.
-It has no management routes, browser pages, session, or LiveView socket. It is
-disabled by default and must be enabled explicitly in the runtime contract.
-Keep it private by default; expose its machine-only port through the existing
-infrastructure only where needed for enrollment and authenticated API clients.
+`SecretHub.Web.AgentEndpoint` is the single optional TLS listener on 4665.
+It serves the explicit `MachineRouter` routes and the trusted Agent socket.
+Enrollment uses HTTPS and its own proof flow before a client certificate exists.
+A presented certificate is verified. The WSS socket requires the verified Agent
+identity and Core checks certificate state, revocation and policies. AppRole
+and pending enrollment tokens cannot substitute for that identity. Machine
+routes have no management pages, browser session or LiveView socket.
 
-`SecretHub.Web.AgentEndpoint` remains the dedicated TLS listener for trusted
-Agent runtime. Its socket requires the verified peer certificate, and Core
-continues to check identity, certificate state, revocation and policies. It does
-not serve management HTTP routes or LiveView. AppRole and pending enrollment
-tokens never replace the certificate identity for trusted runtime.
+`SecretHub.Web.MachineEndpoint` is disabled in production. Legacy machine
+flags do not create another port. Limit access to intended networks.
 
 ## Route classification
 
@@ -51,7 +50,7 @@ tokens never replace the certificate identity for trusted runtime.
 | Dynamic credentials and leases | Yes | Yes | Existing token authorization; launch profile availability separately constrained |
 | Client Auth public bundle/authority status | Yes | Yes | Public trust material only |
 | Health, seal status | Yes | Yes | Health/status only; no state mutation |
-| `/agent/socket` trusted runtime | Separate Agent listener | No | Agent mTLS certificate identity |
+| `/agent/socket` trusted runtime | No | Yes, on the shared TLS listener | Agent mTLS certificate identity |
 
 ## Browser and secret handling
 
@@ -78,7 +77,7 @@ state, every management route category, transport Origins, missing CSRF tokens,
 protected initialization/unseal, and unauthorized machine calls. The isolated
 production candidate harness must additionally check actual Caddy mTLS success
 and rejection, external direct-backend failure, connected LiveView operations,
-and the enabled Machine/Agent listeners. No live Caddy configuration or
+and the shared Agent and machine TLS listener. No live Caddy configuration or
 production certificate is changed by these implementation tests.
 
 ## Source verification (2026-10-01)
@@ -106,7 +105,7 @@ the candidate acceptance harness; no live deployment acceptance is claimed.
 
 ## Launch health and feature contract
 
-The single-operator profile enables static secrets and Client Auth PKI. Dynamic
+The single-operator profile enables static secrets, Client Auth PKI, public trust and managed ACME. Dynamic
 issuance, lease APIs, engine configuration, lease dashboards and automatic
 rotation are unavailable with `feature_unavailable`. Machine routes still
 validate the Vault token before reporting availability. Connected management

@@ -10,11 +10,7 @@ defmodule SecretHub.Test.KeyringCore do
 
   def provision do
     {:ok, _} = Application.ensure_all_started(:secrethub_core)
-    :not_initialized = loaded()
-    {:ok, shares} = SealState.initialize(5, 3)
-    encoded = Enum.map(Enum.take(shares, 3), &Shamir.encode_share/1)
-    File.write!(@dir <> "/shares", Jason.encode!(encoded), [:exclusive])
-    :ok = unseal()
+    :ok = initialize(@dir <> "/shares")
     {:ok, _} = CA.generate_root_ca("Keyring VM CA", "SecretHub Test", key_size: 2048)
     host = System.fetch_env!("SECRET_HUB_AGENT_ENDPOINT_HOST")
     {:ok, material} = Issuer.issue_server_certificate(host, [host])
@@ -23,7 +19,15 @@ defmodule SecretHub.Test.KeyringCore do
     File.write!(@dir <> "/ca.pem", material.ca_certificate_pem, [:exclusive])
   end
 
-  defp loaded do
+  def initialize(path) do
+    :not_initialized = loaded()
+    {:ok, shares} = SealState.initialize(5, 3)
+    encoded = Enum.map(Enum.take(shares, 3), &Shamir.encode_share/1)
+    File.write!(path, Jason.encode!(encoded), [:exclusive])
+    unseal(path)
+  end
+
+  def loaded do
     Enum.reduce_while(1..100, nil, fn _, _ ->
       case SealState.status().state do
         state when state in [:not_initialized, :sealed, :unsealed] ->
@@ -36,10 +40,10 @@ defmodule SecretHub.Test.KeyringCore do
     end)
   end
 
-  defp unseal do
+  def unseal(path) do
     :sealed = loaded()
 
-    for encoded <- Jason.decode!(File.read!(@dir <> "/shares")) do
+    for encoded <- Jason.decode!(File.read!(path)) do
       {:ok, share} = Shamir.decode_share(encoded)
       {:ok, _} = SealState.unseal(share)
     end
@@ -88,7 +92,7 @@ defmodule SecretHub.Test.KeyringCore do
   defp dispatch(%{"action" => "status"}), do: %{ok: true, state: loaded()}
 
   defp dispatch(%{"action" => "unseal"}) do
-    :ok = unseal()
+    :ok = unseal(@dir <> "/shares")
     %{ok: true, state: loaded()}
   end
 

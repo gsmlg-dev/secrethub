@@ -29,10 +29,21 @@ def wait_for(check, timeout=120):
     raise TimeoutError('fixture did not reach expected state')
 
 
-def start():
-    subprocess.run(['./docker-dev.sh', 'compose', 'rm', '--stop', '--force', 'caddy'], check=True)
-    subprocess.run(['./docker-dev.sh', 'compose', 'up', '--no-build', '-d', '--wait',
-                    '--wait-timeout', '180'], check=True)
+def start(with_agent=False):
+    # Exercise the documented wrapper, including image selection and Compose
+    # dependency ordering. The production layers are in the local build cache.
+    subprocess.run(['./docker-dev.sh', 'up'], check=True)
+    for service in ['postgres', 'secrethub-core', 'caddy', 'secrethub-agent']:
+        if service == 'secrethub-agent' and not with_agent:
+            continue
+        container = compose('ps', '-q', service)
+        info = json.loads(command(['docker', 'inspect', container]))[0]
+        bindings = info['HostConfig']['PortBindings'] or {}
+        expected = {}
+        if service == 'secrethub-core':
+            for port in (['8443', '4665'] if with_agent else ['8443']):
+                expected[port + '/tcp'] = [{'HostIp': '127.0.0.1', 'HostPort': port}]
+        require(bindings == expected)
 
 
 def check_management(root, state):
@@ -91,7 +102,7 @@ def exercise(root):
                             'key_size': 2048})[0] == 201)
     print('Issue runtime TLS, restart sealed and recover with original shares', flush=True)
     command(['./docker-dev.sh', 'enable-agent'])
-    start()
+    start(with_agent=True)
     client = check_management(root, 'sealed')
     unseal(client, shares)
     machine = Client('https://localhost:4665', ssl.create_default_context(cafile=root / 'runtime/ca.crt'))

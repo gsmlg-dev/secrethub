@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Align Core, standalone and Agent runtime images with the two-listener
+  [deployment guide](docs/deploy.md). Local Compose now requires staged
+  initialization and uses a new PostgreSQL volume. Standalone uses local peer
+  authentication. Migrate [NixOS service inputs](nix/README.md) to runtime
+  credential files and configure the Agent firewall independently.
+- Check clean deployment, upgrade and post-restart recovery in CI. Treat
+  `PHX_SERVER=false` as disabled and reject invalid Agent listener ports.
+
 - Require explicit runtime policy scope and revision checks in management.
   Validate templates, use runtime decisions in the simulator and audit
   policy and Agent changes. Review [existing global policies and legacy

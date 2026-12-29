@@ -5,6 +5,8 @@ let
   coreBin = "${corePackage}/bin/secrethub_core";
   testCore = ./host-keyring-core.exs;
   operator = ./host-keyring-operator.exs;
+  fixtures = ''Code.require_file("${operator}"); Code.require_file("${testCore}")'';
+  upgrade = ''${fixtures}; Code.require_file("${./host-keyring-upgrade.exs}")'';
   vmOperator = pkgs.writeScriptBin "vm-operator" ''
     #!${pkgs.python3}/bin/python3
     import json, socket, sys
@@ -53,14 +55,26 @@ pkgs.testers.runNixOSTest {
       ensureDatabases = [ "secrethub" ];
       ensureUsers = [ { name = "secrethub"; ensureDBOwnership = true; } ];
     };
+    # Keep historical state separate from the clean install. The application
+    # role owns both databases but has no permission to create databases.
+    systemd.services.secrethub-upgrade-db = {
+      after = [ "postgresql.service" "postgresql-setup.service" ];
+      requires = [ "postgresql.service" ];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        User = "postgres";
+        ExecStart = "${pkgs.postgresql_16}/bin/createdb --owner=secrethub secrethub_upgrade";
+      };
+    };
     # Debris from previous runs must never be used for this qualification.
     # /run is guest tmpfs. Preserve the CA, shares and signing key across
     # process restarts only, outside the Nix store and the driver.
     systemd.tmpfiles.rules = [ "d /run/keyring-core 0700 secrethub secrethub -" ];
     systemd.services.secrethub = {
       wantedBy = [ "multi-user.target" ];
-      after = [ "postgresql.service" "postgresql-setup.service" ];
-      requires = [ "postgresql.service" ];
+      after = [ "postgresql.service" "secrethub-upgrade-db.service" ];
+      requires = [ "postgresql.service" "secrethub-upgrade-db.service" ];
       serviceConfig = {
         Type = "exec";
         User = "secrethub";
@@ -94,15 +108,29 @@ pkgs.testers.runNixOSTest {
         if [ ! -f ca.pem ]; then
           head -c 64 /dev/urandom | base64 -w0 > base
           head -c 32 /dev/urandom | base64 -w0 > hmac
-          ${coreBin} eval 'SecretHub.Core.Release.migrate()'
-          ${coreBin} eval 'Code.require_file("${testCore}"); SecretHub.Test.KeyringCore.provision()'
+          (
+            export DATABASE_URL='postgresql://secrethub@localhost/secrethub_upgrade?socket_dir=/run/postgresql'
+            ${coreBin} eval '${upgrade}; SecretHub.Test.KeyringUpgrade.prepare()'
+            if ${coreBin} eval 'SecretHub.Core.Release.preflight()' > legacy-preflight.json; then
+              echo "preflight accepted the old schema" >&2
+              exit 1
+            fi
+            ${pkgs.gnugrep}/bin/grep -q '"database_schema":false' legacy-preflight.json
+            ${coreBin} eval '[{:ok, [_ | _], _}] = SecretHub.Core.Release.migrate()'
+            ${coreBin} eval '[{:ok, [], _}] = SecretHub.Core.Release.migrate(); SecretHub.Core.Release.preflight()'
+            ${coreBin} eval '${upgrade}; SecretHub.Test.KeyringUpgrade.verify()'
+            touch upgrade-verified
+          )
+          ${coreBin} eval '[{:ok, [_ | _], _}] = SecretHub.Core.Release.migrate()'
+          ${coreBin} eval '[{:ok, [], _}] = SecretHub.Core.Release.migrate()'
+          ${coreBin} eval '${fixtures}; SecretHub.Test.KeyringCore.provision()'
         fi
         export SECRET_HUB_AGENT_ENDPOINT_SERVER=true
         ${coreBin} eval 'SecretHub.Core.Release.preflight()'
         # Boot the full, unmodified release. Add the private operator loop
         # after startup, without enabling distributed Erlang or a web admin.
         export RELEASE_BOOT_SCRIPT_CLEAN=start
-        exec ${coreBin} eval 'Code.require_file("${operator}"); Code.require_file("${testCore}"); SecretHub.Test.KeyringCore.serve()'
+        exec ${coreBin} eval '${fixtures}; SecretHub.Test.KeyringCore.serve()'
       '';
     };
   };

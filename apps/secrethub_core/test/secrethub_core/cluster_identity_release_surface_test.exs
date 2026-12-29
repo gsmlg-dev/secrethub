@@ -34,17 +34,25 @@ defmodule SecretHub.Core.ClusterIdentityReleaseSurfaceTest do
     deploy = read!("docs/deploy.md")
     readme = read!("README.md")
 
-    deploy
-    |> executable_core_blocks()
+    blocks = executable_core_blocks(deploy)
+    assert blocks != []
+
+    blocks
     |> Enum.each(fn block ->
       assert block =~ "SECRET_HUB_CLUSTER_NODE_ID",
              "Core execution block is missing stable node identity:\n#{block}"
     end)
 
-    assert readme =~ "-e SECRET_HUB_CLUSTER_NODE_ID=core-replica-a"
+    for setting <-
+          ~w(PHX_SERVER=true SECRET_HUB_CLUSTER_NODE_ID DATABASE_URL SECRET_KEY_BASE
+                      AUDIT_HMAC_KEY AUDIT_HMAC_KEY_ID SECRET_HUB_MANAGEMENT_ORIGIN RELEASE_DISTRIBUTION=none) do
+      assert readme =~ setting
+      assert deploy =~ setting
+    end
 
-    assert readme =~
-             "| Core | `PHX_SERVER=true`, `DATABASE_URL`, `SECRET_KEY_BASE`, `PHX_HOST`, `SECRET_HUB_CLUSTER_NODE_ID` |"
+    refute readme =~ "-p 4664:4664"
+    refute deploy =~ "-p 4664:4664"
+    assert read!("docker-compose.yml") =~ "SECRET_HUB_CLUSTER_NODE_ID: compose-core"
   end
 
   test "Nix service requires a stable runtime identity without build defaults" do

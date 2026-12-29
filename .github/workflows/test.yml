@@ -80,12 +80,12 @@ jobs:
           DATABASE_URL: postgresql://secrethub:secrethub_test_password@localhost:5432/secrethub_test
         run: mix ecto.migrate
 
-      - name: Run tests
+      - name: Run tests and export per-app line coverage
         env:
           MIX_ENV: test
           DATABASE_URL: postgresql://secrethub:secrethub_test_password@localhost:5432/secrethub_test
           REDIS_URL: redis://localhost:6379
-        run: mix test
+        run: mix test --cover --export-coverage ci
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -107,18 +107,18 @@ jobs:
           mix test --no-start apps/secrethub_agent/test/secrethub_agent/host_credentials_test.exs --only caddy_http_auth
           mix test apps/secrethub_web/test/e2e/core_agent_flow_test.exs --only caddy_http_auth
 
-      - name: Generate coverage report
-        if: success()
-        continue-on-error: true
+      - name: Combine native coverage and enforce per-application floors
         env:
           MIX_ENV: test
-          DATABASE_URL: postgresql://secrethub:secrethub_test_password@localhost:5432/secrethub_test
-          REDIS_URL: redis://localhost:6379
-        run: mix coveralls.html --umbrella
+        run: |
+          mix test.coverage
+          test -n "$(find cover -name '*.html' -print -quit)"
+          elixir scripts/check_coverage.exs
 
       - name: Upload coverage report
-        if: success()
+        if: always() && hashFiles('cover/**') != ''
         uses: actions/upload-artifact@v4
         with:
           name: coverage-report
           path: cover/
+          if-no-files-found: error

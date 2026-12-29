@@ -40,10 +40,10 @@ Never archive the dump together with sufficient material to decrypt it.
 3. Run the accepted Core image as UID 1001 with the final runtime-only input files
    and persistent mounts. Run `bin/secrethub_core eval
    'SecretHub.Core.Release.migrate()'` as a separate explicit operation before
-   service startup; migration is never implicit in boot.
+   service startup; the separate Core release does not migrate on boot. The standalone image automatically migrates its own database.
 4. Run `bin/secrethub_core eval 'SecretHub.Core.Release.preflight()'` in that
-   environment. Its redacted checks must pass, including exact schema, independent
-   machine/Agent listeners and readable mTLS files. A partially configured system
+   environment. Its redacted checks must pass, including exact schema, the private management boundary
+   and readable TLS files for the shared machine and Agent listener when enabled. A partially configured system
    does not pass preflight just because liveness works.
 5. Start Core. `/v1/sys/health/live` must return 200. Empty/sealed readiness is
    expected to return 503; it must not cause a restart loop. Reach protected

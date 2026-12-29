@@ -184,6 +184,8 @@ Human routes live on the separate `SecretHub.HumanWeb.Endpoint`: Bitwarden-compa
 
 **Test Workflow** (`test.yml`) - On push to main/develop and PRs: full test suite with PostgreSQL 16 + Redis 7 services.
 
+**Deployment Workflow** (`deployment.yml`) builds three local Linux images and checks a disposable Compose deployment and standalone restart. The NixOS workflow verifies the native releases and upgrade.
+
 **E2E Workflow** (`e2e.yml`) - On push to main/develop and PRs to main: end-to-end tests.
 
 **Release Workflow** (`release.yml`) - On version tags (`v*.*.*`, e.g. `1.2.3` or `1.2.3-rc1`): builds tar.gz releases + multi-arch Docker images (`core`, `core-standalone`, `agent`), published under `ghcr.io/gsmlg-dev/secrethub/`.
@@ -198,7 +200,7 @@ Two release configurations in root `mix.exs`:
 1. **secrethub_core**: `secrethub_core` + `secrethub_web` + `secrethub_shared` + `secrethub_human` (runtime config `config/core_runtime.exs`; role chosen by `SECRETHUB_ROLE`)
 2. **secrethub_agent**: `secrethub_agent` + `secrethub_shared` (runtime config `config/agent_runtime.exs`; Unix + Windows launchers, custom SSH helper and `config` commands patched in `mix.exs`)
 
-Dockerfiles: `Dockerfile.core`, `Dockerfile.core-standalone`, `Dockerfile.agent`. Infrastructure code in `/infrastructure/` (PostgreSQL init scripts). Version lives in root `mix.exs` (`project[:version]`).
+Dockerfiles: `Dockerfile.core`, `Dockerfile.core-standalone`, `Dockerfile.agent`. Use `./docker-dev.sh` for staged Compose startup. Caddy mTLS fronts the private backend on 4664. Only the Agent listener on 4665 serves machine routes and trusted WSS. Use release migrations and preflight, never development seeds. See `docs/deploy.md`. Version lives in root `mix.exs` (`project[:version]`).
 
 ## Commit Convention
 

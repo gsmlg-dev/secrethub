@@ -117,7 +117,7 @@ bin/secrethub_core eval 'SecretHub.Core.Release.preflight()'
 bin/secrethub_agent eval 'SecretHub.Agent.Preflight.run()'
 ```
 
-Migration is explicit and never resets/seeds at boot. Preflight prints only
+External PostgreSQL uses an explicit migration step. Compose runs this as a one-shot dependency. Standalone applies pending migrations to its embedded database before starting Core. None of these paths runs development seeds. Preflight prints only
 boolean checks and role; a failed check exits nonzero. Core requires the exact
 artifact migration set, readable mTLS material, configured required listeners,
 runtime signing material, intended features, and writable temporary directory.
@@ -134,9 +134,7 @@ responsiveness, not connection to Core or consumer convergence.
 
 Local Agent static reads use the owner-only socket without application
 credentials, sharing the Agent's policies through negotiated `secret:read_local`.
-See [local Agent secrets](../user-guides/local-agent-secrets.md). This source
-change does not add SDK packages, Agent secret writes or application subscriptions;
-the historical artifact report below does not qualify the new local-read path.
+See [local Agent secrets](../user-guides/local-agent-secrets.md). Local writes require separate authorization. See the [Elixir SDK](../../apps/secrethub_sdk/README.md) and the [authorization contract](runtime-authorization.md). Historical artifact evidence covers only the paths it exercised.
 
 Agent proof authentication, fresh Core authorization and revision-scoped caching
 are implemented. The [combined candidate report](prelaunch/candidate11/acceptance-report.json)
