@@ -6,19 +6,19 @@ defmodule SecretHub.Web.AdminDashboardController do
   """
 
   use SecretHub.Web, :controller
-  require Logger
 
-  alias SecretHub.Core.{Agents, Audit, Secrets}
+  alias SecretHub.Core.{Audit, Secrets}
   alias SecretHub.Core.Auth.AppRole
+  alias SecretHub.Web.AgentManagement
 
   def system_stats(conn, _params) do
     secret_stats = Secrets.get_secret_stats()
-    agent_stats = Agents.get_agent_stats()
+    connections = AgentManagement.connections()
     roles = AppRole.list_roles()
 
     stats = %{
       total_secrets: secret_stats.total,
-      active_agents: agent_stats.active,
+      active_agents: connections && map_size(connections),
       total_roles: length(roles),
       static_secrets: secret_stats.static,
       dynamic_secrets: secret_stats.dynamic
@@ -30,23 +30,16 @@ defmodule SecretHub.Web.AdminDashboardController do
   end
 
   def connected_agents(conn, _params) do
-    agents = Agents.list_agents(%{status: :active})
+    case AgentManagement.online(AgentManagement.connections()) do
+      nil ->
+        conn |> put_status(:service_unavailable) |> json(%{error: "registry_unavailable"})
 
-    agent_data =
-      Enum.map(agents, fn agent ->
-        %{
-          id: agent.agent_id,
-          name: agent.name,
-          status: agent.status,
-          last_seen: agent.last_heartbeat_at,
-          os: agent.metadata["os"],
-          ip_address: agent.metadata["ip_address"]
-        }
-      end)
+      agents ->
+        data =
+          Enum.map(agents, &Map.take(&1, [:id, :name, :status, :last_seen, :os, :ip_address]))
 
-    conn
-    |> put_resp_content_type("application/json")
-    |> json(%{status: "ok", data: agent_data})
+        json(conn, %{status: "ok", data: data})
+    end
   end
 
   def secret_stats(conn, _params) do
@@ -57,9 +50,9 @@ defmodule SecretHub.Web.AdminDashboardController do
     |> json(%{status: "ok", data: stats})
   end
 
-  def audit_logs(conn, %{"filter" => _filter, "event_type" => event_type}) do
+  def audit_logs(conn, params) do
     filters =
-      case event_type do
+      case Map.get(params, "event_type", "all") do
         "all" -> %{limit: 50}
         type -> %{event_type: type, limit: 50}
       end
@@ -68,19 +61,15 @@ defmodule SecretHub.Web.AdminDashboardController do
 
     log_data =
       Enum.map(logs, fn log ->
-        %{
-          id: log.id,
-          timestamp: log.timestamp,
-          event_type: log.event_type,
-          actor_id: log.actor_id,
-          resource_type: log.resource_type,
-          resource_id: log.resource_id,
-          action: log.action,
-          result: log.result,
-          access_granted: log.access_granted,
-          ip_address: log.ip_address,
-          correlation_id: log.correlation_id
-        }
+        Map.take(log, [
+          :id,
+          :timestamp,
+          :event_type,
+          :actor_id,
+          :agent_id,
+          :access_granted,
+          :correlation_id
+        ])
       end)
 
     conn
@@ -99,19 +88,10 @@ defmodule SecretHub.Web.AdminDashboardController do
     |> send_resp(200, csv_data)
   end
 
-  def rotate_all_leases(conn, _params) do
-    Logger.info("Lease rotation triggered via admin dashboard")
+  def rotate_all_leases(conn, _params), do: unsupported(conn)
+  def cleanup_expired_secrets(conn, _params), do: unsupported(conn)
 
-    conn
-    |> put_resp_content_type("application/json")
-    |> json(%{status: "ok", message: "Rotation started"})
-  end
-
-  def cleanup_expired_secrets(conn, _params) do
-    Logger.info("Cleanup of expired secrets triggered via admin dashboard")
-
-    conn
-    |> put_resp_content_type("application/json")
-    |> json(%{status: "ok", message: "Cleanup started"})
+  defp unsupported(conn) do
+    conn |> put_status(:not_implemented) |> json(%{error: "unsupported_maintenance_operation"})
   end
 end

@@ -4,7 +4,7 @@ defmodule SecretHub.Web.AgentDetailsComponent do
   """
 
   use SecretHub.Web, :live_component
-  require Logger
+  alias SecretHub.Web.AgentManagement
 
   @remove_confirmation_text "I know this is dangerous"
 
@@ -13,6 +13,7 @@ defmodule SecretHub.Web.AgentDetailsComponent do
     socket =
       socket
       |> assign(assigns)
+      |> assign(:activities, AgentManagement.activity(assigns.agent.id))
       |> assign_new(:show_remove_modal, fn -> false end)
       |> assign_new(:remove_validation_errors, fn -> [] end)
       |> assign_new(:remove_confirmation_text, fn -> @remove_confirmation_text end)
@@ -33,14 +34,7 @@ defmodule SecretHub.Web.AgentDetailsComponent do
             Agent ID: <code class="bg-surface-container px-1 py-0.5 rounded">{@agent.id}</code>
           </p>
         </div>
-        <div class="flex space-x-2">
-          <button class="btn btn-secondary btn-sm">
-            View Logs
-          </button>
-          <button class="btn btn-primary btn-sm">
-            Edit Config
-          </button>
-        </div>
+        <.link navigate={~p"/admin/audit"} class="btn btn-secondary btn-sm">Audit log</.link>
       </div>
 
       <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -102,77 +96,53 @@ defmodule SecretHub.Web.AgentDetailsComponent do
 
           <div class="space-y-3">
             <div class="flex justify-between">
-              <span class="text-sm font-medium text-on-surface-variant">Certificate Fingerprint</span>
-              <span class="text-xs text-on-surface-variant font-mono">
-                {@agent.certificate_fingerprint}
-              </span>
+              <span class="text-sm font-medium text-on-surface-variant">Registration</span>
+              <span>{@agent.registration}</span>
             </div>
-
-            <div class="flex justify-between">
-              <span class="text-sm font-medium text-on-surface-variant">Last Policy Check</span>
-              <span class="text-sm text-on-surface">
-                {format_datetime(@agent.last_policy_check)}
-              </span>
-            </div>
-
-            <div class="flex justify-between">
-              <span class="text-sm font-medium text-on-surface-variant">Secrets Accessed</span>
-              <span class="text-sm text-on-surface">{@agent.secrets_accessed}</span>
+            <div class="space-y-2">
+              <span class="text-sm font-medium text-on-surface-variant">Certificate fingerprint</span>
+              <p class="break-all text-xs font-mono">
+                {@agent.certificate_fingerprint || "Unavailable"}
+              </p>
             </div>
           </div>
         </div>
       </div>
 
-      <!-- Recent Activity -->
       <div class="mt-6">
-        <h4 class="text-lg font-medium text-on-surface mb-4">Recent Activity</h4>
-        <div class="bg-surface-container-low rounded-lg p-4">
-          <div class="space-y-3">
-            <%= for activity <- recent_activities(@agent.id) do %>
-              <div class="flex items-start space-x-3">
-                <div class={"w-2 h-2 rounded-full mt-2 #{activity_icon_color(activity.type)}"}></div>
-                <div class="flex-1">
-                  <div class="text-sm text-on-surface">{activity.description}</div>
-                  <div class="text-xs text-on-surface-variant">
-                    {format_datetime(activity.timestamp)}
-                  </div>
-                </div>
-              </div>
-            <% end %>
-          </div>
-        </div>
+        <h4 class="text-lg font-medium mb-4">Recent audit events</h4>
+        <p :if={is_nil(@activities)}>Audit events unavailable</p>
+        <p :if={@activities == []}>No recorded events for this Agent.</p>
+        <ul class="space-y-2">
+          <li :for={activity <- @activities || []} class="flex flex-wrap justify-between gap-2">
+            <span>#{activity.sequence_number} {activity.event_type}</span>
+            <time>{format_datetime(activity.timestamp)}</time>
+          </li>
+        </ul>
       </div>
 
-      <!-- Agent Actions -->
       <div class="mt-6 border-t pt-6">
         <h4 class="text-lg font-medium text-on-surface mb-4">Agent Actions</h4>
-        <div class="flex space-x-4">
+        <div class="flex flex-wrap gap-4">
           <button
-            phx-click="restart_agent"
-            phx-value-id={@agent.id}
-            phx-target={@myself}
-            class="btn btn-secondary"
-            phx-confirm="Are you sure you want to restart this agent?"
-          >
-            Restart Agent
-          </button>
-
-          <button
+            :if={@agent.connected}
             phx-click="disconnect_agent"
             phx-value-id={@agent.id}
-            phx-target={@myself}
-            class="btn btn-danger"
-            phx-confirm="Are you sure you want to disconnect this agent?"
+            class="btn btn-secondary"
+            data-confirm="Disconnect this session? The Agent can reconnect automatically."
           >
-            Force Disconnect
+            Disconnect
           </button>
 
-          <button class="btn btn-secondary">
-            Download Logs
-          </button>
-
-          <button class="btn btn-secondary">
-            View Configuration
+          <button
+            :if={@agent.registration != :revoked}
+            id="revoke-agent-action"
+            phx-click="revoke_agent"
+            phx-value-id={@agent.id}
+            data-confirm={"Revoke #{@agent.name} (#{@agent.id}) and its certificate? This blocks future connections and expires leases."}
+            class="btn btn-danger"
+          >
+            Revoke Agent
           </button>
 
           <button
@@ -200,7 +170,9 @@ defmodule SecretHub.Web.AgentDetailsComponent do
               class="px-6 py-4 space-y-4"
             >
               <p class="text-sm text-on-surface">
-                Removing {@agent.name} permanently deletes the agent registration and disconnects the agent from SecretHub Core.
+                Removing {@agent.name} deletes the registration and its owned credentials.
+                Shared reference sources and audit history remain. Remove dependent applications
+                and unbind policies first. To block re-enrollment, revoke the Agent and keep its registration.
               </p>
               <p class="text-sm text-on-surface-variant">
                 Type this exact text to continue:
@@ -245,34 +217,6 @@ defmodule SecretHub.Web.AgentDetailsComponent do
   end
 
   @impl true
-  def handle_event("restart_agent", %{"id" => agent_id}, socket) do
-    Logger.info("Restarting agent: #{agent_id}")
-
-    # FIXME: Call SecretHub.Core.Connections.restart_agent(agent_id)
-
-    socket =
-      socket
-      |> put_flash(:info, "Restart signal sent to agent")
-      |> push_patch(to: "/admin/agents")
-
-    {:noreply, socket}
-  end
-
-  @impl true
-  def handle_event("disconnect_agent", %{"id" => agent_id}, socket) do
-    Logger.info("Force disconnecting agent: #{agent_id}")
-
-    # FIXME: Call SecretHub.Core.Connections.force_disconnect_agent(agent_id)
-
-    socket =
-      socket
-      |> put_flash(:info, "Agent disconnected successfully")
-      |> push_patch(to: "/admin/agents")
-
-    {:noreply, socket}
-  end
-
-  @impl true
   def handle_event("show_remove_agent_modal", _params, socket) do
     socket =
       socket
@@ -299,7 +243,6 @@ defmodule SecretHub.Web.AgentDetailsComponent do
         socket
       ) do
     agent_id = socket.assigns.agent.id
-    Logger.info("Removing agent: #{agent_id}")
     send(self(), {:remove_agent, agent_id})
 
     socket =
@@ -322,7 +265,7 @@ defmodule SecretHub.Web.AgentDetailsComponent do
   # Helper functions
   defp status_badge_color(:connected), do: "bg-success/10 text-success"
   defp status_badge_color(:disconnected), do: "bg-surface-container text-on-surface"
-  defp status_badge_color(:error), do: "bg-error/10 text-error"
+  defp status_badge_color(_), do: "bg-error/10 text-error"
 
   defp format_datetime(nil), do: "Never"
 
@@ -330,37 +273,9 @@ defmodule SecretHub.Web.AgentDetailsComponent do
     DateTime.to_string(datetime)
   end
 
-  defp format_uptime(nil), do: "Offline"
+  defp format_uptime(nil), do: "—"
   defp format_uptime(hours) when hours < 1, do: "< 1 hour"
   defp format_uptime(hours) when hours < 24, do: "#{Float.round(hours, 1)} hours"
   defp format_uptime(hours) when hours < 168, do: "#{Float.round(hours / 24, 1)} days"
   defp format_uptime(hours), do: "#{Float.round(hours / 168, 1)} weeks"
-
-  defp activity_icon_color("secret_access"), do: "bg-primary text-primary-content"
-  defp activity_icon_color("policy_check"), do: "bg-success"
-  defp activity_icon_color("error"), do: "bg-error text-error-content"
-  defp activity_icon_color("connection"), do: "bg-warning"
-  defp activity_icon_color(_), do: "bg-surface-container-low0"
-
-  defp recent_activities(_agent_id) do
-    # FIXME: Replace with actual activity data from audit logs
-    [
-      %{
-        type: "secret_access",
-        description: "Accessed secret: prod.db.postgres.password",
-        timestamp: DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.add(-300, :second)
-      },
-      %{
-        type: "policy_check",
-        description: "Policy validation passed",
-        timestamp: DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.add(-600, :second)
-      },
-      %{
-        type: "connection",
-        description: "WebSocket connection established",
-        timestamp:
-          DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.add(-1800, :second)
-      }
-    ]
-  end
 end

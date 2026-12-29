@@ -21,7 +21,15 @@ defmodule SecretHub.Core.HostCredentialsTest do
   alias SecretHub.Core.RuntimeDatabaseFixture
   alias SecretHub.Core.RuntimeDatabaseFixture.VaultRepo
   alias SecretHub.Core.Vault.SealState
-  alias SecretHub.Shared.Schemas.{Agent, AuditLog, HostCredentialBinding, Policy, Secret}
+
+  alias SecretHub.Shared.Schemas.{
+    Agent,
+    AuditLog,
+    Certificate,
+    HostCredentialBinding,
+    Policy,
+    Secret
+  }
 
   setup_all do
     RuntimeDatabaseFixture.prepare_template()
@@ -54,6 +62,42 @@ defmodule SecretHub.Core.HostCredentialsTest do
       })
 
     %{a: a, b: b, source: source}
+  end
+
+  test "Agent removal erases owned entries, preserves reference sources and rolls back on audit failure",
+       ctx do
+    grant!(ctx.a, ~w(credential_write))
+    {:ok, %{"entry_id" => id}} = call(ctx.a, "credential_put", git("alice", "pw"))
+    owned = Repo.get!(HostCredentialBinding, id)
+    reference = git_reference!(ctx, "deploy")
+    agent = Agents.get_agent(ctx.a.public_id)
+
+    assert {:error, :agent_in_use} = Agents.delete_agent(agent.agent_id)
+    revoke_all!(ctx.a)
+    original = Application.fetch_env(:secrethub_core, :audit_hmac_secret)
+
+    try do
+      Application.put_env(:secrethub_core, :audit_hmac_secret, "")
+      assert {:error, :audit_unavailable} = Agents.delete_agent(agent.agent_id)
+      refute Agents.get_agent(agent.agent_id).certificate.revoked
+      assert Repo.get(HostCredentialBinding, id)
+      assert Repo.get(HostCredentialBinding, reference.id)
+      assert Repo.get(Secret, owned.secret_id)
+    after
+      case original do
+        {:ok, value} -> Application.put_env(:secrethub_core, :audit_hmac_secret, value)
+        :error -> Application.delete_env(:secrethub_core, :audit_hmac_secret)
+      end
+    end
+
+    assert {:ok, _} = Agents.delete_agent(agent.agent_id)
+    assert Repo.get!(Certificate, agent.certificate_id).revoked
+    refute Repo.get(HostCredentialBinding, id)
+    refute Repo.get(HostCredentialBinding, reference.id)
+    refute Repo.get(Secret, owned.secret_id)
+    assert Repo.get(Secret, ctx.source.id)
+    assert [] = SecretHub.Core.AuthorizationVersions.report().findings
+    assert {:ok, :valid} = Audit.verify_chain()
   end
 
   describe "owned entries" do

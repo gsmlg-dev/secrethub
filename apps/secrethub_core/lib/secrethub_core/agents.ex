@@ -15,9 +15,11 @@ defmodule SecretHub.Core.Agents do
   import Ecto.Query
 
   alias SecretHub.Core.Agents.ConnectionManager
-  alias SecretHub.Core.{Audit, Repo}
+  alias SecretHub.Core.{Audit, AuthorizationVersions, HostCredentials, Repo}
   alias SecretHub.Core.PKI.IssuancePolicy
-  alias SecretHub.Shared.Schemas.{Agent, Certificate, Lease, Policy}
+  alias SecretHub.Shared.Schemas.Agent
+  alias SecretHub.Shared.Schemas.Application, as: App
+  alias SecretHub.Shared.Schemas.{Certificate, Lease, Policy}
 
   @type result :: {:ok, term()} | {:error, term()}
   @runtime_connectable_statuses [
@@ -38,7 +40,7 @@ defmodule SecretHub.Core.Agents do
       agent_id = generate_agent_id(metadata)
 
       Repo.transact(fn ->
-        SecretHub.Core.AuthorizationVersions.lock_global()
+        AuthorizationVersions.lock_global()
 
         case Repo.get_by(Agent, agent_id: agent_id) do
           nil ->
@@ -80,40 +82,52 @@ defmodule SecretHub.Core.Agents do
     end
   end
 
-  @doc """
-  Mark agent as disconnected.
-  """
+  @doc "Mark a legacy channel disconnected without overwriting a concurrent suspension or revocation."
   def mark_disconnected(agent_id) do
+    mark_disconnected_if_current(from(a in Agent, where: a.agent_id == ^agent_id))
+
     case Repo.get_by(Agent, agent_id: agent_id) do
-      %Agent{status: status} = agent
-      when status in @runtime_disconnectable_statuses ->
-        agent
-        |> Ecto.Changeset.change(%{
-          status: :disconnected,
-          last_seen_at: DateTime.utc_now() |> DateTime.truncate(:second)
-        })
-        |> Repo.update()
-
-      %Agent{} = agent ->
-        {:ok, agent}
-
-      nil ->
-        {:error, "Agent not found"}
+      nil -> {:error, "Agent not found"}
+      agent -> {:ok, agent}
     end
   end
 
   @doc "Mark a runtime channel disconnected only if its certificate is still bound."
   def mark_disconnected(agent_id, certificate_id) when is_binary(certificate_id) do
+    from(a in Agent,
+      where: a.agent_id == ^agent_id and a.certificate_id == ^certificate_id
+    )
+    |> mark_disconnected_if_current()
+  end
+
+  defp mark_disconnected_if_current(query) do
     now = DateTime.utc_now() |> DateTime.truncate(:second)
 
-    from(a in Agent,
-      where:
-        a.agent_id == ^agent_id and a.certificate_id == ^certificate_id and
-          a.status in ^@runtime_disconnectable_statuses
-    )
+    query
+    |> where([a], a.status in ^@runtime_disconnectable_statuses)
     |> Repo.update_all(set: [status: :disconnected, last_seen_at: now, updated_at: now])
 
     :ok
+  end
+
+  @doc """
+  Request disconnection of the current local runtime channel. The signed event
+  records intent. Only channel termination updates the persisted connection
+  state. This does not suspend the Agent or prevent automatic reconnection.
+  """
+  def request_disconnect(agent_id) when is_binary(agent_id) do
+    with %Agent{} = agent <- Repo.get_by(Agent, agent_id: agent_id),
+         {:ok, connection} <- ConnectionManager.get_connection(agent_id),
+         :ok <- audit_lifecycle(agent, :disconnect_requested) do
+      ConnectionManager.request_disconnect(agent_id, connection.socket_pid)
+    else
+      nil -> {:error, :not_found}
+      {:error, _} = error -> error
+    end
+  rescue
+    _ in [DBConnection.ConnectionError, Postgrex.Error] -> {:error, :unavailable}
+  catch
+    :exit, _ -> {:error, :unavailable}
   end
 
   @doc """
@@ -209,27 +223,44 @@ defmodule SecretHub.Core.Agents do
   @doc """
   Delete an agent registration.
 
-  The agent is disconnected first and active leases are expired before the
-  registration row is removed. Historical audit and lease rows keep the string
-  agent identifier for traceability.
+  Remove applications and unbind policies first. Expire leases, revoke the
+  certificate, erase owned credentials and record the event atomically.
+  Historical audit and lease rows keep the public Agent ID for traceability.
   """
   def delete_agent(agent_id) do
-    case Repo.get_by(Agent, agent_id: agent_id) do
-      %Agent{} = agent ->
-        disconnect_if_running(agent_id, "removed")
-        cancel_agent_leases(agent_id)
+    result =
+      Repo.transact(fn ->
+        AuthorizationVersions.lock_global()
 
-        case Repo.delete(agent) do
-          {:ok, deleted_agent} ->
-            Logger.info("Deleted agent: #{agent_id}")
-            {:ok, deleted_agent}
-
-          {:error, reason} ->
-            {:error, reason}
+        case Repo.get_by(Agent, agent_id: agent_id) do
+          nil -> {:error, "Agent not found"}
+          agent -> delete_agent_locked(agent)
         end
+      end)
 
-      nil ->
-        {:error, "Agent not found"}
+    with {:ok, deleted} <- result do
+      disconnect_if_running(agent_id, "removed")
+      {:ok, deleted}
+    end
+  end
+
+  defp delete_agent_locked(agent) do
+    if Repo.exists?(from(a in App, where: a.agent_id == ^agent.id)) or
+         AuthorizationVersions.policy_bound?(agent) do
+      {:error, :agent_in_use}
+    else
+      delete_unbound_agent(agent)
+    end
+  end
+
+  defp delete_unbound_agent(agent) do
+    HostCredentials.erase_owned_for_deletion!(agent)
+    cancel_agent_leases(agent.agent_id)
+
+    with :ok <- revoke_agent_certificate_locked(agent.certificate_id, :deleted),
+         {:ok, deleted} <- Repo.delete(agent),
+         :ok <- audit_lifecycle(agent, :deleted) do
+      {:ok, deleted}
     end
   end
 
@@ -288,7 +319,7 @@ defmodule SecretHub.Core.Agents do
   """
   def assign_policies(agent_id, policy_ids) when is_list(policy_ids) do
     Repo.transaction(fn ->
-      SecretHub.Core.AuthorizationVersions.lock_global()
+      AuthorizationVersions.lock_global()
       agent = Repo.get_by(Agent, agent_id: agent_id) || Repo.rollback("Agent not found")
       selected = Repo.all(from(p in Policy, where: p.id in ^policy_ids))
       subject = "agent:" <> agent.id
@@ -393,7 +424,7 @@ defmodule SecretHub.Core.Agents do
   """
   def register_agent(attrs) do
     Repo.transaction(fn ->
-      SecretHub.Core.AuthorizationVersions.lock_global()
+      AuthorizationVersions.lock_global()
 
       case register_agent_locked(attrs) do
         {:ok, agent} -> agent
@@ -503,7 +534,7 @@ defmodule SecretHub.Core.Agents do
 
   defp authenticate_agent_with_valid_approle(agent) do
     Repo.transact(fn ->
-      SecretHub.Core.AuthorizationVersions.lock_global()
+      AuthorizationVersions.lock_global()
 
       # A concurrent login may have consumed this bootstrap grant already.
       with %Agent{status: :pending_bootstrap, role_id: role, secret_id: secret} = current
@@ -697,7 +728,7 @@ defmodule SecretHub.Core.Agents do
   defp disable_agent(selector, status, reason) do
     result =
       Repo.transact(fn ->
-        SecretHub.Core.AuthorizationVersions.lock_global()
+        AuthorizationVersions.lock_global()
 
         case Repo.get_by(Agent, selector) do
           nil -> {:error, "Agent not found"}
@@ -712,9 +743,12 @@ defmodule SecretHub.Core.Agents do
     end
   end
 
+  defp disable_locked(%Agent{status: :revoked}, :suspended, _reason), do: {:error, :revoked}
+
   defp disable_locked(agent, status, reason) do
     changeset =
       case status do
+        same when same == agent.status -> Ecto.Changeset.change(agent)
         :suspended -> Agent.suspend_changeset(agent, reason)
         :revoked -> Agent.revoke_changeset(agent, reason)
       end
@@ -723,32 +757,34 @@ defmodule SecretHub.Core.Agents do
          :ok <- revoke_agent_certificate_locked(updated.certificate_id, status) do
       cancel_agent_leases(updated.agent_id)
 
-      case audit_disable(updated) do
-        {:ok, _} -> {:ok, updated}
-        {:error, _} -> {:error, :audit_unavailable}
-      end
+      with :ok <- audit_lifecycle(updated, status), do: {:ok, updated}
     end
   end
 
-  defp audit_disable(agent) do
+  defp audit_lifecycle(agent, action) do
     Audit.log_event(%{
-      event_type: "auth.agent_#{agent.status}",
+      event_type: "auth.agent_#{action}",
       hash_version: 2,
       actor_type: "system",
       actor_id: "secrethub_core",
       agent_id: agent.agent_id,
-      access_granted: false,
+      access_granted: if(action == :disconnect_requested, do: nil, else: false),
       event_data: %{"agent_id" => agent.agent_id, "certificate_id" => agent.certificate_id}
     })
+    |> case do
+      {:ok, _} -> :ok
+      {:error, _} -> {:error, :audit_unavailable}
+    end
   end
 
   defp revoke_agent_certificate_locked(nil, _status), do: :ok
 
   defp revoke_agent_certificate_locked(certificate_id, status) do
-    with %Certificate{} = certificate <- Repo.get(Certificate, certificate_id),
+    with %Certificate{revoked: false} = certificate <- Repo.get(Certificate, certificate_id),
          {:ok, _} <- Repo.update(Certificate.revoke_changeset(certificate, "Agent #{status}")) do
       :ok
     else
+      %Certificate{revoked: true} -> :ok
       nil -> {:error, :certificate_not_found}
       {:error, reason} -> {:error, reason}
     end
@@ -760,6 +796,12 @@ defmodule SecretHub.Core.Agents do
     else
       :ok
     end
+  catch
+    # The transaction is already durable. A registry restart must not report
+    # the committed state as a failed mutation. Runtime access rechecks it.
+    :exit, _ ->
+      Logger.warning("Agent channel notification unavailable", agent_id: agent_id)
+      :ok
   end
 
   defp validate_bootstrap_credentials(role_id, secret_id) do

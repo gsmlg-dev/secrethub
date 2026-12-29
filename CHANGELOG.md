@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Require explicit runtime policy scope and revision checks in management.
+  Validate templates, use runtime decisions in the simulator and audit
+  policy and Agent changes. Review [existing global policies and legacy
+  conditions](docs/security/runtime-authorization.md#management-cutover-checklist)
+  before rollout. Agent connection and dashboard metrics now reflect local
+  observations. Unsupported management actions return HTTP 501.
+
 - Add Agent-scoped static secret publication (`secret_write_v1`): a local
   process on an Agent host writes or deletes Core static secrets through the
   Agent socket (`secret_put`, `secret_delete`). Writes are versioned and

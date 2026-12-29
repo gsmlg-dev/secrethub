@@ -67,6 +67,15 @@ defmodule SecretHub.Core.Agents.ConnectionManager do
     GenServer.call(server, {:disconnect, agent_id, reason})
   end
 
+  @doc """
+  Signal only the channel observed by the operator request. A replacement
+  connection must not receive an earlier request. Keep the entry until the
+  channel terminates so the registry continues to reflect the live process.
+  """
+  def request_disconnect(agent_id, socket_pid) do
+    GenServer.call(__MODULE__, {:request_disconnect, agent_id, socket_pid})
+  end
+
   @impl true
   def init(_opts) do
     {:ok, %{connections: %{}, monitors: %{}, refs_by_agent: %{}}}
@@ -138,6 +147,21 @@ defmodule SecretHub.Core.Agents.ConnectionManager do
         {:reply, :ok, state}
 
       :error ->
+        {:reply, {:error, :not_connected}, state}
+    end
+  end
+
+  def handle_call({:request_disconnect, agent_id, pid}, _from, state) do
+    case Map.fetch(state.connections, agent_id) do
+      {:ok, %{socket_pid: ^pid}} ->
+        if Process.alive?(pid) do
+          send(pid, {:secrethub_agent_disconnect, :operator_disconnect})
+          {:reply, {:ok, :requested}, state}
+        else
+          {:reply, {:error, :not_connected}, remove_connection(state, agent_id)}
+        end
+
+      _ ->
         {:reply, {:error, :not_connected}, state}
     end
   end

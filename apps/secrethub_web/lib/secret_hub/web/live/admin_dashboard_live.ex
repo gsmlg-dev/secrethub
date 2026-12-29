@@ -4,89 +4,23 @@ defmodule SecretHub.Web.AdminDashboardLive do
   """
 
   use SecretHub.Web, :live_view
-  require Logger
-
-  alias SecretHub.Core.{Agents, Audit, Secrets}
-  alias SecretHub.Core.Repo
-  alias SecretHub.Shared.Schemas.{Lease, RotationSchedule}
-  import Ecto.Query
+  alias SecretHub.Core.{Repo, Secrets}
+  alias SecretHub.Shared.Schemas.RotationSchedule
+  alias SecretHub.Web.AgentManagement
 
   @impl true
   def mount(_params, _session, socket) do
-    if connected?(socket) do
-      :timer.send_interval(30_000, :refresh_dashboard)
-    end
-
-    socket =
-      socket
-      |> assign(:system_stats, load_system_stats())
-      |> assign(:agents, load_agents())
-      |> assign(:secret_stats, load_secret_stats())
-      |> assign(:audit_stats, load_audit_stats())
-      |> assign(:loading, false)
-
-    {:ok, socket}
+    if connected?(socket), do: :timer.send_interval(30_000, :refresh_dashboard)
+    {:ok, refresh(socket)}
   end
 
   @impl true
-  def handle_info(:refresh_dashboard, socket) do
-    socket =
-      socket
-      |> assign(:system_stats, load_system_stats())
-      |> assign(:agents, load_agents())
-      |> assign(:secret_stats, load_secret_stats())
-      |> assign(:audit_stats, load_audit_stats())
-
-    {:noreply, socket}
-  end
+  def handle_info(:refresh_dashboard, socket), do: {:noreply, refresh(socket)}
 
   @impl true
-  def handle_event("rotate_all_leases", _params, socket) do
-    Logger.info("Rotating all leases")
-    # FIXME: Call SecretHub.Core.Secrets.rotate_all_leases()
-
-    socket = put_flash(socket, :info, "Lease rotation started")
-    {:noreply, socket}
-  end
-
-  @impl true
-  def handle_event("cleanup_expired_secrets", _params, socket) do
-    Logger.info("Cleaning up expired secrets")
-    # FIXME: Call SecretHub.Core.Secrets.cleanup_expired_secrets()
-
-    socket = put_flash(socket, :info, "Cleanup started")
-    {:noreply, socket}
-  end
-
-  @impl true
-  def handle_event("export_audit_logs", _params, socket) do
-    Logger.info("Exporting audit logs")
-    # FIXME: Generate and trigger download of audit logs
-
-    socket = put_flash(socket, :info, "Export started")
-    {:noreply, socket}
-  end
-
-  @impl true
-  def handle_event("disconnect_agent", %{"agent_id" => agent_id}, socket) do
-    Logger.info("Disconnecting agent: #{agent_id}")
-    # FIXME: Call SecretHub.Core.Connections.disconnect_agent(agent_id)
-
-    updated_agents =
-      Enum.map(socket.assigns.agents, fn agent ->
-        if agent.id == agent_id do
-          %{agent | status: :disconnecting}
-        else
-          agent
-        end
-      end)
-
-    socket =
-      socket
-      |> assign(:agents, updated_agents)
-      |> put_flash(:info, "Agent disconnected successfully")
-
-    {:noreply, socket}
+  def handle_event("disconnect_agent", %{"id" => id}, socket) do
+    {kind, message} = AgentManagement.disconnect(id)
+    {:noreply, socket |> put_flash(kind, message) |> refresh()}
   end
 
   @impl true
@@ -113,7 +47,7 @@ defmodule SecretHub.Web.AdminDashboardLive do
               <div class="p-2 rounded-lg bg-success/10 text-success">
                 <.dm_icon name="ui:server" class="w-6 h-6" />
               </div>
-              <span>Active Agents</span>
+              <span>Connected Agents on This Core</span>
             </div>
           </:title>
           <p class="text-3xl font-bold text-on-surface">{@system_stats.active_agents}</p>
@@ -139,11 +73,11 @@ defmodule SecretHub.Web.AdminDashboardLive do
               <div class="p-2 rounded-lg bg-warning/10 text-warning">
                 <.dm_icon name="ui:database" class="w-6 h-6" />
               </div>
-              <span>Storage Used</span>
+              <span>Database Size</span>
             </div>
           </:title>
           <p class="text-3xl font-bold text-on-surface">
-            {Float.round(@system_stats.storage_used_gb, 2)} GB
+            {@system_stats.database_size}
           </p>
         </.dm_card>
       </div>
@@ -158,7 +92,14 @@ defmodule SecretHub.Web.AdminDashboardLive do
             </.dm_link>
           </div>
         </:title>
-        <.data_grid_frame id="connected-agents-grid" label="Connected agents" pinned_actions>
+        <p :if={is_nil(@agents)}>Connection registry unavailable</p>
+        <p :if={@agents == []}>No connected Agents on this Core.</p>
+        <.data_grid_frame
+          :if={@agents not in [nil, []]}
+          id="connected-agents-grid"
+          label="Connected agents"
+          pinned_actions
+        >
           <table class="table table-hover w-full">
             <thead>
               <tr>
@@ -194,8 +135,8 @@ defmodule SecretHub.Web.AdminDashboardLive do
                         icon="ui:connection-off"
                         class="text-error"
                         phx-click="disconnect_agent"
-                        phx-value-agent-id={agent.id}
-                        data-confirm="Are you sure you want to disconnect this agent?"
+                        phx-value-id={agent.id}
+                        data-confirm="Disconnect this session? The Agent can reconnect automatically."
                       />
                     </div>
                   </td>
@@ -206,35 +147,7 @@ defmodule SecretHub.Web.AdminDashboardLive do
         </.data_grid_frame>
       </.dm_card>
 
-      <!-- Quick Actions -->
-      <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-        <.dm_card>
-          <:title>
-            <div class="flex items-center gap-2">
-              <.dm_icon name="ui:settings" class="w-5 h-5" />
-              <span>Maintenance</span>
-            </div>
-          </:title>
-          <div class="space-y-3">
-            <.dm_btn
-              variant="primary"
-              class="w-full"
-              phx-click="rotate_all_leases"
-              phx-disable-with="Rotating..."
-            >
-              Rotate All Leases
-            </.dm_btn>
-            <.dm_btn
-              variant="secondary"
-              class="w-full"
-              phx-click="cleanup_expired_secrets"
-              phx-disable-with="Cleaning..."
-            >
-              Cleanup Expired Secrets
-            </.dm_btn>
-          </div>
-        </.dm_card>
-
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
         <.dm_card>
           <:title>
             <div class="flex items-center gap-2">
@@ -283,208 +196,37 @@ defmodule SecretHub.Web.AdminDashboardLive do
 
   # Private functions - Real data fetching from Core modules
 
-  defp load_system_stats do
-    # Get secret statistics (with fallback for missing tables)
-    secret_stats =
-      try do
-        Secrets.get_secret_stats()
-      rescue
-        _ -> %{total: 0, static: 0, dynamic: 0}
-      end
-
-    # Get agent statistics (with fallback for missing tables)
-    agent_stats =
-      try do
-        Agents.get_agent_stats()
-      rescue
-        _ -> %{active: 0, total: 0}
-      end
-
-    # Calculate uptime from VM start time
+  defp refresh(socket) do
+    connections = AgentManagement.connections()
     {uptime_ms, _} = :erlang.statistics(:wall_clock)
-    uptime_hours = uptime_ms / 1000 / 60 / 60
+    secrets = Secrets.get_secret_stats()
 
-    # Get last rotation from rotation schedules
-    last_rotation = get_last_rotation_time()
-
-    # Estimate storage (database size approximation)
-    storage_gb = estimate_storage_usage()
-
-    %{
-      total_secrets: secret_stats.total || 0,
-      static_secrets: secret_stats.static || 0,
-      dynamic_secrets: secret_stats.dynamic || 0,
-      active_agents: agent_stats.active || 0,
-      uptime_hours: Float.round(uptime_hours, 1),
-      storage_used_gb: storage_gb,
-      last_rotation: last_rotation
+    stats = %{
+      total_secrets: secrets.total,
+      static_secrets: secrets.static,
+      dynamic_secrets: secrets.dynamic,
+      active_agents: if(connections, do: map_size(connections), else: "Unavailable"),
+      uptime_hours: uptime_ms / 3_600_000,
+      database_size: database_size(),
+      last_rotation: last_rotation()
     }
+
+    assign(socket, system_stats: stats, agents: AgentManagement.online(connections))
   end
 
-  defp load_agents do
-    # Get all agents from database, ordered by last seen
-    # With fallback for missing agents table
-    agents =
-      try do
-        Agents.list_agents()
-      rescue
-        _ -> []
-      end
-
-    # Transform to the format expected by the template
-    Enum.map(agents, fn agent ->
-      %{
-        id: agent.agent_id,
-        name: agent.name || agent.agent_id,
-        status: map_agent_status(agent.status),
-        last_seen: agent.last_seen_at || agent.last_heartbeat_at,
-        ip_address: agent.ip_address || "Unknown"
-      }
-    end)
-    |> Enum.sort_by(& &1.last_seen, {:desc, DateTime})
+  defp database_size do
+    case Repo.query("SELECT pg_size_pretty(pg_database_size(current_database()))") do
+      {:ok, %{rows: [[size]]}} -> size
+      _ -> "Unavailable"
+    end
   end
 
-  defp load_secret_stats do
-    secret_stats = safe_get_secret_stats()
-    now = DateTime.utc_now() |> DateTime.truncate(:second)
-
-    %{
-      total_secrets: secret_stats.total || 0,
-      static_secrets: secret_stats.static || 0,
-      dynamic_secrets: secret_stats.dynamic || 0,
-      secrets_rotated_24h: count_rotated_last_24h(now),
-      secrets_expiring_7d: count_expiring_next_7d(now),
-      most_accessed_secret: get_most_accessed_secret()
-    }
-  end
-
-  defp safe_get_secret_stats do
-    Secrets.get_secret_stats()
-  rescue
-    _ -> %{total: 0, static: 0, dynamic: 0}
-  end
-
-  defp count_rotated_last_24h(now) do
-    yesterday = DateTime.add(now, -86_400, :second)
-
-    Repo.aggregate(
-      from(r in RotationSchedule, where: r.last_rotated_at >= ^yesterday),
-      :count,
-      :id
-    ) || 0
-  rescue
-    _ -> 0
-  end
-
-  defp count_expiring_next_7d(now) do
-    next_week = DateTime.add(now, 7 * 86_400, :second)
-
-    Repo.aggregate(
-      from(l in Lease,
-        where: l.expires_at <= ^next_week and l.expires_at > ^now
-      ),
-      :count,
-      :id
-    ) || 0
-  rescue
-    _ -> 0
-  end
-
-  defp load_audit_stats do
-    # Get audit statistics from the Audit module with fallback
-    audit_stats =
-      try do
-        Audit.get_stats()
-      rescue
-        _ -> %{recent_24h: 0, access_denied: 0}
-      end
-
-    # Count active policies
-    active_policies =
-      try do
-        Repo.aggregate(
-          from(p in SecretHub.Shared.Schemas.Policy,
-            where: p.enabled == true
-          ),
-          :count,
-          :id
-        ) || 0
-      rescue
-        _ -> 0
-      end
-
-    %{
-      total_events_24h: audit_stats.recent_24h || 0,
-      access_denied_24h: audit_stats.access_denied || 0,
-      active_policies: active_policies
-    }
-  end
-
-  # Helper functions for data fetching
-
-  defp get_last_rotation_time do
-    query =
-      from(r in RotationSchedule,
-        where: not is_nil(r.last_rotated_at),
-        order_by: [desc: r.last_rotated_at],
-        limit: 1,
-        select: r.last_rotated_at
-      )
-
-    case Repo.one(query) do
+  defp last_rotation do
+    case Repo.aggregate(RotationSchedule, :max, :last_rotation_at) do
       nil -> "Never"
       datetime -> DateTime.to_iso8601(datetime)
     end
-  rescue
-    _ -> "N/A"
   end
-
-  defp estimate_storage_usage do
-    # Simple estimate based on table counts
-    # In production, you could query pg_database_size() or similar
-    secret_count = Repo.aggregate(SecretHub.Shared.Schemas.Secret, :count, :id) || 0
-    audit_count = Repo.aggregate(SecretHub.Shared.Schemas.AuditLog, :count, :id) || 0
-
-    # Rough estimate: ~10KB per secret, ~1KB per audit log
-    gb = (secret_count * 10 + audit_count) / 1_000_000
-    Float.round(max(gb, 0.01), 2)
-  rescue
-    _ -> 0.0
-  end
-
-  defp get_most_accessed_secret do
-    # Get the most accessed secret from audit logs
-    query =
-      from(a in SecretHub.Shared.Schemas.AuditLog,
-        where: a.event_type == "secret.accessed" and not is_nil(a.secret_id),
-        group_by: a.secret_id,
-        order_by: [desc: count(a.id)],
-        limit: 1,
-        select: a.secret_id
-      )
-
-    case Repo.one(query) do
-      nil ->
-        "N/A"
-
-      secret_id ->
-        case Repo.get(SecretHub.Shared.Schemas.Secret, secret_id) do
-          nil -> "Unknown"
-          secret -> secret.secret_path || secret.name || "Unknown"
-        end
-    end
-  rescue
-    _ -> "N/A"
-  end
-
-  defp map_agent_status(:active), do: :connected
-  defp map_agent_status(:connected), do: :connected
-  defp map_agent_status(:trusted_connected), do: :connected
-  defp map_agent_status(:disconnected), do: :disconnected
-  defp map_agent_status(:suspended), do: :error
-  defp map_agent_status(:revoked), do: :error
-  defp map_agent_status(:pending_bootstrap), do: :disconnected
-  defp map_agent_status(_), do: :disconnected
 
   defp status_color(:connected), do: "bg-success"
   defp status_color(:disconnected), do: "bg-outline"

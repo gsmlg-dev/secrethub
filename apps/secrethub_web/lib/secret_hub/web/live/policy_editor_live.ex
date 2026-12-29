@@ -1,845 +1,488 @@
 defmodule SecretHub.Web.PolicyEditorLive do
   @moduledoc """
-  Advanced policy creation and editing interface with tab-based navigation.
-
-  Features:
-  - Tab-based interface for policy configuration
-  - Real-time JSON preview
-  - Validation feedback
-  - Template-based creation
+  Runtime policy editor. Empty scopes require an explicit decision. The
+  original revision and available empty scope belong to the server.
   """
-
   use SecretHub.Web, :live_view
-  require Logger
 
-  alias SecretHub.Core.{Agents, Policies, PolicyTemplates}
+  alias SecretHub.Core.{Policies, PolicyEvaluator, PolicyTemplates}
+  alias SecretHub.Web.PolicyForm
+
+  @tabs [
+    {"basic", "Basic Info"},
+    {"secrets", "Allowed Secrets"},
+    {"operations", "Operations"},
+    {"conditions", "Conditions"},
+    {"entities", "Entity Bindings"}
+  ]
+  @days ~w(monday tuesday wednesday thursday friday saturday sunday)
 
   @impl true
   def mount(_params, _session, socket) do
-    agents = list_agents()
-
-    socket =
-      socket
-      |> assign(:agents, agents)
-      |> assign(:active_tab, "basic")
-      |> assign(:validation_errors, [])
-      |> assign(:page_title, "Create Policy")
-
-    {:ok, socket}
+    {:ok, assign(socket, tabs: @tabs, days: @days)}
   end
 
   @impl true
-  def handle_params(%{"id" => policy_id}, _url, socket) do
-    case Policies.get_policy(policy_id) do
+  def handle_params(%{"id" => id}, _url, socket) do
+    case PolicyForm.get_policy(id) do
       {:ok, policy} ->
-        form_data = %{
-          "name" => policy.name,
-          "description" => policy.description || "",
-          "deny_policy" => policy.deny_policy || false,
-          "allowed_secrets" => get_in(policy.policy_document, ["allowed_secrets"]) || [],
-          "allowed_operations" =>
-            get_in(policy.policy_document, ["allowed_operations"]) || ["read"],
-          "conditions" => get_in(policy.policy_document, ["conditions"]) || %{},
-          "entity_bindings" => policy.entity_bindings || []
-        }
+        errors = PolicyEvaluator.runtime_errors(policy.policy_document, policy.max_ttl_seconds)
 
         socket =
           socket
-          |> assign(:form_mode, :edit)
-          |> assign(:policy, policy)
-          |> assign(:form_data, form_data)
-          |> assign(:page_title, "Edit Policy: #{policy.name}")
+          |> assign(policy: policy, page_title: "Edit Policy", review: errors)
+          |> load_form(policy.policy_document, policy.description)
 
         {:noreply, socket}
 
-      {:error, _reason} ->
-        socket =
-          socket
-          |> put_flash(:error, "Policy not found")
-          |> redirect(to: "/admin/policies")
-
-        {:noreply, socket}
+      _ ->
+        {:noreply,
+         socket |> put_flash(:error, "Policy not found") |> redirect(to: "/admin/policies")}
     end
   end
 
-  def handle_params(%{"template" => template_name}, _url, socket) do
-    case PolicyTemplates.get_template(template_name) do
+  def handle_params(%{"template" => name}, _url, socket) do
+    case PolicyTemplates.get_template(name) do
       nil ->
         socket =
           socket
-          |> put_flash(:error, "Template not found")
+          |> put_flash(:error, "This template is unavailable. Select a current template.")
           |> redirect(to: "/admin/policies/templates")
 
         {:noreply, socket}
 
       template ->
-        form_data = %{
-          "name" => "",
-          "description" => template.description,
-          "deny_policy" => false,
-          "allowed_secrets" => template.policy_document["allowed_secrets"] || [],
-          "allowed_operations" => template.policy_document["allowed_operations"] || ["read"],
-          "conditions" => template.policy_document["conditions"] || %{},
-          "entity_bindings" => []
-        }
-
-        socket =
-          socket
-          |> assign(:form_mode, :create)
-          |> assign(:policy, nil)
-          |> assign(:form_data, form_data)
-          |> assign(:page_title, "Create Policy from Template: #{template.display_name}")
-          |> put_flash(:info, "Policy pre-filled from template: #{template.display_name}")
-
-        {:noreply, socket}
+        new_policy(socket, template.policy_document, template.description)
     end
   end
 
   def handle_params(_params, _url, socket) do
-    form_data = %{
-      "name" => "",
-      "description" => "",
-      "deny_policy" => false,
-      "allowed_secrets" => [],
-      "allowed_operations" => ["read"],
-      "conditions" => %{},
-      "entity_bindings" => []
-    }
+    new_policy(socket, %{"allowed_operations" => ["read"]}, "")
+  end
 
+  defp new_policy(socket, document, description) do
     socket =
       socket
-      |> assign(:form_mode, :create)
-      |> assign(:policy, nil)
-      |> assign(:form_data, form_data)
+      |> assign(policy: nil, page_title: "Create Policy", review: [])
+      |> load_form(document, description)
 
     {:noreply, socket}
   end
+
+  defp load_form(socket, doc, description) do
+    policy = socket.assigns.policy
+    bindings = (policy && policy.entity_bindings) || []
+    ops = PolicyForm.operations(strings(doc["allowed_operations"]))
+    patterns = strings(doc["allowed_secrets"])
+    conditions = if is_map(doc["conditions"]), do: doc["conditions"], else: %{}
+    [from_time, until_time] = range_parts(conditions["time_of_day"], "-")
+    [from_date, until_date] = range_parts(conditions["date_range"], ",")
+
+    fields = %{
+      "name" => (policy && policy.name) || "",
+      "description" => description || "",
+      "deny_policy" => if(policy && policy.deny_policy, do: "true", else: "false"),
+      "entity_bindings" => bindings,
+      "allowed_operations" => Enum.filter(ops, &(&1 in strings(doc["allowed_operations"]))),
+      "days" => strings(conditions["days_of_week"]) |> Enum.filter(&(&1 in @days)),
+      "start_time" => from_time,
+      "end_time" => until_time,
+      "start_date" => from_date,
+      "end_date" => until_date
+    }
+
+    assign(socket,
+      active_tab: "basic",
+      errors: [],
+      fields: fields,
+      patterns: patterns,
+      operations: ops,
+      subjects: PolicyForm.subjects(bindings),
+      empty_scope: empty_scope(policy)
+    )
+  end
+
+  defp empty_scope(nil), do: :global
+  defp empty_scope(%{bindings_detached: false, entity_bindings: []}), do: :global
+  defp empty_scope(_), do: :detached
+
+  defp strings(values) when is_list(values), do: Enum.filter(values, &is_binary/1)
+  defp strings(_), do: []
+
+  defp range_parts(value, separator) when is_binary(value) do
+    case String.split(value, separator) do
+      [first, last] -> [first, last]
+      _ -> ["", ""]
+    end
+  end
+
+  defp range_parts(_, _), do: ["", ""]
 
   @impl true
   def handle_event("switch_tab", %{"tab" => tab}, socket) do
-    socket = assign(socket, :active_tab, tab)
-    {:noreply, socket}
+    {:noreply, assign(socket, :active_tab, tab)}
   end
 
-  @impl true
-  def handle_event("update_field", %{"field" => field, "value" => value}, socket) do
-    form_data = Map.put(socket.assigns.form_data, field, value)
-    socket = assign(socket, :form_data, form_data)
-    {:noreply, socket}
-  end
+  def handle_event("add_secret_pattern", %{"pattern" => value}, socket) when is_binary(value) do
+    pattern = String.trim(value)
 
-  @impl true
-  def handle_event("toggle_deny_policy", _params, socket) do
-    current = socket.assigns.form_data["deny_policy"]
-    form_data = Map.put(socket.assigns.form_data, "deny_policy", !current)
-    socket = assign(socket, :form_data, form_data)
-    {:noreply, socket}
-  end
-
-  @impl true
-  def handle_event("add_secret_pattern", %{"pattern" => pattern}, socket) do
-    pattern = String.trim(pattern)
-
-    if pattern != "" do
-      current_patterns = socket.assigns.form_data["allowed_secrets"]
-      new_patterns = [pattern | current_patterns] |> Enum.uniq()
-      form_data = Map.put(socket.assigns.form_data, "allowed_secrets", new_patterns)
-
-      {:noreply, assign(socket, :form_data, form_data)}
+    if PolicyEvaluator.valid_runtime_pattern?(pattern) and byte_size(pattern) <= 512 do
+      patterns = Enum.uniq(socket.assigns.patterns ++ [pattern])
+      {:noreply, assign(socket, patterns: patterns, errors: [])}
     else
-      {:noreply, socket}
+      {:noreply,
+       assign(socket, errors: ["Use a dot-delimited resource pattern with up to 512 bytes."])}
     end
   end
 
-  @impl true
-  def handle_event("remove_secret_pattern", %{"pattern" => pattern}, socket) do
-    current_patterns = socket.assigns.form_data["allowed_secrets"]
-    new_patterns = Enum.reject(current_patterns, &(&1 == pattern))
-    form_data = Map.put(socket.assigns.form_data, "allowed_secrets", new_patterns)
-
-    {:noreply, assign(socket, :form_data, form_data)}
+  def handle_event("remove_secret_pattern", %{"pattern" => value}, socket) do
+    {:noreply, assign(socket, patterns: List.delete(socket.assigns.patterns, value))}
   end
 
-  @impl true
-  def handle_event("toggle_operation", %{"operation" => operation}, socket) do
-    current_ops = socket.assigns.form_data["allowed_operations"]
-
-    new_ops =
-      if operation in current_ops do
-        Enum.reject(current_ops, &(&1 == operation))
-      else
-        [operation | current_ops]
-      end
-
-    form_data = Map.put(socket.assigns.form_data, "allowed_operations", new_ops)
-    {:noreply, assign(socket, :form_data, form_data)}
+  def handle_event("preview", fields, socket) do
+    {:noreply, assign(socket, fields: fields, errors: [])}
   end
 
-  @impl true
-  def handle_event("update_condition", %{"condition" => condition, "value" => value}, socket) do
-    conditions = socket.assigns.form_data["conditions"]
+  def handle_event("save_policy", fields, socket) do
+    socket = assign(socket, :fields, fields)
+    assigns = socket.assigns
 
+    with :ok <- reviewed?(assigns.review, fields),
+         {:ok, scope} <- selected_scope(assigns),
+         {:ok, _} <- save(assigns.policy, attributes(fields, assigns.patterns), scope) do
+      {:noreply, socket |> put_flash(:info, "Policy saved") |> redirect(to: "/admin/policies")}
+    else
+      {:error, :review_required} ->
+        {:noreply, assign(socket, errors: ["Review and confirm the replacement document."])}
+
+      {:error, reason} ->
+        {:noreply, assign(socket, errors: PolicyForm.errors(reason))}
+    end
+  end
+
+  defp reviewed?([], _fields), do: :ok
+  defp reviewed?(_, %{"replace_legacy" => "yes"}), do: :ok
+  defp reviewed?(_, _), do: {:error, :review_required}
+
+  defp selected_scope(%{fields: fields, empty_scope: empty, subjects: subjects}) do
+    bindings = Map.get(fields, "entity_bindings", [])
+    options = Map.new(subjects)
+
+    cond do
+      bindings == [] and fields["empty_scope"] == Atom.to_string(empty) -> {:ok, empty}
+      fields["empty_scope"] != nil or bindings == [] -> {:error, :invalid_scope}
+      is_list(bindings) and Enum.all?(bindings, &Map.has_key?(options, &1)) -> {:ok, :bound}
+      true -> {:error, :missing_subject}
+    end
+  end
+
+  defp save(nil, attrs, scope), do: Policies.create_runtime_policy(attrs, scope: scope)
+
+  defp save(policy, attrs, scope) do
+    Policies.update_runtime_policy(policy.id, attrs,
+      scope: scope,
+      expected_revision: policy.cli_revision
+    )
+  end
+
+  defp attributes(fields, patterns) do
+    %{
+      "name" => fields["name"],
+      "description" => fields["description"],
+      "deny_policy" => Map.get(fields, "deny_policy", "false"),
+      "max_ttl_seconds" => nil,
+      "entity_bindings" => Map.get(fields, "entity_bindings", []),
+      "policy_document" => document(fields, patterns)
+    }
+  end
+
+  defp document(fields, patterns) do
     conditions =
-      if value == "" do
-        Map.delete(conditions, condition)
-      else
-        Map.put(conditions, condition, value)
-      end
+      %{}
+      |> put_range("time_of_day", fields["start_time"], fields["end_time"], "-")
+      |> put_range("date_range", fields["start_date"], fields["end_date"], ",")
+      |> put_days(fields["days"])
 
-    form_data = Map.put(socket.assigns.form_data, "conditions", conditions)
-    {:noreply, assign(socket, :form_data, form_data)}
+    %{
+      "version" => "1.0",
+      "allowed_secrets" => patterns,
+      "allowed_operations" => Map.get(fields, "allowed_operations", []),
+      "conditions" => conditions
+    }
   end
 
-  @impl true
-  def handle_event("toggle_day", %{"day" => day}, socket) do
-    conditions = socket.assigns.form_data["conditions"]
-    current_days = Map.get(conditions, "days_of_week", [])
+  defp put_range(acc, _key, first, last, _) when first in [nil, ""] and last in [nil, ""], do: acc
 
-    new_days =
-      if day in current_days do
-        Enum.reject(current_days, &(&1 == day))
-      else
-        [day | current_days]
-      end
+  # Keep incomplete ranges invalid so clearing one endpoint cannot widen access.
+  defp put_range(acc, key, first, last, separator),
+    do: Map.put(acc, key, "#{first}#{separator}#{last}")
 
-    conditions = Map.put(conditions, "days_of_week", new_days)
-    form_data = Map.put(socket.assigns.form_data, "conditions", conditions)
-    {:noreply, assign(socket, :form_data, form_data)}
-  end
-
-  @impl true
-  def handle_event("bind_entity", %{"entity_id" => entity_id}, socket) do
-    if entity_id != "" do
-      current_bindings = socket.assigns.form_data["entity_bindings"]
-      new_bindings = [entity_id | current_bindings] |> Enum.uniq()
-      form_data = Map.put(socket.assigns.form_data, "entity_bindings", new_bindings)
-
-      {:noreply, assign(socket, :form_data, form_data)}
-    else
-      {:noreply, socket}
-    end
-  end
-
-  @impl true
-  def handle_event("unbind_entity", %{"entity_id" => entity_id}, socket) do
-    current_bindings = socket.assigns.form_data["entity_bindings"]
-    new_bindings = Enum.reject(current_bindings, &(&1 == entity_id))
-    form_data = Map.put(socket.assigns.form_data, "entity_bindings", new_bindings)
-
-    {:noreply, assign(socket, :form_data, form_data)}
-  end
-
-  @impl true
-  def handle_event("save_policy", _params, socket) do
-    errors = validate_policy_form(socket.assigns.form_data)
-
-    if Enum.empty?(errors) do
-      save_policy(socket)
-    else
-      socket =
-        socket
-        |> assign(:validation_errors, errors)
-        |> put_flash(:error, "Please fix validation errors")
-
-      {:noreply, socket}
-    end
-  end
+  defp put_days(acc, days) when days in [nil, []], do: acc
+  defp put_days(acc, days), do: Map.put(acc, "days_of_week", days)
 
   @impl true
   def render(assigns) do
     ~H"""
     <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-      <div class="mb-8">
-        <div class="flex items-center justify-between">
-          <div>
-            <h1 class="text-3xl font-bold text-on-surface">
-              {if @form_mode == :create, do: "Create Policy", else: "Edit Policy"}
-            </h1>
-            <p class="mt-2 text-sm text-on-surface-variant">
-              Configure policy rules and conditions
-            </p>
-          </div>
-          <.link
-            navigate="/admin/policies"
-            class="inline-flex items-center px-4 py-2 border border-outline-variant shadow-sm text-sm font-medium rounded-md text-on-surface bg-surface-container hover:bg-surface-container-low"
-          >
-            Cancel
-          </.link>
-        </div>
+      <div class="flex justify-between items-center mb-6">
+        <h1 class="text-3xl font-bold text-on-surface">{@page_title}</h1>
+        <.link navigate="/admin/policies" class="btn btn-outline">Cancel</.link>
       </div>
-      <!-- Validation Errors -->
-      <%= if !Enum.empty?(@validation_errors) do %>
-        <div class="mb-6 bg-error/5 border-l-4 border-error p-4">
-          <div class="flex">
-            <div class="flex-shrink-0">
-              <.dm_icon name="ui:close-circle" class="h-5 w-5 text-error" />
-            </div>
-            <div class="ml-3">
-              <h3 class="text-sm font-medium text-error">Validation errors:</h3>
-              <ul class="mt-2 text-sm text-error list-disc list-inside">
-                <%= for error <- @validation_errors do %>
-                  <li>{error}</li>
-                <% end %>
-              </ul>
-            </div>
-          </div>
-        </div>
-      <% end %>
+
+      <div :if={@errors != []} role="alert" class="mb-4 rounded-md bg-error/5 p-4 text-error">
+        <p :for={error <- @errors}>{error}</p>
+      </div>
 
       <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <!-- Tab Navigation and Form -->
         <div class="lg:col-span-2">
-          <div class="bg-surface-container shadow rounded-lg overflow-hidden">
-            <!-- Tabs -->
-            <div class="border-b border-outline-variant">
-              <nav class="-mb-px flex space-x-8 px-6" aria-label="Tabs">
-                <%= for {tab_id, tab_name} <- [
-                  {"basic", "Basic Info"},
-                  {"secrets", "Allowed Secrets"},
-                  {"operations", "Operations"},
-                  {"conditions", "Conditions"},
-                  {"entities", "Entity Bindings"}
-                ] do %>
-                  <button
-                    type="button"
-                    phx-click="switch_tab"
-                    phx-value-tab={tab_id}
-                    class={"whitespace-nowrap py-4 px-1 border-b-2 font-medium text-sm #{if @active_tab == tab_id, do: "border-primary text-primary", else: "border-transparent text-on-surface-variant hover:text-on-surface hover:border-outline-variant"}"}
-                  >
-                    {tab_name}
-                  </button>
-                <% end %>
-              </nav>
-            </div>
-            <!-- Tab Content -->
-            <div class="p-6">
-              <%= case @active_tab do %>
-                <% "basic" -> %>
-                  {render_basic_tab(assigns)}
-                <% "secrets" -> %>
-                  {render_secrets_tab(assigns)}
-                <% "operations" -> %>
-                  {render_operations_tab(assigns)}
-                <% "conditions" -> %>
-                  {render_conditions_tab(assigns)}
-                <% "entities" -> %>
-                  {render_entities_tab(assigns)}
-              <% end %>
-            </div>
-          </div>
-
-          <div class="mt-6 flex justify-end gap-3">
-            <.link
-              navigate="/admin/policies"
-              class="inline-flex items-center px-4 py-2 border border-outline-variant shadow-sm text-sm font-medium rounded-md text-on-surface bg-surface-container hover:bg-surface-container-low"
-            >
-              Cancel
-            </.link>
+          <nav class="flex gap-4 flex-wrap border-b border-outline-variant" aria-label="Policy editor">
             <button
+              :for={{tab, label} <- @tabs}
               type="button"
-              phx-click="save_policy"
-              class="inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-md shadow-sm text-primary-content bg-primary hover:bg-primary"
+              phx-click="switch_tab"
+              phx-value-tab={tab}
+              aria-pressed={@active_tab == tab}
+              class={[
+                "py-3 border-b-2 text-sm font-medium",
+                if(@active_tab == tab,
+                  do: "border-primary text-primary",
+                  else: "border-transparent text-on-surface-variant"
+                )
+              ]}
             >
-              {if @form_mode == :create, do: "Create Policy", else: "Update Policy"}
+              {label}
             </button>
-          </div>
-        </div>
-        <!-- JSON Preview Panel -->
-        <div class="lg:col-span-1">
-          <div class="bg-surface-container shadow rounded-lg p-6 sticky top-6">
-            <h3 class="text-lg font-medium text-on-surface mb-4">Policy Document Preview</h3>
-            <div class="bg-surface-container-low rounded-md p-3 overflow-x-auto">
-              <pre class="text-xs text-on-surface">{Jason.encode!(build_policy_document(@form_data), pretty: true)}</pre>
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-    """
-  end
+          </nav>
 
-  # Tab render functions
-
-  defp render_basic_tab(assigns) do
-    ~H"""
-    <div class="space-y-6">
-      <div>
-        <label class="block text-sm font-medium text-on-surface">
-          Policy Name <span class="text-error">*</span>
-        </label>
-        <input
-          type="text"
-          phx-blur="update_field"
-          phx-value-field="name"
-          value={@form_data["name"]}
-          class="input mt-1 block w-full border border-outline-variant rounded-md shadow-sm py-2 px-3 focus:outline-none focus:ring-primary focus:border-primary sm:text-sm"
-          placeholder="e.g., database-readonly"
-          required
-        />
-        <p class="mt-1 text-xs text-on-surface-variant">
-          A unique identifier for this policy
-        </p>
-      </div>
-
-      <div>
-        <label class="block text-sm font-medium text-on-surface">Description</label>
-        <textarea
-          phx-blur="update_field"
-          phx-value-field="description"
-          rows="3"
-          class="mt-1 block w-full border border-outline-variant rounded-md shadow-sm py-2 px-3 focus:outline-none focus:ring-primary focus:border-primary sm:text-sm"
-          placeholder="Describe what this policy controls..."
-        >{@form_data["description"]}</textarea>
-        <p class="mt-1 text-xs text-on-surface-variant">
-          Optional description to explain the policy's purpose
-        </p>
-      </div>
-
-      <div class="flex items-start">
-        <div class="flex items-center h-5">
-          <input
-            type="checkbox"
-            id="deny_policy"
-            phx-click="toggle_deny_policy"
-            checked={@form_data["deny_policy"]}
-            class="h-4 w-4 text-primary focus:ring-primary border-outline-variant rounded"
-          />
-        </div>
-        <div class="ml-3">
-          <label for="deny_policy" class="font-medium text-on-surface">Deny Policy</label>
-          <p class="text-sm text-on-surface-variant">
-            If enabled, this policy will block matching requests instead of allowing them.
-            Deny policies take precedence over allow policies.
-          </p>
-        </div>
-      </div>
-    </div>
-    """
-  end
-
-  defp render_secrets_tab(assigns) do
-    ~H"""
-    <div class="space-y-6">
-      <div>
-        <label class="block text-sm font-medium text-on-surface mb-2">
-          Allowed Secret Patterns <span class="text-error">*</span>
-        </label>
-        <p class="text-sm text-on-surface-variant mb-4">
-          Define which secrets this policy applies to using glob patterns.
-          Use <code class="px-1 py-0.5 bg-surface-container rounded text-xs">*</code>
-          to match any segment.
-        </p>
-
-        <form id="secret-pattern-form" phx-submit="add_secret_pattern" class="flex gap-2 mb-3">
-          <input
-            type="text"
-            name="pattern"
-            id="new-pattern-input"
-            class="input flex-1 border border-outline-variant rounded-md shadow-sm py-2 px-3 focus:outline-none focus:ring-primary focus:border-primary sm:text-sm"
-            placeholder="e.g., prod.db.*, *.password"
-            autocomplete="off"
-          />
-          <button
-            type="submit"
-            class="inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-md text-primary-content bg-primary hover:bg-primary"
+          <form
+            :if={@active_tab == "secrets"}
+            id="secret-pattern-form"
+            phx-submit="add_secret_pattern"
+            class="flex flex-wrap items-center gap-3 mt-4"
           >
-            Add Pattern
-          </button>
-        </form>
+            <label for="new-pattern-input">Resource pattern</label>
+            <input
+              type="text"
+              name="pattern"
+              id="new-pattern-input"
+              class="input flex-1"
+              placeholder="prod.db.*"
+              required
+            />
+            <button type="submit" class="btn btn-primary">Add Pattern</button>
+          </form>
 
-        <div class="mb-4">
-          <h4 class="text-xs font-medium text-on-surface mb-2">Example Patterns:</h4>
-          <ul class="text-xs text-on-surface-variant space-y-1">
-            <li>
-              <code class="px-1 py-0.5 bg-surface-container rounded">prod.db.*</code>
-              - Matches all database secrets in production
-            </li>
-            <li>
-              <code class="px-1 py-0.5 bg-surface-container rounded">*.password</code>
-              - Matches all password secrets
-            </li>
-            <li>
-              <code class="px-1 py-0.5 bg-surface-container rounded">dev.*</code>
-              - Matches all development environment secrets
-            </li>
-          </ul>
-        </div>
+          <%!-- Keep all fields mounted so the submit contains the complete draft, even after changing tabs. --%>
+          <form
+            id="policy-form"
+            phx-change="preview"
+            phx-submit="save_policy"
+            phx-auto-recover="ignore"
+          >
+            <div class="bg-surface-container shadow rounded-lg p-6 mt-4">
+              <div hidden={@active_tab != "basic"}>
+                <label class="block" for="policy-name">Policy Name</label>
+                <input
+                  id="policy-name"
+                  type="text"
+                  name="name"
+                  value={@fields["name"]}
+                  class="input w-full mb-4"
+                />
+                <label class="block" for="policy-description">Description</label>
+                <textarea
+                  id="policy-description"
+                  rows="3"
+                  name="description"
+                  class="textarea w-full mb-4"
+                >{@fields["description"]}</textarea>
+                <label class="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    name="deny_policy"
+                    value="true"
+                    checked={@fields["deny_policy"] == "true"}
+                  /> Deny matching requests
+                </label>
+                <p class="mt-2 text-sm text-on-surface-variant">
+                  Explicit denial takes precedence over matching grants.
+                </p>
+              </div>
 
-        <div class="flex flex-wrap gap-2">
-          <%= if Enum.empty?(@form_data["allowed_secrets"]) do %>
-            <p class="text-sm text-on-surface-variant italic">No patterns added yet</p>
-          <% else %>
-            <%= for pattern <- @form_data["allowed_secrets"] do %>
-              <span class="inline-flex items-center px-3 py-1 rounded-full text-sm font-medium bg-primary/10 text-primary">
-                <code class="text-xs">{pattern}</code>
-                <button
-                  type="button"
-                  phx-click="remove_secret_pattern"
-                  phx-value-pattern={pattern}
-                  class="ml-2 text-primary hover:text-primary font-bold"
+              <div hidden={@active_tab != "secrets"}>
+                <p class="text-sm text-on-surface-variant mb-3">
+                  A single * matches one path segment. Use ** for multiple segments.
+                  Add the collection path separately for credential creation and listing.
+                </p>
+                <p :if={@patterns == []}>No patterns added yet</p>
+                <ul>
+                  <li :for={pattern <- @patterns} class="flex items-center justify-between gap-3 py-2">
+                    <code class="break-all">{pattern}</code>
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-outline"
+                      phx-click="remove_secret_pattern"
+                      phx-value-pattern={pattern}
+                    >Remove</button>
+                  </li>
+                </ul>
+              </div>
+
+              <div hidden={@active_tab != "operations"}>
+                <p class="text-sm mb-3">
+                  Host credentials require distinct grants. A reference also requires read on the source secret.
+                </p>
+                <label :for={op <- @operations} class="flex items-center gap-2 py-2">
+                  <input
+                    type="checkbox"
+                    name="allowed_operations[]"
+                    value={op}
+                    checked={op in (@fields["allowed_operations"] || [])}
+                  />
+                  <code>{op}</code>
+                </label>
+              </div>
+
+              <div hidden={@active_tab != "conditions"}>
+                <p class="text-sm text-on-surface-variant mb-4">
+                  All selected conditions must match. Times use UTC. Supply both endpoints or leave both empty.
+                </p>
+                <div class="grid grid-cols-2 gap-3">
+                  <label>
+                    Start time
+                    <input
+                      type="time"
+                      id="start-time"
+                      name="start_time"
+                      value={@fields["start_time"]}
+                      class="input w-full"
+                    />
+                  </label>
+                  <label>
+                    End time
+                    <input
+                      type="time"
+                      id="end-time"
+                      name="end_time"
+                      value={@fields["end_time"]}
+                      class="input w-full"
+                    />
+                  </label>
+                  <label>
+                    First date
+                    <input
+                      type="date"
+                      name="start_date"
+                      value={@fields["start_date"]}
+                      class="input w-full"
+                    />
+                  </label>
+                  <label>
+                    Last date
+                    <input
+                      type="date"
+                      name="end_date"
+                      value={@fields["end_date"]}
+                      class="input w-full"
+                    />
+                  </label>
+                </div>
+                <fieldset class="mt-4">
+                  <legend>Weekdays</legend>
+                  <label :for={day <- @days} class="inline-flex items-center gap-2 mr-4 py-2">
+                    <input
+                      type="checkbox"
+                      name="days[]"
+                      value={day}
+                      checked={day in (@fields["days"] || [])}
+                    />
+                    {String.capitalize(day)}
+                  </label>
+                </fieldset>
+                <p class="text-sm text-on-surface-variant mt-4">
+                  IP and TTL restrictions require information this runtime does not provide.
+                </p>
+              </div>
+
+              <div hidden={@active_tab != "entities"}>
+                <fieldset>
+                  <legend class="font-medium">Select subjects</legend>
+                  <p :if={@subjects == []} class="my-2">No registered Agents or applications.</p>
+                  <label :for={{id, label} <- @subjects} class="flex items-start gap-3 py-2">
+                    <input
+                      type="checkbox"
+                      name="entity_bindings[]"
+                      value={id}
+                      checked={id in (@fields["entity_bindings"] || [])}
+                    />
+                    <span>{label}<code class="block text-xs break-all">{id}</code></span>
+                  </label>
+                </fieldset>
+                <label
+                  :if={@fields["entity_bindings"] in [nil, []]}
+                  class="flex items-center gap-2 mt-4 text-warning"
                 >
-                  &times;
-                </button>
-              </span>
-            <% end %>
-          <% end %>
-        </div>
-      </div>
-    </div>
-    """
-  end
+                  <input
+                    type="checkbox"
+                    name="empty_scope"
+                    value={@empty_scope}
+                    checked={@fields["empty_scope"] == Atom.to_string(@empty_scope)}
+                  />
+                  {if @empty_scope == :global,
+                    do: "Confirm global scope for all runtime subjects",
+                    else: "Confirm detached scope for no runtime subjects"}
+                </label>
+              </div>
+            </div>
 
-  defp render_operations_tab(assigns) do
-    ~H"""
-    <div class="space-y-6">
-      <div>
-        <label class="block text-sm font-medium text-on-surface mb-2">
-          Allowed Operations <span class="text-error">*</span>
-        </label>
-        <p class="text-sm text-on-surface-variant mb-4">
-          Select which operations are permitted by this policy.
-        </p>
-
-        <div class="space-y-3">
-          <%= for {op, description} <- [
-            {"read", "Allow reading secrets"},
-            {"write", "Allow creating and updating secrets"},
-            {"delete", "Allow deleting secrets"},
-            {"rotate", "Allow rotating secret values"},
-            {"renew", "Allow renewing dynamic secret leases"},
-            {"credential_read", "Allow an Agent to read its host credentials"},
-            {"credential_write", "Allow an Agent to store host credentials"},
-            {"credential_delete", "Allow an Agent to erase host credentials"},
-            {"credential_list", "Allow an Agent to list host credential metadata"},
-            {"secret_write", "Allow an Agent to publish static secrets from its local socket"},
-            {"secret_delete", "Allow an Agent to delete static secrets from its local socket"}
-          ] do %>
-            <label class="flex items-start">
-              <div class="flex items-center h-5">
+            <aside
+              :if={@review != []}
+              id="legacy-review"
+              class="mt-4 rounded-md border border-warning p-4"
+            >
+              <h2 class="font-medium">Review existing policy</h2>
+              <p :for={message <- @review}>Runtime policy {message}</p>
+              <details class="my-3">
+                <summary>Original policy document and TTL</summary>
+                <pre class="overflow-x-auto text-xs">{Jason.encode!(%{document: @policy.policy_document, max_ttl_seconds: @policy.max_ttl_seconds}, pretty: true)}</pre>
+              </details>
+              <label>
                 <input
                   type="checkbox"
-                  phx-click="toggle_operation"
-                  phx-value-operation={op}
-                  checked={op in @form_data["allowed_operations"]}
-                  class="h-4 w-4 text-primary focus:ring-primary border-outline-variant rounded"
+                  value="yes"
+                  name="replace_legacy"
+                  checked={@fields["replace_legacy"] == "yes"}
                 />
-              </div>
-              <div class="ml-3">
-                <span class="font-medium text-on-surface">{String.capitalize(op)}</span>
-                <p class="text-sm text-on-surface-variant">{description}</p>
-              </div>
-            </label>
-          <% end %>
+                Replace the original with the preview and remove unsupported fields, operations and TTL limits.
+              </label>
+            </aside>
+
+            <div class="flex justify-between items-center gap-4 mt-6">
+              <p id="scope-summary" class="text-sm">
+                <%= cond do %>
+                  <% @fields["entity_bindings"] not in [nil, []] -> %>
+                    Bound · {length(@fields["entity_bindings"])} subjects
+                  <% @fields["empty_scope"] == "global" -> %>
+                    Global · all runtime subjects
+                  <% @fields["empty_scope"] == "detached" -> %>
+                    Detached · no runtime subjects
+                  <% true -> %>
+                    Select subjects or confirm scope in Entity Bindings.
+                <% end %>
+              </p>
+              <button type="submit" class="btn btn-primary">
+                {if @policy, do: "Update Policy", else: "Create Policy"}
+              </button>
+            </div>
+          </form>
         </div>
+
+        <aside class="bg-surface-container shadow rounded-lg p-6 self-start">
+          <h2 class="text-lg font-medium text-on-surface mb-4">Policy Document Preview</h2>
+          <pre class="overflow-x-auto text-xs">{Jason.encode!(document(@fields, @patterns), pretty: true)}</pre>
+        </aside>
       </div>
     </div>
     """
-  end
-
-  defp render_conditions_tab(assigns) do
-    ~H"""
-    <div class="space-y-6">
-      <p class="text-sm text-on-surface-variant mb-4">
-        Add optional conditions to restrict when this policy is active.
-        Leave fields empty to skip that restriction.
-      </p>
-      <!-- Time of Day -->
-      <div>
-        <label class="block text-sm font-medium text-on-surface mb-2">Time of Day</label>
-        <div class="grid grid-cols-2 gap-3">
-          <div>
-            <label class="block text-xs text-on-surface-variant mb-1">Start Time</label>
-            <input
-              type="time"
-              id="start-time"
-              value={extract_time_range(@form_data["conditions"], :start)}
-              class="input block w-full border border-outline-variant rounded-md shadow-sm py-2 px-3 focus:outline-none focus:ring-primary focus:border-primary sm:text-sm"
-            />
-          </div>
-          <div>
-            <label class="block text-xs text-on-surface-variant mb-1">End Time</label>
-            <input
-              type="time"
-              id="end-time"
-              value={extract_time_range(@form_data["conditions"], :end)}
-              phx-blur="update_condition"
-              phx-value-condition="time_of_day"
-              phx-value-value={build_time_range("start-time", "end-time")}
-              class="input block w-full border border-outline-variant rounded-md shadow-sm py-2 px-3 focus:outline-none focus:ring-primary focus:border-primary sm:text-sm"
-            />
-          </div>
-        </div>
-        <p class="mt-1 text-xs text-on-surface-variant">Restrict access to specific hours (UTC)</p>
-      </div>
-      <!-- Days of Week -->
-      <div>
-        <label class="block text-sm font-medium text-on-surface mb-2">Days of Week</label>
-        <div class="grid grid-cols-4 gap-2">
-          <%= for day <- ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"] do %>
-            <label class="flex items-center">
-              <input
-                type="checkbox"
-                phx-click="toggle_day"
-                phx-value-day={day}
-                checked={day in (Map.get(@form_data["conditions"], "days_of_week") || [])}
-                class="h-4 w-4 text-primary focus:ring-primary border-outline-variant rounded"
-              />
-              <span class="ml-2 text-sm text-on-surface">{String.capitalize(day)}</span>
-            </label>
-          <% end %>
-        </div>
-      </div>
-      <!-- Date Range -->
-      <div>
-        <label class="block text-sm font-medium text-on-surface mb-2">Date Range</label>
-        <div class="grid grid-cols-2 gap-3">
-          <div>
-            <label class="block text-xs text-on-surface-variant mb-1">Start Date</label>
-            <input
-              type="date"
-              id="start-date"
-              class="input block w-full border border-outline-variant rounded-md shadow-sm py-2 px-3 focus:outline-none focus:ring-primary focus:border-primary sm:text-sm"
-            />
-          </div>
-          <div>
-            <label class="block text-xs text-on-surface-variant mb-1">End Date</label>
-            <input
-              type="date"
-              id="end-date"
-              phx-blur="update_condition"
-              phx-value-condition="date_range"
-              phx-value-value={build_date_range("start-date", "end-date")}
-              class="input block w-full border border-outline-variant rounded-md shadow-sm py-2 px-3 focus:outline-none focus:ring-primary focus:border-primary sm:text-sm"
-            />
-          </div>
-        </div>
-        <p class="mt-1 text-xs text-on-surface-variant">
-          Policy only active within this date range
-        </p>
-      </div>
-      <!-- IP Ranges -->
-      <div>
-        <label class="block text-sm font-medium text-on-surface mb-2">IP Ranges (CIDR)</label>
-        <textarea
-          id="ip-ranges"
-          phx-blur="update_condition"
-          phx-value-condition="ip_ranges"
-          phx-value-value={get_textarea_value("ip-ranges")}
-          rows="3"
-          class="block w-full border border-outline-variant rounded-md shadow-sm py-2 px-3 focus:outline-none focus:ring-primary focus:border-primary sm:text-sm font-mono text-xs"
-          placeholder="10.0.0.0/8\n192.168.1.0/24"
-        >{format_ip_ranges(@form_data["conditions"])}</textarea>
-        <p class="mt-1 text-xs text-on-surface-variant">One CIDR block per line</p>
-      </div>
-      <!-- Max TTL -->
-      <div>
-        <label class="block text-sm font-medium text-on-surface mb-2">Maximum TTL (seconds)</label>
-        <input
-          type="number"
-          phx-blur="update_condition"
-          phx-value-condition="max_ttl_seconds"
-          value={Map.get(@form_data["conditions"], "max_ttl_seconds", "")}
-          class="input block w-full border border-outline-variant rounded-md shadow-sm py-2 px-3 focus:outline-none focus:ring-primary focus:border-primary sm:text-sm"
-          placeholder="3600"
-        />
-        <p class="mt-1 text-xs text-on-surface-variant">
-          Maximum TTL for dynamic secrets (e.g., 3600 = 1 hour)
-        </p>
-      </div>
-    </div>
-    """
-  end
-
-  defp render_entities_tab(assigns) do
-    ~H"""
-    <div class="space-y-6">
-      <div>
-        <label class="block text-sm font-medium text-on-surface mb-2">Entity Bindings</label>
-        <p class="text-sm text-on-surface-variant mb-4">
-          Bind this policy to specific agents or applications. Removing the last binding
-          stops the policy from applying to any entity.
-        </p>
-
-        <div class="flex gap-2 mb-3">
-          <select
-            id="entity-select"
-            class="select flex-1 border border-outline-variant rounded-md shadow-sm py-2 px-3 focus:outline-none focus:ring-primary focus:border-primary sm:text-sm"
-          >
-            <option value="">Select an agent...</option>
-            <%= for agent <- @agents do %>
-              <option value={agent.agent_id}>{agent.name} ({agent.agent_id})</option>
-            <% end %>
-          </select>
-          <button
-            type="button"
-            phx-click="bind_entity"
-            phx-value-entity_id={get_select_value("entity-select")}
-            class="inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-md text-primary-content bg-primary hover:bg-primary"
-          >
-            Bind Agent
-          </button>
-        </div>
-
-        <div class="flex flex-wrap gap-2">
-          <%= if Enum.empty?(@form_data["entity_bindings"]) do %>
-            <p class="text-sm text-on-surface-variant italic">
-              <%= if @policy && (@policy.bindings_detached || @policy.entity_bindings != []) do %>
-                No entities bound. Bind an entity to apply this policy again.
-              <% else %>
-                This policy applies to all entities unless you add a binding.
-              <% end %>
-            </p>
-          <% else %>
-            <%= for entity_id <- @form_data["entity_bindings"] do %>
-              <span class="inline-flex items-center px-3 py-1 rounded-full text-sm font-medium bg-success/10 text-success">
-                {entity_id}
-                <button
-                  type="button"
-                  phx-click="unbind_entity"
-                  phx-value-entity_id={entity_id}
-                  class="ml-2 text-success hover:text-success font-bold"
-                >
-                  &times;
-                </button>
-              </span>
-            <% end %>
-          <% end %>
-        </div>
-      </div>
-    </div>
-    """
-  end
-
-  # Private functions
-
-  defp save_policy(socket) do
-    attrs = %{
-      "name" => socket.assigns.form_data["name"],
-      "description" => socket.assigns.form_data["description"],
-      "deny_policy" => socket.assigns.form_data["deny_policy"],
-      "policy_document" => build_policy_document(socket.assigns.form_data),
-      "entity_bindings" => socket.assigns.form_data["entity_bindings"]
-    }
-
-    case socket.assigns.form_mode do
-      :create ->
-        case Policies.create_policy(attrs) do
-          {:ok, _policy} ->
-            socket =
-              socket
-              |> put_flash(:info, "Policy created successfully")
-              |> redirect(to: "/admin/policies")
-
-            {:noreply, socket}
-
-          {:error, changeset} ->
-            errors = extract_changeset_errors(changeset)
-
-            socket =
-              socket
-              |> assign(:validation_errors, errors)
-              |> put_flash(:error, "Failed to create policy")
-
-            {:noreply, socket}
-        end
-
-      :edit ->
-        case Policies.update_policy(socket.assigns.policy.id, attrs) do
-          {:ok, _policy} ->
-            socket =
-              socket
-              |> put_flash(:info, "Policy updated successfully")
-              |> redirect(to: "/admin/policies")
-
-            {:noreply, socket}
-
-          {:error, changeset} ->
-            errors = extract_changeset_errors(changeset)
-
-            socket =
-              socket
-              |> assign(:validation_errors, errors)
-              |> put_flash(:error, "Failed to update policy")
-
-            {:noreply, socket}
-        end
-    end
-  end
-
-  defp build_policy_document(form_data) do
-    %{
-      "version" => "1.0",
-      "allowed_secrets" => form_data["allowed_secrets"],
-      "allowed_operations" => form_data["allowed_operations"],
-      "conditions" => form_data["conditions"]
-    }
-  end
-
-  defp validate_policy_form(form_data) do
-    errors = []
-
-    errors =
-      if form_data["name"] == "" || is_nil(form_data["name"]) do
-        ["Policy name is required" | errors]
-      else
-        errors
-      end
-
-    errors =
-      if Enum.empty?(form_data["allowed_secrets"]) do
-        ["At least one secret pattern is required" | errors]
-      else
-        errors
-      end
-
-    errors =
-      if Enum.empty?(form_data["allowed_operations"]) do
-        ["At least one operation must be allowed" | errors]
-      else
-        errors
-      end
-
-    errors
-  end
-
-  defp extract_changeset_errors(changeset) do
-    Ecto.Changeset.traverse_errors(changeset, fn {msg, opts} ->
-      Enum.reduce(opts, msg, fn {key, value}, acc ->
-        String.replace(acc, "%{#{key}}", to_string(value))
-      end)
-    end)
-    |> Enum.map(fn {field, errors} -> "#{field}: #{Enum.join(errors, ", ")}" end)
-  end
-
-  defp list_agents do
-    Agents.list_agents()
-  end
-
-  # Helper functions for form values (would need JS hooks in production)
-  defp get_select_value(_id), do: ""
-  defp get_textarea_value(_id), do: ""
-  defp build_time_range(_start_id, _end_id), do: ""
-  defp build_date_range(_start_id, _end_id), do: ""
-
-  defp extract_time_range(conditions, :start) do
-    case Map.get(conditions, "time_of_day") do
-      nil -> ""
-      range -> String.split(range, "-") |> List.first() || ""
-    end
-  end
-
-  defp extract_time_range(conditions, :end) do
-    case Map.get(conditions, "time_of_day") do
-      nil -> ""
-      range -> String.split(range, "-") |> List.last() || ""
-    end
-  end
-
-  defp format_ip_ranges(conditions) do
-    case Map.get(conditions, "ip_ranges") do
-      nil -> ""
-      ranges when is_list(ranges) -> Enum.join(ranges, "\n")
-      _ -> ""
-    end
   end
 end

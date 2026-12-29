@@ -213,6 +213,16 @@ defmodule SecretHub.Web.AppsController do
         |> put_status(:not_found)
         |> json(%{error: "Application not found"})
 
+      {:error, :application_in_use} ->
+        conn
+        |> put_status(:conflict)
+        |> json(%{error: "Unbind application policies before removing this application"})
+
+      {:error, :audit_unavailable} ->
+        conn
+        |> put_status(:service_unavailable)
+        |> json(%{error: "Application deletion could not be audited"})
+
       {:error, reason} ->
         Logger.error("Failed to delete application", reason: inspect(reason))
 

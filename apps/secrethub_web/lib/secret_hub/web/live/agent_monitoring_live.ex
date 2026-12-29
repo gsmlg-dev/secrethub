@@ -4,10 +4,9 @@ defmodule SecretHub.Web.AgentMonitoringLive do
   """
 
   use SecretHub.Web, :live_view
-  require Logger
 
   alias SecretHub.Core.Agents
-  alias SecretHub.Web.Endpoint
+  alias SecretHub.Web.AgentManagement
 
   @impl true
   def mount(_params, _session, socket) do
@@ -39,76 +38,67 @@ defmodule SecretHub.Web.AgentMonitoringLive do
   end
 
   @impl true
-  def handle_info(:refresh_agents, socket) do
-    agents = fetch_agents()
-
-    selected_agent =
-      if socket.assigns.selected_agent do
-        Enum.find(agents, &(&1.id == socket.assigns.selected_agent.id))
-      end
-
-    socket =
-      socket
-      |> assign(:agents, agents)
-      |> assign(:selected_agent, selected_agent)
-
-    {:noreply, socket}
-  end
+  def handle_info(:refresh_agents, socket), do: {:noreply, refresh_agents(socket)}
 
   def handle_info({:remove_agent, agent_id}, socket) do
-    Logger.info("Removing agent: #{agent_id}")
-
     case Agents.delete_agent(agent_id) do
       {:ok, _agent} ->
-        Endpoint.broadcast("agent:#{agent_id}", "disconnect", %{
-          reason: "admin_remove"
-        })
-
-        agents = fetch_agents()
-
         socket =
           socket
-          |> assign(:agents, agents)
+          |> assign(:agents, fetch_agents())
           |> assign(:selected_agent, nil)
           |> put_flash(:info, "Agent removed successfully")
           |> push_patch(to: "/admin/agents")
 
         {:noreply, socket}
 
-      {:error, reason} ->
-        Logger.warning("Failed to remove agent #{agent_id}: #{inspect(reason)}")
+      {:error, :agent_in_use} ->
+        {:noreply,
+         put_flash(
+           socket,
+           :error,
+           "Remove dependent applications and bindings before removing this Agent."
+         )}
 
-        socket =
-          socket
-          |> put_flash(:error, "Failed to remove agent")
-
-        {:noreply, socket}
+      {:error, _reason} ->
+        {:noreply,
+         put_flash(socket, :error, "Agent removal could not be confirmed. Check the audit log.")}
     end
   end
 
   @impl true
   def handle_event("disconnect_agent", %{"id" => agent_id}, socket) do
-    Logger.info("Disconnecting agent: #{agent_id}")
+    {kind, message} = AgentManagement.disconnect(agent_id)
+    {:noreply, socket |> put_flash(kind, message) |> refresh_agents()}
+  end
 
-    case Agents.mark_disconnected(agent_id) do
-      {:ok, _agent} ->
-        # Broadcast disconnect to the agent's WebSocket channel
-        Endpoint.broadcast("agent:#{agent_id}", "disconnect", %{
-          reason: "admin_disconnect"
-        })
-
-      {:error, reason} ->
-        Logger.warning("Failed to disconnect agent #{agent_id}: #{inspect(reason)}")
-    end
-
-    agents = fetch_agents()
-
+  def handle_event(
+        "revoke_agent",
+        %{"id" => id},
+        %{assigns: %{selected_agent: %{id: id}}} = socket
+      ) do
     socket =
-      socket
-      |> assign(:agents, agents)
-      |> put_flash(:info, "Agent disconnected successfully")
+      case Agents.revoke_agent(id, "management") do
+        {:ok, %{status: :revoked}} ->
+          put_flash(
+            socket,
+            :info,
+            "Agent revoked. Previously delivered credentials may still need rotation."
+          )
 
-    {:noreply, socket}
+        {:error, _reason} ->
+          put_flash(
+            socket,
+            :error,
+            "Revocation could not be confirmed. Check the Agent and audit log."
+          )
+      end
+
+    {:noreply, refresh_agents(socket)}
+  end
+
+  def handle_event("revoke_agent", _params, socket) do
+    {:noreply, put_flash(socket, :error, "Select the Agent again before revoking it.")}
   end
 
   @impl true
@@ -124,28 +114,8 @@ defmodule SecretHub.Web.AgentMonitoringLive do
   end
 
   @impl true
-  def handle_event("reconnect_agent", %{"id" => agent_id}, socket) do
-    Logger.info("Reconnecting agent: #{agent_id}")
-
-    # FIXME: Call SecretHub.Core.Connections.reconnect_agent(agent_id)
-
-    socket = put_flash(socket, :info, "Reconnect signal sent to agent")
-    {:noreply, socket}
-  end
-
-  @impl true
-  def handle_event("restart_agent", %{"id" => agent_id}, socket) do
-    Logger.info("Restarting agent: #{agent_id}")
-
-    # FIXME: Call SecretHub.Core.Connections.restart_agent(agent_id)
-
-    socket = put_flash(socket, :info, "Restart signal sent to agent")
-    {:noreply, socket}
-  end
-
-  @impl true
   def handle_event("select_agent", %{"id" => agent_id}, socket) do
-    socket = push_patch(socket, to: "/admin/agents/#{agent_id}")
+    socket = push_patch(socket, to: ~p"/admin/agents/#{agent_id}")
     {:noreply, socket}
   end
 
@@ -156,10 +126,10 @@ defmodule SecretHub.Web.AgentMonitoringLive do
 
     ~H"""
     <div class="space-y-6">
-      <.data_grid_frame id="agents-grid" label="Connected agents" pinned_actions>
+      <.data_grid_frame id="agents-grid" label="Registered agents" pinned_actions>
         <:toolbar>
           <div class="flex min-w-0 flex-1 flex-wrap items-center gap-3">
-            <h3 class="text-sm font-semibold">Connected Agents ({length(@agents)})</h3>
+            <h3 class="text-sm font-semibold">Registered Agents ({length(@agents)})</h3>
             <form
               id="agents-grid-status-filter"
               phx-change="filter_agents"
@@ -176,7 +146,9 @@ defmodule SecretHub.Web.AgentMonitoringLive do
                 <option value="disconnected" selected={@filter_status == "disconnected"}>
                   Disconnected
                 </option>
-                <option value="error" selected={@filter_status == "error"}>Error</option>
+                <option value="revoked" selected={@filter_status == "revoked"}>Revoked</option>
+                <option value="suspended" selected={@filter_status == "suspended"}>Suspended</option>
+                <option value="unknown" selected={@filter_status == "unknown"}>Unknown</option>
               </select>
             </form>
 
@@ -214,7 +186,7 @@ defmodule SecretHub.Web.AgentMonitoringLive do
                 IP Address
               </th>
               <th scope="col">
-                Secrets Accessed
+                Registration
               </th>
               <th scope="col">
                 Uptime
@@ -252,31 +224,23 @@ defmodule SecretHub.Web.AgentMonitoringLive do
                   {agent.ip_address}
                 </td>
                 <td class="whitespace-nowrap text-on-surface">
-                  {agent.secrets_accessed}
+                  {agent.registration}
                 </td>
                 <td class="whitespace-nowrap text-on-surface-variant">
                   {format_uptime(agent.uptime_hours)}
                 </td>
                 <td class="data-grid-actions-cell whitespace-nowrap font-medium">
                   <div class="inline-flex items-center gap-2">
-                    <%= if agent.status == :disconnected do %>
-                      <button
-                        class="text-secondary hover:text-secondary"
-                        phx-click="reconnect_agent"
-                        phx-value-id={agent.id}
-                      >
-                        Reconnect
-                      </button>
-                    <% end %>
-
                     <button
+                      :if={agent.connected}
                       class="text-error hover:text-error"
                       phx-click="disconnect_agent"
                       phx-value-id={agent.id}
-                      phx-confirm="Are you sure you want to disconnect this agent?"
+                      data-confirm="Disconnect this session? The Agent can reconnect automatically."
                     >
                       Disconnect
                     </button>
+                    <.link patch={~p"/admin/agents/#{agent.id}"}>Details</.link>
                   </div>
                 </td>
               </tr>
@@ -304,72 +268,41 @@ defmodule SecretHub.Web.AgentMonitoringLive do
   end
 
   # Helper functions
-  defp fetch_agents do
-    Agents.list_agents()
-    |> Enum.map(&agent_to_display/1)
-  end
+  defp refresh_agents(socket) do
+    agents = fetch_agents()
 
-  defp agent_to_display(agent) do
-    now = DateTime.utc_now() |> DateTime.truncate(:second)
-
-    uptime_hours =
-      if agent.status in [:active, :trusted_connected] && agent.authenticated_at do
-        DateTime.diff(now, agent.authenticated_at, :second) / 3600
-      else
-        nil
+    selected_agent =
+      if socket.assigns.selected_agent do
+        Enum.find(agents, &(&1.id == socket.assigns.selected_agent.id))
       end
 
-    %{
-      id: agent.agent_id,
-      name: agent.name || agent.agent_id,
-      status: map_agent_status(agent.status),
-      last_seen: agent.last_seen_at,
-      secrets_accessed: agent.secret_access_count || 0,
-      uptime_hours: uptime_hours,
-      os: Map.get(agent.metadata || %{}, "os", "unknown"),
-      ip_address: agent.ip_address || "unknown",
-      version: Map.get(agent.metadata || %{}, "version", "unknown"),
-      certificate_fingerprint: nil,
-      connection_time: agent.authenticated_at,
-      last_policy_check: agent.last_seen_at
-    }
+    socket
+    |> assign(:agents, agents)
+    |> assign(:selected_agent, selected_agent)
   end
 
-  defp map_agent_status(:active), do: :connected
-  defp map_agent_status(:trusted_connected), do: :connected
-  defp map_agent_status(:disconnected), do: :disconnected
-  defp map_agent_status(:pending_bootstrap), do: :disconnected
-  defp map_agent_status(:suspended), do: :error
-  defp map_agent_status(:revoked), do: :error
-  defp map_agent_status(_), do: :disconnected
-
-  defp filtered_agents(agents, "all", ""), do: agents
-
-  defp filtered_agents(agents, status, ""),
-    do: Enum.filter(agents, &(&1.status == String.to_atom(status)))
-
-  defp filtered_agents(agents, "all", query) do
-    query = String.downcase(query)
-
-    Enum.filter(agents, fn agent ->
-      String.contains?(String.downcase(agent.name), query) or
-        String.contains?(agent.ip_address, query)
-    end)
+  defp fetch_agents do
+    connections = AgentManagement.connections()
+    Enum.map(Agents.list_agents(), &AgentManagement.display(&1, connections))
   end
 
   defp filtered_agents(agents, status, query) do
-    agents
-    |> Enum.filter(&(&1.status == String.to_atom(status)))
-    |> filtered_agents("all", query)
+    query = String.downcase(query)
+
+    Enum.filter(agents, fn agent ->
+      (status == "all" or Atom.to_string(agent.status) == status) and
+        (String.contains?(String.downcase(agent.name), query) or
+           String.contains?(String.downcase(agent.ip_address), query))
+    end)
   end
 
   defp status_color(:connected), do: "bg-success"
   defp status_color(:disconnected), do: "bg-outline"
-  defp status_color(:error), do: "bg-error text-error-content"
+  defp status_color(_), do: "bg-error text-error-content"
 
   defp status_badge_color(:connected), do: "bg-success/10 text-success"
   defp status_badge_color(:disconnected), do: "bg-surface-container text-on-surface"
-  defp status_badge_color(:error), do: "bg-error/10 text-error"
+  defp status_badge_color(_), do: "bg-error/10 text-error"
 
   defp format_timestamp(nil), do: "Never"
 
@@ -383,7 +316,7 @@ defmodule SecretHub.Web.AgentMonitoringLive do
   defp format_relative_time(seconds) when seconds < 86_400, do: "#{div(seconds, 3600)}h ago"
   defp format_relative_time(seconds), do: "#{div(seconds, 86_400)}d ago"
 
-  defp format_uptime(nil), do: "Offline"
+  defp format_uptime(nil), do: "—"
   defp format_uptime(hours) when hours < 1, do: "< 1h"
   defp format_uptime(hours) when hours < 24, do: "#{Float.round(hours, 1)}h"
   defp format_uptime(hours) when hours < 168, do: "#{Float.round(hours / 24, 1)}d"

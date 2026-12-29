@@ -2,21 +2,22 @@ defmodule SecretHub.Core.Policies do
   @moduledoc """
   Policy management and evaluation module.
 
-  Handles creation, retrieval, and evaluation of policies that control access to secrets.
+  Use create_runtime_policy/2 and update_runtime_policy/3 for typed runtime
+  assignments. The compatibility APIs below also support legacy AppRole
+  documents, whose operations and paths are separate from runtime grants.
 
-  ## Policy Document Format
+  ## Runtime policy document
 
-  Policies use a JSON document format:
+  Runtime conditions use UTC weekdays, dates and times. They are combined with AND.
 
   ```json
   {
     "version": "1.0",
     "allowed_secrets": ["prod.db.*", "prod.api.keys.*"],
-    "allowed_operations": ["read", "renew"],
+    "allowed_operations": ["read"],
     "conditions": {
-      "time_of_day": "00:00-23:59",
-      "max_ttl": "3600",
-      "ip_ranges": ["10.0.0.0/8", "192.168.1.0/24"]
+      "time_of_day": "09:00-17:00",
+      "days_of_week": ["monday", "tuesday"]
     }
   }
   ```
@@ -27,23 +28,164 @@ defmodule SecretHub.Core.Policies do
   1. Check if entity (agent/app) is bound to policy
   2. Match secret path against allowed_secrets patterns
   3. Verify operation is in allowed_operations
-  4. Evaluate conditions (time, TTL, IP range, etc.)
+  4. Evaluate all supplied conditions. A matching deny takes precedence.
 
   ## Wildcard Patterns
 
   Secret paths support glob-style wildcards:
   - `prod.db.*` matches `prod.db.postgres`, `prod.db.mysql`, etc.
   - `prod.*.password` matches `prod.db.password`, `prod.api.password`, etc.
-  - `*.password` matches any path ending in `.password`
+  - `*.password` matches `db.password`, while `**.password` also matches `prod.db.password`
   """
 
   require Logger
   import Bitwise
   import Ecto.Query
 
-  alias SecretHub.Core.{Audit, Repo}
+  alias Ecto.Changeset
+  alias SecretHub.Core.{Audit, AuthorizationVersions, PolicyEvaluator, Repo}
   alias SecretHub.Shared.Schemas.Policy
 
+  @doc """
+  A read-only inventory for operator review. Emits only identifiers, scope and
+  fixed validation messages. Legacy empty arrays retain their global semantics.
+  Use AuthorizationVersions.report/0 separately to identify missing subjects.
+  """
+  def runtime_policy_inventory, do: runtime_policy_inventory(list_policies())
+
+  def runtime_policy_inventory(policies) do
+    for policy <- policies,
+        scope = policy_scope(policy),
+        errors = PolicyEvaluator.runtime_errors(policy.policy_document, policy.max_ttl_seconds),
+        scope == :global or errors != [] do
+      %{id: policy.id, scope: scope, errors: errors}
+    end
+  end
+
+  defp policy_scope(%{bindings_detached: true}), do: :detached
+  defp policy_scope(%{entity_bindings: []}), do: :global
+  defp policy_scope(_), do: :bound
+
+  @doc "Creates a typed policy with an explicit :global or :bound scope."
+  def create_runtime_policy(attrs, opts) do
+    authorization_write(fn ->
+      with {:ok, changeset} <- runtime_changeset(%Policy{}, attrs, opts),
+           {:ok, policy} <- Repo.insert(changeset) do
+        audit_runtime_change(policy, "created")
+      end
+    end)
+  end
+
+  @doc """
+  Edits a typed policy under the authorization epoch. The revision must be
+  the one displayed by the editor. Removing the last binding requires
+  :detached, which cannot become global through a subsequent edit.
+  """
+  def update_runtime_policy(id, attrs, opts) do
+    authorization_write(fn ->
+      with {:ok, current} <- current_runtime_policy(id, opts),
+           {:ok, changeset} <- runtime_changeset(current, attrs, opts),
+           {:ok, policy} <- Repo.update(changeset, returning: true) do
+        audit_runtime_change(policy, "updated")
+      end
+    end)
+  end
+
+  @doc "Deletes the displayed revision only, recording the removal in the same transaction."
+  def delete_runtime_policy(id, opts) do
+    authorization_write(fn ->
+      with {:ok, current} <- current_runtime_policy(id, opts),
+           {:ok, policy} <- Repo.delete(current) do
+        audit_runtime_change(policy, "deleted")
+      end
+    end)
+  end
+
+  defp current_runtime_policy(id, opts) do
+    revision = opts[:expected_revision]
+
+    case Repo.get(Policy, id) do
+      nil -> {:error, :not_found}
+      %Policy{cli_revision: ^revision} = policy -> {:ok, policy}
+      _ -> {:error, :stale_policy}
+    end
+  end
+
+  defp runtime_changeset(current, attrs, opts) do
+    changeset =
+      current
+      |> Policy.changeset(attrs)
+      |> Changeset.validate_required([:deny_policy])
+      |> protect_workload_scoping()
+      |> validate_runtime_document()
+
+    bindings = Changeset.get_field(changeset, :entity_bindings)
+
+    with true <- changeset.valid? || {:error, changeset},
+         :ok <- validate_scope(current, opts[:scope], bindings),
+         {:ok, subjects} <- resolve_subjects(bindings) do
+      {:ok, Changeset.put_change(changeset, :entity_bindings, subjects)}
+    end
+  end
+
+  defp validate_runtime_document(changeset) do
+    document = Changeset.get_field(changeset, :policy_document)
+    ttl = Changeset.get_field(changeset, :max_ttl_seconds)
+
+    document
+    |> PolicyEvaluator.runtime_errors(ttl)
+    |> Enum.reduce(changeset, &Changeset.add_error(&2, :policy_document, &1))
+  end
+
+  defp validate_scope(_, :bound, [_ | _]), do: :ok
+
+  defp validate_scope(policy, :global, []) do
+    if policy_scope(policy) == :global, do: :ok, else: {:error, :invalid_scope}
+  end
+
+  defp validate_scope(%Policy{id: id} = policy, :detached, []) when not is_nil(id) do
+    if policy_scope(policy) in [:bound, :detached], do: :ok, else: {:error, :invalid_scope}
+  end
+
+  defp validate_scope(_, _, _), do: {:error, :invalid_scope}
+
+  defp resolve_subjects(bindings) do
+    Enum.reduce_while(bindings, {:ok, []}, fn binding, {:ok, subjects} ->
+      case AuthorizationVersions.resolve_binding(binding) do
+        {:ok, subject} -> {:cont, {:ok, [subject | subjects]}}
+        {:error, _} = error -> {:halt, error}
+      end
+    end)
+    |> case do
+      {:ok, subjects} -> {:ok, subjects |> Enum.reverse() |> Enum.uniq()}
+      error -> error
+    end
+  end
+
+  defp audit_runtime_change(policy, action) do
+    attrs = %{
+      event_type: "policy.runtime_changed",
+      actor_type: "admin",
+      actor_id: "operator:policies",
+      hash_version: 2,
+      event_data: %{
+        "action" => action,
+        "policy_id" => policy.id,
+        "revision" => policy.cli_revision,
+        "scope" => Atom.to_string(policy_scope(policy)),
+        "deny_policy" => policy.deny_policy,
+        "entity_bindings_count" => length(policy.entity_bindings || [])
+      }
+    }
+
+    case Audit.log_event(attrs) do
+      {:ok, _} -> {:ok, policy}
+      {:error, _} -> {:error, :audit_unavailable}
+    end
+  end
+
+  # Compatibility writers support legacy AppRole paths and operators.
+  # The management editor must use the explicit runtime APIs above.
   # Keep mutation snapshots behind the epoch lock; database triggers provide
   # the same ordering for direct SQL writers and atomically bump versions.
   def create_policy(attrs),
@@ -65,7 +207,7 @@ defmodule SecretHub.Core.Policies do
 
   defp authorization_write(operation) do
     Repo.transaction(fn ->
-      SecretHub.Core.AuthorizationVersions.lock_global()
+      AuthorizationVersions.lock_global()
 
       case operation.() do
         {:ok, result} -> result
@@ -88,7 +230,7 @@ defmodule SecretHub.Core.Policies do
   end
 
   defp normalize_binding(binding) do
-    case SecretHub.Core.AuthorizationVersions.resolve_binding(binding) do
+    case AuthorizationVersions.resolve_binding(binding) do
       {:ok, subject} ->
         subject
 

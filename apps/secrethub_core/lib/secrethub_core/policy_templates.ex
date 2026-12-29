@@ -1,352 +1,172 @@
 defmodule SecretHub.Core.PolicyTemplates do
   @moduledoc """
-  Pre-configured policy templates for common use cases.
-
-  Templates provide starting points for:
-  - Business hours access
-  - IP-restricted access
-  - Read-only policies
-  - Emergency access
-  - Development environment access
+  Runtime policy drafts. A draft has no scope until the operator makes an
+  explicit selection. Saved UTC dates are fixed and never slide on later reads.
   """
 
-  @doc """
-  Returns all available policy templates.
-  """
+  alias SecretHub.Core.PolicyEvaluator
+
+  @weekdays ~w(monday tuesday wednesday thursday friday)
+  @custom [:allowed_secrets, :allowed_operations]
+  @hours %{"time_of_day" => "09:00-17:00", "days_of_week" => @weekdays}
+
+  @doc "Returns the supported runtime templates."
   def list_templates do
+    today = Date.utc_today()
+
     [
-      business_hours_template(),
-      ip_restricted_template(),
-      read_only_template(),
-      emergency_access_template(),
-      dev_environment_template(),
-      production_readonly_template(),
-      time_limited_template(),
-      multi_region_template()
+      template(
+        "business_hours",
+        "Business Hours Access",
+        "Read secrets on weekdays from 09:00 to 17:00 UTC.",
+        "time_based",
+        paths: ["*"],
+        conditions: @hours,
+        fields: @custom ++ [:time_of_day, :days_of_week]
+      ),
+      template(
+        "application_config",
+        "Application Configuration",
+        "Read configuration entries under app.config. Adjust the prefix to match the application.",
+        "permissions",
+        paths: ["app.config.*"]
+      ),
+      template(
+        "read_only",
+        "Read-Only Access",
+        "Read single-segment paths. Replace the wildcard with the required paths before use.",
+        "permissions",
+        paths: ["*"]
+      ),
+      template(
+        "emergency_read",
+        "Emergency Read",
+        "Read recovery entries for the current UTC date. Review the resource list and the final date before saving.",
+        "emergency",
+        paths: ["recovery.*"],
+        conditions: %{"date_range" => date_range(today, 0)},
+        fields: [:allowed_secrets, :date_range]
+      ),
+      template(
+        "dev_environment",
+        "Development Environment",
+        "Read development and staging secrets. Publication requires an explicit secret_write grant.",
+        "environment",
+        paths: ["dev.*", "staging.*"],
+        fields: @custom
+      ),
+      template(
+        "production_weekdays",
+        "Production Weekday Read",
+        "Read production secrets on weekdays from 09:00 to 17:00 UTC.",
+        "production",
+        paths: ["prod.*"],
+        conditions: @hours,
+        fields: [:allowed_secrets, :time_of_day, :days_of_week]
+      ),
+      template(
+        "time_limited",
+        "Time-Limited Access",
+        "Read access for seven UTC calendar dates, including today. Adjust the dates before saving.",
+        "time_based",
+        paths: ["*"],
+        conditions: %{"date_range" => date_range(today, 6)},
+        fields: @custom ++ [:date_range]
+      ),
+      template(
+        "regional_config",
+        "Regional Configuration",
+        "Read two regional configuration prefixes. Set the resource paths for each region.",
+        "environment",
+        paths: ["region.east.*", "region.west.*"]
+      )
     ]
   end
 
-  @doc """
-  Gets a template by name.
-  """
-  def get_template(template_name) do
-    templates = list_templates()
-    Enum.find(templates, fn t -> t.name == template_name end)
+  defp template(name, display, description, category, opts) do
+    %{
+      name: name,
+      display_name: display,
+      description: description,
+      category: category,
+      policy_document: %{
+        "version" => "1.0",
+        "allowed_secrets" => Keyword.fetch!(opts, :paths),
+        "allowed_operations" => ["read"],
+        "conditions" => Keyword.get(opts, :conditions, %{})
+      },
+      example_usage:
+        "Select the intended runtime subjects and review each path. A single * matches one segment.",
+      customizable_fields: Keyword.get(opts, :fields, [:allowed_secrets])
+    }
   end
 
-  @doc """
-  Creates a policy from a template with custom parameters.
+  defp date_range(first, days), do: "#{first},#{Date.add(first, days)}"
 
-  ## Parameters
+  def get_template(name), do: Enum.find(list_templates(), &(&1.name == name))
 
-  - `template_name` - Name of the template to use
-  - `params` - Map of parameters to customize the template
-
-  ## Examples
-
-      iex> create_from_template("business_hours", %{
-        name: "Production Business Hours",
-        entity_bindings: ["app-prod-001"],
-        allowed_secrets: ["prod.*"]
-      })
-      {:ok, %Policy{}}
-  """
-  def create_from_template(template_name, params) do
-    case get_template(template_name) do
-      nil ->
-        {:error, "Template not found: #{template_name}"}
-
-      template ->
-        policy_attrs =
-          template.policy_document
-          |> merge_params(params)
-          |> Map.put("name", Map.get(params, :name, template.name))
-          |> Map.put("description", Map.get(params, :description, template.description))
-          |> Map.put("entity_bindings", Map.get(params, :entity_bindings, []))
-
-        {:ok, policy_attrs}
+  @doc "Builds attributes for Policies.create_runtime_policy/2. Does not persist the draft."
+  def create_from_template(name, params) do
+    with {:ok, template, document} <- prepare(name, params) do
+      {:ok,
+       %{
+         "name" => Map.get(params, :name, name),
+         "description" => Map.get(params, :description, template.description),
+         "entity_bindings" => Map.get(params, :entity_bindings, []),
+         "policy_document" => document
+       }}
     end
   end
 
-  ## Template Definitions
-
-  defp business_hours_template do
-    %{
-      name: "business_hours",
-      display_name: "Business Hours Access",
-      description: "Allow access only during business hours (9 AM - 5 PM, Monday-Friday)",
-      category: "time_based",
-      policy_document: %{
-        "version" => "2024-01-01",
-        "allowed_secrets" => ["*"],
-        "allowed_operations" => ["read"],
-        "conditions" => %{
-          "time_of_day" => "09:00-17:00",
-          "days_of_week" => ["monday", "tuesday", "wednesday", "thursday", "friday"]
-        }
-      },
-      example_usage: """
-      Use this template for applications that should only access secrets during business hours.
-      Ideal for batch jobs or non-critical services.
-      """,
-      customizable_fields: [:allowed_secrets, :allowed_operations, :time_of_day, :days_of_week]
-    }
+  def validate_template_params(name, params) do
+    with {:ok, _, _} <- prepare(name, params), do: {:ok, params}
   end
 
-  defp ip_restricted_template do
-    %{
-      name: "ip_restricted",
-      display_name: "IP-Restricted Access",
-      description: "Allow access only from specific IP ranges",
-      category: "network_security",
-      policy_document: %{
-        "version" => "2024-01-01",
-        "allowed_secrets" => ["*"],
-        "allowed_operations" => ["read", "write"],
-        "conditions" => %{
-          "ip_ranges" => ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
-        }
-      },
-      example_usage: """
-      Use this template to restrict secret access to specific network ranges.
-      Default includes private IP ranges. Customize for your infrastructure.
-      """,
-      customizable_fields: [:allowed_secrets, :ip_ranges]
-    }
-  end
+  defp prepare(name, params) do
+    with %{} = template <- get_template(name),
+         [] <-
+           Map.keys(params) --
+             (template.customizable_fields ++ [:name, :description, :entity_bindings]) do
+      document = merge_params(template.policy_document, params)
 
-  defp read_only_template do
-    %{
-      name: "read_only",
-      display_name: "Read-Only Access",
-      description: "Allow read-only access to secrets",
-      category: "permissions",
-      policy_document: %{
-        "version" => "2024-01-01",
-        "allowed_secrets" => ["*"],
-        "allowed_operations" => ["read"]
-      },
-      example_usage: """
-      Use this template for applications that only need to read secrets.
-      Most secure option for production workloads that don't modify secrets.
-      """,
-      customizable_fields: [:allowed_secrets]
-    }
-  end
-
-  defp emergency_access_template do
-    %{
-      name: "emergency_access",
-      display_name: "Emergency Access",
-      description: "Temporary full access with short TTL",
-      category: "emergency",
-      policy_document: %{
-        "version" => "2024-01-01",
-        "allowed_secrets" => ["*"],
-        "allowed_operations" => ["read", "write", "delete", "rotate"],
-        "conditions" => %{
-          "max_ttl_seconds" => 3600
-        }
-      },
-      example_usage: """
-      Use this template for emergency break-glass scenarios.
-      Grants full access but with a 1-hour TTL. Should be tightly monitored.
-      """,
-      customizable_fields: [:allowed_secrets, :max_ttl_seconds]
-    }
-  end
-
-  defp dev_environment_template do
-    %{
-      name: "dev_environment",
-      display_name: "Development Environment",
-      description: "Full access to development secrets",
-      category: "environment",
-      policy_document: %{
-        "version" => "2024-01-01",
-        "allowed_secrets" => ["dev.*", "staging.*"],
-        "allowed_operations" => ["read", "write", "rotate"]
-      },
-      example_usage: """
-      Use this template for development environments.
-      Allows read/write access to dev and staging secrets only.
-      """,
-      customizable_fields: [:allowed_secrets, :allowed_operations]
-    }
-  end
-
-  defp production_readonly_template do
-    %{
-      name: "production_readonly",
-      display_name: "Production Read-Only",
-      description:
-        "Read-only access to production secrets during business hours from trusted IPs",
-      category: "production",
-      policy_document: %{
-        "version" => "2024-01-01",
-        "allowed_secrets" => ["prod.*"],
-        "allowed_operations" => ["read"],
-        "conditions" => %{
-          "time_of_day" => "00:00-23:59",
-          "ip_ranges" => ["10.0.0.0/8"]
-        }
-      },
-      example_usage: """
-      Use this template for production workloads that need read-only access.
-      Combines network restrictions with production secret path filtering.
-      """,
-      customizable_fields: [:allowed_secrets, :time_of_day, :ip_ranges]
-    }
-  end
-
-  defp time_limited_template do
-    %{
-      name: "time_limited",
-      display_name: "Time-Limited Access",
-      description: "Access limited to a specific date range",
-      category: "time_based",
-      policy_document: %{
-        "version" => "2024-01-01",
-        "allowed_secrets" => ["*"],
-        "allowed_operations" => ["read"],
-        "conditions" => %{
-          "date_range" => "2024-01-01,2024-12-31"
-        }
-      },
-      example_usage: """
-      Use this template for temporary contractors or time-limited projects.
-      Access automatically expires after the end date.
-      """,
-      customizable_fields: [:allowed_secrets, :date_range, :allowed_operations]
-    }
-  end
-
-  defp multi_region_template do
-    %{
-      name: "multi_region",
-      display_name: "Multi-Region Access",
-      description: "Access from multiple datacenter IP ranges with TTL limits",
-      category: "network_security",
-      policy_document: %{
-        "version" => "2024-01-01",
-        "allowed_secrets" => ["*"],
-        "allowed_operations" => ["read"],
-        "conditions" => %{
-          "ip_ranges" => [
-            "10.1.0.0/16",
-            "10.2.0.0/16",
-            "10.3.0.0/16"
-          ],
-          "max_ttl_seconds" => 86_400
-        }
-      },
-      example_usage: """
-      Use this template for multi-datacenter deployments.
-      Allows access from multiple region IP ranges with TTL restrictions.
-      """,
-      customizable_fields: [:allowed_secrets, :ip_ranges, :max_ttl_seconds]
-    }
-  end
-
-  ## Helper Functions
-
-  defp merge_params(policy_document, params) do
-    # Extract customizable condition params
-    conditions = Map.get(policy_document, "conditions", %{})
-
-    conditions =
-      conditions
-      |> maybe_put_condition("time_of_day", Map.get(params, :time_of_day))
-      |> maybe_put_condition("days_of_week", Map.get(params, :days_of_week))
-      |> maybe_put_condition("date_range", Map.get(params, :date_range))
-      |> maybe_put_condition("ip_ranges", Map.get(params, :ip_ranges))
-      |> maybe_put_condition("max_ttl_seconds", Map.get(params, :max_ttl_seconds))
-
-    policy_document
-    |> maybe_put("allowed_secrets", Map.get(params, :allowed_secrets))
-    |> maybe_put("allowed_operations", Map.get(params, :allowed_operations))
-    |> Map.put("conditions", conditions)
-  end
-
-  defp maybe_put(map, _key, nil), do: map
-  defp maybe_put(map, key, value), do: Map.put(map, key, value)
-
-  defp maybe_put_condition(conditions, _key, nil), do: conditions
-  defp maybe_put_condition(conditions, key, value), do: Map.put(conditions, key, value)
-
-  @doc """
-  Validates that template parameters are valid.
-
-  Returns {:ok, params} or {:error, reason}.
-  """
-  def validate_template_params(template_name, params) do
-    case get_template(template_name) do
-      nil ->
-        {:error, "Template not found: #{template_name}"}
-
-      template ->
-        customizable = template.customizable_fields
-
-        invalid_fields =
-          params
-          |> Map.keys()
-          |> Enum.reject(fn key ->
-            key in (customizable ++ [:name, :description, :entity_bindings])
-          end)
-
-        if invalid_fields == [] do
-          {:ok, params}
-        else
-          {:error,
-           "Invalid fields for template #{template_name}: #{inspect(invalid_fields)}. " <>
-             "Customizable fields: #{inspect(customizable)}"}
-        end
+      case PolicyEvaluator.runtime_errors(document) do
+        [] -> {:ok, template, document}
+        errors -> {:error, Enum.join(errors, ", ")}
+      end
+    else
+      nil -> {:error, "Template not found"}
+      _ -> {:error, "Invalid fields for template"}
     end
   end
 
-  @doc """
-  Returns template categories for grouping in UI.
-  """
+  defp merge_params(document, params) do
+    Enum.reduce(params, document, fn
+      {key, value}, doc when key in @custom ->
+        Map.put(doc, Atom.to_string(key), value)
+
+      {key, value}, doc when key in [:time_of_day, :days_of_week, :date_range] ->
+        put_in(doc, ["conditions", Atom.to_string(key)], value)
+
+      _, doc ->
+        doc
+    end)
+  end
+
   def get_categories do
     [
-      %{
-        id: "time_based",
-        name: "Time-Based Access",
-        description: "Policies that restrict access based on time"
-      },
-      %{
-        id: "network_security",
-        name: "Network Security",
-        description: "Policies that restrict access based on IP addresses"
-      },
+      %{id: "time_based", name: "Time-Based Access", description: "UTC windows and date limits"},
       %{
         id: "permissions",
         name: "Permission Levels",
-        description: "Policies that define different permission levels"
+        description: "Read grants for selected paths"
       },
-      %{
-        id: "environment",
-        name: "Environment-Specific",
-        description: "Policies tailored for specific environments"
-      },
-      %{
-        id: "emergency",
-        name: "Emergency Access",
-        description: "Policies for break-glass scenarios"
-      },
-      %{
-        id: "production",
-        name: "Production",
-        description: "Production-ready secure policies"
-      }
+      %{id: "environment", name: "Environment-Specific", description: "Scoped resource paths"},
+      %{id: "emergency", name: "Emergency Access", description: "Temporary recovery access"},
+      %{id: "production", name: "Production", description: "Restricted production reads"}
     ]
   end
 
-  @doc """
-  Returns templates for a specific category.
-  """
   def get_templates_by_category(category_id) do
-    list_templates()
-    |> Enum.filter(fn t -> t.category == category_id end)
+    Enum.filter(list_templates(), &(&1.category == category_id))
   end
 end

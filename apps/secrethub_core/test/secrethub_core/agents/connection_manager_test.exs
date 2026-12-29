@@ -81,6 +81,19 @@ defmodule SecretHub.Core.Agents.ConnectionManagerTest do
     assert_receive {:secrethub_agent_disconnect, :revoked}
   end
 
+  test "a disconnect request scoped to a replaced channel cannot disconnect its successor" do
+    start_supervised!({ConnectionManager, name: ConnectionManager}, id: :disconnect_manager)
+    id = "agent-123"
+    old = spawn(fn -> Process.sleep(:infinity) end)
+    assert :ok = ConnectionManager.register_connection(id, "serial-old", old, %{})
+    assert :ok = ConnectionManager.register_connection(id, "serial-new", self(), %{})
+    assert {:error, :not_connected} = ConnectionManager.request_disconnect(id, old)
+    refute_received {:secrethub_agent_disconnect, _}
+    assert ConnectionManager.connected?(id)
+    assert {:ok, :requested} = ConnectionManager.request_disconnect(id, self())
+    assert_receive {:secrethub_agent_disconnect, :operator_disconnect}
+  end
+
   test "pid-scoped unregister ignores stale channel termination after reconnect" do
     first = spawn(fn -> Process.sleep(:infinity) end)
     second = spawn(fn -> Process.sleep(:infinity) end)

@@ -21,7 +21,7 @@ defmodule SecretHub.Shared.Schemas.AuditLog do
   @primary_key {:id, :id, autogenerate: true}
   @foreign_key_type :binary_id
   @hash_versions [1, 2]
-  @agent_lifecycle_events ~w(auth.agent_suspended auth.agent_revoked)
+  @agent_lifecycle_events ~w(auth.agent_suspended auth.agent_revoked auth.agent_disconnect_requested auth.agent_deleted)
   @openvpn_events ~w(openvpn.authority.initialized openvpn.authority.imported
     openvpn.client.imported openvpn.client.issued openvpn.client.disabled
     openvpn.client.enabled openvpn.client.exported openvpn.server.refreshed)
@@ -347,6 +347,8 @@ defmodule SecretHub.Shared.Schemas.AuditLog do
     |> validate_signature_key_id()
     |> validate_hash_version_event_type()
     |> validate_agent_lifecycle()
+    |> validate_app_deletion()
+    |> validate_runtime_policy_change()
     |> validate_operator_read()
     |> validate_access_audit_evidence()
     |> validate_access_retention_evidence()
@@ -419,6 +421,7 @@ defmodule SecretHub.Shared.Schemas.AuditLog do
       "policy.updated",
       "policy.deleted",
       "policy.bound",
+      "policy.runtime_changed",
       "kubernetes.binding_changed",
       # SSH management and runtime views (no keys or signing payloads)
       "ssh.configuration",
@@ -479,6 +482,7 @@ defmodule SecretHub.Shared.Schemas.AuditLog do
       "vault_auto_sealed"
     ] ++
       @agent_lifecycle_events ++
+      ["auth.app_deleted"] ++
       @openvpn_events ++ @external_events ++ @operator_events ++ HumanAuditEvidence.events()
   end
 
@@ -503,12 +507,18 @@ defmodule SecretHub.Shared.Schemas.AuditLog do
     v2_supported_event_types =
       @upgrade_event_types ++
         @agent_lifecycle_events ++
+        ["auth.app_deleted"] ++
         @external_events ++
         @operator_events ++
         @openvpn_events ++
         @acme_events ++
         @client_auth_pki_event_types ++
-        ["access.observed", "access.retention_checkpoint", "kubernetes.binding_changed"] ++
+        [
+          "access.observed",
+          "access.retention_checkpoint",
+          "kubernetes.binding_changed",
+          "policy.runtime_changed"
+        ] ++
         HumanAuditEvidence.events()
 
     cond do
@@ -537,6 +547,51 @@ defmodule SecretHub.Shared.Schemas.AuditLog do
     else
       changeset
     end
+  end
+
+  defp validate_app_deletion(changeset) do
+    if get_field(changeset, :event_type) == "auth.app_deleted" do
+      app_id = get_field(changeset, :app_id)
+
+      if match?({:ok, _}, Ecto.UUID.cast(app_id)) and
+           get_field(changeset, :event_data) == %{"app_id" => app_id},
+         do: changeset,
+         else: add_error(changeset, :event_data, "expected only the application ID")
+    else
+      changeset
+    end
+  end
+
+  defp validate_runtime_policy_change(changeset) do
+    if get_field(changeset, :event_type) == "policy.runtime_changed" do
+      case get_field(changeset, :event_data) do
+        %{
+          "action" => action,
+          "policy_id" => id,
+          "scope" => scope,
+          "revision" => rev,
+          "deny_policy" => deny,
+          "entity_bindings_count" => count
+        } = data
+        when map_size(data) == 6 and action in ~w(created updated deleted) and
+               scope in ~w(bound detached global) and is_boolean(deny) and is_integer(count) and
+               count >= 0 and is_integer(rev) and rev >= 0 ->
+          validate_runtime_scope(changeset, id, scope, count)
+
+        _ ->
+          add_error(changeset, :event_data, "invalid runtime policy evidence")
+      end
+    else
+      changeset
+    end
+  end
+
+  defp validate_runtime_scope(changeset, id, scope, count) do
+    expected_count = if scope == "bound", do: count > 0, else: count == 0
+
+    if expected_count and match?({:ok, _}, Ecto.UUID.cast(id)),
+      do: changeset,
+      else: add_error(changeset, :event_data, "invalid policy ID or scope")
   end
 
   defp validate_operator_read(changeset) do
