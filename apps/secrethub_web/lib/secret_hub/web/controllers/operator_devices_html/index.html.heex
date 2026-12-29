@@ -28,7 +28,11 @@
         class="max-w-full"
         alt="Public pairing invitation QR code"
       />
-      <a class="link" download="secrethub-invitation.json" href={download_json(@result.invite.source)}>
+      <a
+        class="link"
+        download="secrethub-invitation.json"
+        href={download_json(@result.invite.source)}
+      >
         Download invitation JSON
       </a>
       <textarea class="textarea w-full" rows="5" readonly aria-label="Public invitation">{@result.invite.source}</textarea>
@@ -103,7 +107,8 @@
               {"ssh.approve", "Activate pending SSH identities"},
               {"ssh.retire", "Retire active SSH identities"},
               {"device.read", "View managed devices and client certificate fingerprints"},
-              {"device.revoke", "Block other active devices. Requires device read access. Revoke certificates separately."},
+              {"device.revoke",
+               "Block other active devices. Requires device read access. Revoke certificates separately."},
               {"pki.read", "View business root and intermediate CA metadata"},
               {"audit.read", "View operator changes and device IDs"}
             ]

@@ -89,9 +89,10 @@ The legacy file registry still allows only the first two reads.
 | POST `decisions` | Requires the same protection and compact ES256 JWS over the exact issued segments. Revalidates device, target and current intent. |
 | GET `operations/{client_operation_id}` | Retrieves only the calling device's receipt. This is the recovery path for a lost response. |
 
-The opt-in status response adds `certificate_expires_at` (the registered client
-leaf's expiry in UTC) and `contributed` (a boolean for the authenticated device
-in this exact Vault epoch). Read both from the response data object. The
+The opt-in status response adds `certificate_expires_at` (the registered
+credential's effective UTC expiry, the earlier of client leaf and issuer
+expiry) and `contributed` (a boolean for the authenticated device in this
+exact Vault epoch). Read both from the response data object. The
 original status shape is unchanged without the header and for file devices.
 On older servers these fields can be absent. Treat missing values as unknown.
 When contributed, wait for other holders and keep local share maintenance
