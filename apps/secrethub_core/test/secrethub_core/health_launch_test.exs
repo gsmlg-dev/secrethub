@@ -20,6 +20,28 @@ defmodule SecretHub.Core.HealthLaunchTest do
     :ok
   end
 
+  test "readiness metrics identify the affected service and component without passing details" do
+    ready = [:secrethub, :health, :readiness]
+    check = [:secrethub, :health, :check]
+    id = make_ref()
+    :ok = :telemetry.attach_many(id, [ready, check], &__MODULE__.forward/4, self())
+    on_exit(fn -> :telemetry.detach(id) end)
+    assert {:ok, _shares} = SealState.initialize(3, 2)
+    assert {:ok, _} = Health.management_readiness()
+    assert {:error, _} = Health.readiness()
+    assert_receive {^ready, %{ready: 1}, %{service: "management"}}
+    assert_receive {^ready, %{ready: 0}, %{service: "secrets"}}
+    assert_receive {^check, %{passing: 1}, %{service: "secrets", check: :database}}
+    assert_receive {^check, %{passing: 0} = sample, %{check: :seal_status} = metadata}
+    assert sample == %{passing: 0}
+    assert metadata == %{service: "secrets", check: :seal_status}
+  end
+
+  def forward(event, measurements, metadata, pid) when pid == self(),
+    do: send(pid, {event, measurements, metadata})
+
+  def forward(_, _, _, _), do: :ok
+
   test "sealed initialized Vault keeps management available but cannot serve secrets" do
     assert {:ok, _shares} = SealState.initialize(3, 2)
     assert {:ok, %{ready: true, service: "management"}} = Health.management_readiness()

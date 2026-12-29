@@ -74,6 +74,12 @@ def approve(root, shares):
     fingerprint = command(['ssh-keygen', '-lf', root / 'agent-host-key.pub', '-E', 'sha256']).split()[1]
     sql = "SELECT count(*) FROM agent_enrollments WHERE status='pending_registered'"
     wait_for(lambda: compose('exec', '-T', 'postgres', 'psql', '-U', 'secrethub', '-Atc', sql) == '1')
+    harness = operator_harness(root, shares)
+    result = operator(harness, 'approve', fingerprint=fingerprint, hostname='compose-agent')
+    return result['agent_id'], harness
+
+
+def operator_harness(root, shares):
     core = compose('ps', '-q', 'secrethub-core')
     name = command(['docker', 'inspect', '--format', '{{.Name}}', core]).strip().lstrip('/')
     require(name.startswith(os.environ['COMPOSE_PROJECT_NAME'] + '-'))
@@ -81,11 +87,10 @@ def approve(root, shares):
     harness = Harness(dict(core_container=name, core_image_id=image, provisional=True,
                            platform='linux/amd64', management_origin='https://localhost:8443',
                            management_ca=root / 'server-ca.crt', operator_cert=root / 'client.crt',
-                           operator_key=root / 'client.key'), root / 'checks')
+                           operator_key=root / 'client.key'), root / ('checks-' + uuid.uuid4().hex))
     harness.shares = shares
     command(['docker', 'cp', 'nix/tests/host-keyring-operator.exs', core + ':/app/tmp/operator.exs'])
-    result = operator(harness, 'approve', fingerprint=fingerprint, hostname='compose-agent')
-    return result['agent_id'], harness
+    return harness
 
 
 def operator(harness, action, **fields):
@@ -116,6 +121,13 @@ def exercise(root):
     machine = Client('https://localhost:4665', ssl.create_default_context(cafile=root / 'runtime/ca.crt'))
     require(machine.request('/v1/sys/health/live')[0] == 200)
     require(machine.request('/admin/dashboard')[0] in (400, 404))
+    wrong_ca = Client('https://localhost:4665', ssl.create_default_context(cafile=root / 'server-ca.crt'))
+    try:
+        wrong_ca.request('/v1/sys/health/live')
+    except ssl.SSLCertVerificationError:
+        pass
+    else:
+        raise AssertionError('management trust accepted on the Agent endpoint')
     print('Verify pending host key, approve fixture and reconnect using persisted identity', flush=True)
     agent_id, harness = approve(root, shares)
 
@@ -135,10 +147,22 @@ def exercise(root):
     expected = seed['systemd']['sha256']
     wait_for(lambda: recovery.issue_read(compose) == expected)
     recovery.renew(compose, wait_for, expected)
-    recovery.database_fault(compose, client, wait_for, expected)
+    owned = recovery.database_fault(compose, client, wait_for, expected)
     recovery.core_fault(compose, root, shares, check_management, unseal, wait_for, expected)
     recovery.soak(compose, wait_for, expected)
-    recovery.recover(root, compose, wait_for, check_management, unseal, shares, expected, agent_id)
+    def check_policy():
+        print('Verify restored owned credential, revoke access and require a fresh grant', flush=True)
+        restored = operator_harness(root, shares)
+        require(recovery.credential(compose, recovery.OWNED) == owned)
+        require(operator(restored, 'revoke_policy', agent_id=agent_id)['granted'] is False)
+        require(recovery.credential(compose, recovery.OWNED) == 'FORBIDDEN')
+        require(recovery.issue_read(compose) == 'FORBIDDEN')
+        require(operator(restored, 'grant', agent_id=agent_id)['policy_id'] == seed['policy_id'])
+        require(recovery.credential(compose, recovery.OWNED) == owned)
+        require(recovery.issue_read(compose) == expected)
+
+    recovery.recover(root, compose, wait_for, check_management, unseal, shares, expected,
+                     agent_id, check_policy)
 
 
 def standalone(root, name):
@@ -171,6 +195,7 @@ def standalone(root, name):
 
 if __name__ == '__main__':
     os.chdir(Path(__file__).resolve().parents[2])
+    os.environ.pop('SH_RECOVERY_OVERRIDE', None)
     project = 'secrethub-prelaunch-' + uuid.uuid4().hex[:12]
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary) / 'material'

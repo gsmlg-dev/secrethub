@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Verify the restored database inventory before commit and rehearse recovery
+  with real Core and Agent releases. See [database recovery](docs/testing/disaster-recovery-procedures.md).
+- Reject incomplete or invalid persisted Agent identities and cap reconnect
+  backoff during long outages. See [Agent recovery](docs/security/agent-recovery.md).
+- Add [offline audit verification and signing key rotation checks](docs/security/audit-key-rotation.md).
+  Active and historical key IDs must be distinct. Monitor the local Agent
+  registry and per-service readiness with [telemetry](docs/security/launch-operations.md#required-monitoring-and-responses).
+- Keep invalid registry URLs out of Docker credential helper diagnostics.
+
 - Align Core, standalone and Agent runtime images with the two-listener
   [deployment guide](docs/deploy.md). Local Compose now requires staged
   initialization and uses a new PostgreSQL volume. Standalone uses local peer

@@ -125,6 +125,19 @@ defmodule SecretHub.Core.Health do
   defp readiness_result(service, checks) do
     ready = Enum.all?(checks, fn {_name, result} -> match?({:ok, _}, result) end)
 
+    :telemetry.execute([:secrethub, :health, :readiness], %{ready: if(ready, do: 1, else: 0)}, %{
+      service: service
+    })
+
+    Enum.each(checks, fn {name, result} ->
+      passing = if match?({:ok, _}, result), do: 1, else: 0
+
+      :telemetry.execute([:secrethub, :health, :check], %{passing: passing}, %{
+        service: service,
+        check: name
+      })
+    end)
+
     result = %{
       ready: ready,
       service: service,

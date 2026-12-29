@@ -22,7 +22,8 @@ def observe(compose):
     # Independently held by the driver, never reconstructed from the archive.
     # No writers, no post-snapshot changes to reconcile in this fixture.
     tables = ('vault_config', 'policies', 'secrets', 'certificates', 'agent_enrollments',
-              'agents', 'client_auth_authorities', 'client_auth_crls', 'upgrade_gates')
+              'agents', 'client_auth_authorities', 'client_auth_crls', 'upgrade_gates',
+              'host_credential_bindings', 'secret_path_revisions', 'authorization_epochs', 'authorization_subject_versions')
     anchor = sql(compose, 'SELECT sequence_number,current_hash FROM audit_logs '
                           'ORDER BY sequence_number DESC LIMIT 1')
     require(anchor and '|' in anchor)
@@ -35,21 +36,62 @@ def observe(compose):
     return result
 
 
-def issue_read(compose):
-    request = {'action': 'credential_get', 'request_id': str(uuid.uuid4()),
-               'params': {'namespace': 'generic', 'service': 'nixos-systemd-host-keyring',
-                          'account': 'service'}}
-    result = subprocess.run(['./docker-dev.sh', 'compose', 'exec', '-T', 'secrethub-agent',
-                             'socat', '-t15', '-T15', '-', 'UNIX-CONNECT:/var/run/secrethub/agent.sock'],
-                            input=(json.dumps(request) + '\n').encode(), capture_output=True, timeout=25)
-    if result.returncode or not result.stdout:
+REFERENCE = 'nixos-systemd-host-keyring'
+OWNED = 'live-canary'
+OFFLINE_ERRORS = {'UNAVAILABLE', 'AUDIT_UNAVAILABLE'}
+
+
+def credential(compose, service, value=None):
+    params = {'namespace': 'generic', 'service': service, 'account': 'service'}
+    if value is not None:
+        params['value'] = value
+    request = {'action': 'credential_get' if value is None else 'credential_put',
+               'request_id': str(uuid.uuid4()), 'params': params}
+    # Keep stdin open until the asynchronous UDS reply arrives. An early EOF
+    # can cause a half-close while Core is still authorizing the operation.
+    container = compose('ps', '-q', 'secrethub-agent')
+    args = ['docker', 'exec', '-i', container, 'socat', '-T15', '-',
+            'UNIX-CONNECT:/var/run/secrethub/agent.sock']
+    with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL) as reader:
+        try:
+            reader.stdin.write((json.dumps(request) + '\n').encode())
+            reader.stdin.flush()
+            frame = reader.stdout.readline(65537)
+            reader.stdin.close()
+            reader.wait(timeout=8)
+        finally:
+            if reader.poll() is None:
+                reader.kill()
+    if not frame:
         return 'NO_RESPONSE'
-    reply = json.loads(result.stdout)
+    require(frame.endswith(b'\n') and len(frame) <= 65536)
+    reply = json.loads(frame)
     require(reply['request_id'] == request['request_id'])
     if reply['status'] == 'ok':
+        if value is not None:
+            return reply['data']['status']
         return hashlib.sha256(reply['data']['value'].encode()).hexdigest()
-    require('data' not in reply)
-    return reply['error']['code']
+    require(reply['status'] == 'error' and 'data' not in reply)
+    code = reply['error']['code']
+    if code in {'UNAVAILABLE', 'AUDIT_UNAVAILABLE', 'VAULT_SEALED', 'FORBIDDEN', 'UNAUTHORIZED',
+                'INVALID_REQUEST', 'INCOMPATIBLE_VERSION', 'ENROLLMENT_IN_PROGRESS', 'BUSY',
+                'SOURCE_UNAVAILABLE', 'NOT_FOUND', 'UNCONFIRMED'}:
+        print('Credential request returned ' + code, flush=True)
+    return code
+
+
+def issue_read(compose):
+    return credential(compose, REFERENCE)
+
+
+def seed_owned(compose):
+    value = secrets.token_hex(24)
+    require(credential(compose, OWNED, value) == 'created')
+    expected = hashlib.sha256(value.encode()).hexdigest()
+    for _ in range(2):
+        require(credential(compose, OWNED) == expected)
+    return expected
 
 
 def identity(compose):
@@ -61,6 +103,7 @@ def identity(compose):
 def database_fault(compose, client, wait_for, expected):
     print('Stop PostgreSQL, reject cached reads, recover database connections', flush=True)
     wait_for(lambda: client.request('/v1/sys/health/ready')[0] == 200)
+    cached_digest = seed_owned(compose)
     compose('stop', 'postgres')
     try:
         require(client.request('/v1/sys/health/live')[0] == 200)
@@ -68,11 +111,14 @@ def database_fault(compose, client, wait_for, expected):
             status, _, data = client.json('/v1/sys/health/' + service)
             require(status == 503 and data['ready'] is False)
             require(data['checks']['database']['reason'] == 'database_unavailable')
-        require(issue_read(compose) in ('UNAVAILABLE', 'AUDIT_UNAVAILABLE', 'NO_RESPONSE'))
+        require(credential(compose, OWNED) in OFFLINE_ERRORS)
+        require(issue_read(compose) in OFFLINE_ERRORS)
     finally:
         compose('start', 'postgres')
     wait_for(lambda: client.request('/v1/sys/health/ready')[0] == 200)
     wait_for(lambda: issue_read(compose) == expected)
+    require(credential(compose, OWNED) == cached_digest)
+    return cached_digest
 
 
 def renew(compose, wait_for, expected):
@@ -92,6 +138,8 @@ def renew(compose, wait_for, expected):
     current = identity(compose).splitlines()
     require(previous[0] != current[0] and previous[1] != current[1] and previous[2] == current[2])
     require(sql(compose, 'SELECT certificate_id FROM agents') != previous_id)
+    old = uuid.UUID(previous_id)
+    require(sql(compose, f"SELECT revoked FROM certificates WHERE id = '{old}'") == 't')
     require(sql(compose, 'SELECT count(*) FROM agent_enrollments') == '1')
     wait_for(lambda: issue_read(compose) == expected)
 
@@ -121,16 +169,44 @@ def verify(expected):
                             capture_output=True, timeout=120)
     reports = [json.loads(line) for line in result.stdout.splitlines() if line.startswith(b'{"')]
     require(result.returncode == (0 if expected else 1) and len(reports) == 1)
+    require(reports[0]['checks']['database_schema'] and reports[0]['checks']['audit_signing_key'])
     require(reports[0]['passed'] is expected and reports[0]['checks']['audit_history'] is expected)
 
 
-def recover(root, compose, wait_for, check_management, unseal, shares, expected, agent_id):
+def damaged_identity(root, project):
+    print('Reject an incomplete identity on a network-isolated copy', flush=True)
+    args = ['docker', 'run', '--rm', '--network', 'none', '--entrypoint', 'sh',
+            '--group-add', str(os.getgid()),
+            '--mount', 'source=' + project + '_agent_identity,target=/source,readonly',
+            '-v', str(root / 'agent-host-key') + ':/run/secrets/agent-host-key:ro',
+            '-v', str(root / 'runtime/ca.crt') + ':/run/secrets/runtime-ca:ro',
+            '-e', 'SECRET_HUB_AGENT_CORE_URL=https://secrethub-core:4665',
+            '-e', 'SECRET_HUB_AGENT_HOST_KEY_PATH=/run/secrets/agent-host-key',
+            '-e', 'SECRET_HUB_AGENT_ENROLLMENT_CA_PATH=/run/secrets/runtime-ca',
+            'secrethub-agent:local', '-ec', """
+        cd "$SECRET_HUB_AGENT_STATE_DIR"
+        cp -a /source/agent/. .
+        rm agent-key.pem
+        before=$(sha256sum agent-cert.pem identity.json connect-info.json ca-chain.pem)
+        rc=0
+        /app/bin/secrethub_agent eval 'SecretHub.Agent.Preflight.run()' || rc=$?
+        test "$rc" -eq 1
+        test ! -e agent-key.pem
+        test "$before" = "$(sha256sum agent-cert.pem identity.json connect-info.json ca-chain.pem)"
+        """]
+    reports = [json.loads(line) for line in command(args).splitlines() if line.startswith('{"')]
+    require(len(reports) == 1 and reports[0]['passed'] is False)
+    require([key for key, passed in reports[0]['checks'].items() if not passed] == ['identity'])
+
+
+def recover(root, compose, wait_for, check_management, unseal, shares, expected, agent_id, check_policy):
     original = os.environ['COMPOSE_PROJECT_NAME']
     require(re.fullmatch('secrethub-prelaunch-[0-9a-f]{12}', original))
     replacement = original + '-restored'
     image = command(['docker', 'inspect', '--format', '{{.Image}}', compose('ps', '-q', 'secrethub-core')]).strip()
     original_leaf = identity(compose)
     compose('stop', 'secrethub-agent', 'caddy', 'secrethub-core')
+    damaged_identity(root, original)
     print('Quiesced source, save independent inventory and archive PostgreSQL', flush=True)
     anchor = observe(compose)
     (root / 'backup').mkdir(mode=0o700)
@@ -163,7 +239,10 @@ secrets:
         print('Restore into an independent PostgreSQL cluster with fresh storage', flush=True)
         compose('up', '--no-build', '-d', '--wait', 'postgres')
         archive(root, replacement, image, restore=True)
-        require(observe(compose) == anchor)
+        restored = observe(compose)
+        for table, expected_digest in anchor.items():
+            if restored[table] != expected_digest:
+                raise AssertionError('Restored state mismatch in ' + table)
         report = json.loads((root / 'backup/latest-restore.json').read_text())
         require(report['status'] == 'database_restored')
         print('Audit key rotation rejects missing history before serving', flush=True)
@@ -199,6 +278,7 @@ secrets:
         require(status == 201)
         command(['openssl', 'verify', '-CAfile', root / 'runtime/ca.crt', '-verify_hostname',
                  'secrethub-core'], data['data']['certificate_pem'].encode())
+        check_policy()
         require(sql(compose, 'SELECT DISTINCT signing_key_id FROM audit_logs ORDER BY 1') ==
                 'compose-1\ncompose-2')
         verify(True)
@@ -216,10 +296,10 @@ def core_fault(compose, root, shares, check_management, unseal, wait_for, expect
     before = identity(compose)
     compose('rm', '--stop', '--force', 'caddy')
     compose('kill', '-s', 'SIGKILL', 'secrethub-core')
-    require(issue_read(compose) in ('UNAVAILABLE', 'AUDIT_UNAVAILABLE', 'NO_RESPONSE'))
+    require(issue_read(compose) in OFFLINE_ERRORS)
     compose('up', '--no-build', '-d', '--wait', '--wait-timeout', '180', 'caddy')
     client = check_management(root, 'sealed')
-    require(issue_read(compose) in ('UNAVAILABLE', 'AUDIT_UNAVAILABLE', 'NO_RESPONSE', 'FORBIDDEN', 'UNAUTHORIZED'))
+    require(issue_read(compose) in OFFLINE_ERRORS | {'VAULT_SEALED', 'FORBIDDEN', 'UNAUTHORIZED'})
     unseal(client, shares)
     wait_for(lambda: issue_read(compose) == expected)
     require(identity(compose) == before)

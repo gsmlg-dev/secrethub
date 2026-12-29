@@ -4,6 +4,8 @@ defmodule SecretHub.CLI.HostCredentialAdaptersTest do
   alias SecretHub.CLI.Commands.CredentialCommands
   alias SecretHub.CLI.{DockerCredential, ExecResolver, GitCredential}
 
+  @id "11111111-2222-4333-8444-555555555555"
+
   # A recording fake Agent client: replies come from the given function.
   defp client(reply) do
     parent = self()
@@ -72,6 +74,24 @@ defmodule SecretHub.CLI.HostCredentialAdaptersTest do
                        %{"expected_value" => "old", "account" => nil}}
     end
 
+    test "an unconfirmed store never retries or echoes the password" do
+      fake = client(fn _, _ -> {:error, "UNCONFIRMED"} end)
+      input = "url=https://alice@git.example:8443/org/repo.git\npassword=private-marker\n\n"
+
+      assert {"", 1, [message]} = GitCredential.run("store", input, client: fake)
+      assert message =~ "UNCONFIRMED"
+      refute message =~ "private-marker"
+
+      assert_received {:agent, "credential_put",
+                       %{
+                         "account" => "alice",
+                         "authority" => "git.example:8443",
+                         "context" => "org/repo.git"
+                       }}
+
+      refute_received {:agent, _, _}
+    end
+
     test "unknown operations are ignored and NUL fields are rejected" do
       fake = client(fn _, _ -> flunk("Agent must not be called") end)
       assert {"", 0, []} = GitCredential.run("capabilities", "", client: fake)
@@ -89,6 +109,14 @@ defmodule SecretHub.CLI.HostCredentialAdaptersTest do
   end
 
   describe "docker-credential-secrethub" do
+    test "registry errors do not echo userinfo, private paths or query parameters" do
+      fake = client(fn _, _ -> flunk("Agent must not be called") end)
+      url = "https://deploy:canary@registry.example.com/private?token=canary"
+      assert {:error, "unsupported registry path"} = DockerCredential.registry_key(url)
+      assert {output, 1, diagnostics} = DockerCredential.run("get", url, client: fake)
+      refute inspect({output, diagnostics}) =~ "canary"
+    end
+
     test "registry keys follow a finite Docker Hub alias table and keep ports" do
       for alias <- ~w(docker.io index.docker.io https://index.docker.io/v1/ registry-1.docker.io
                      https://registry.hub.docker.com) do
@@ -161,6 +189,38 @@ defmodule SecretHub.CLI.HostCredentialAdaptersTest do
       assert %{"Secret" => ""} = Jason.decode!(json)
     end
 
+    test "a lost acknowledgement never turns store or erase into a miss" do
+      fake = client(fn _, _ -> {:error, "UNCONFIRMED"} end)
+      payload = ~s({"ServerURL":"registry.example","Username":"u","Secret":"private-marker"})
+
+      for {operation, input} <- [{"store", payload}, {"erase", "registry.example"}] do
+        assert {message, 1, []} = DockerCredential.run(operation, input, client: fake)
+        assert message == "credential #{operation} failed: UNCONFIRMED\n"
+      end
+
+      assert_received {:agent, "credential_put", _}
+      assert_received {:agent, "credential_delete", _}
+      refute_received {:agent, _, _}
+    end
+
+    test "an outage between pages discards the partial registry list" do
+      fake =
+        client(fn
+          "credential_list", %{"cursor" => "next"} ->
+            {:error, "UNAVAILABLE"}
+
+          "credential_list", _ ->
+            {:ok,
+             %{
+               "entries" => [%{"service" => "registry.example", "username" => "private-marker"}],
+               "next_cursor" => "next"
+             }}
+        end)
+
+      assert {"credential list failed: UNAVAILABLE\n", 1, []} =
+               DockerCredential.run("list", "", client: fake)
+    end
+
     test "list follows pagination cursors" do
       pages = %{
         nil =>
@@ -176,8 +236,6 @@ defmodule SecretHub.CLI.HostCredentialAdaptersTest do
   end
 
   describe "exec resolver" do
-    @id "11111111-2222-4333-8444-555555555555"
-
     test "emits NUL-terminated records only after every value resolves" do
       fake =
         client(fn "credential_get", %{"entry_id" => @id} ->
@@ -221,6 +279,26 @@ defmodule SecretHub.CLI.HostCredentialAdaptersTest do
                )
     end
 
+    test "a sealed Vault mid-resolution discards earlier values and stops fetching" do
+      first = %{"entry_id" => @id, "field" => "value"}
+      second_id = "21111111-2222-4333-8444-555555555555"
+      second = %{"entry_id" => second_id, "field" => "value"}
+      mapping = Jason.encode!(%{"env" => %{"A" => first, "B" => second, "C" => first}})
+
+      fake =
+        client(fn
+          "credential_get", %{"entry_id" => @id} -> {:ok, %{"value" => "private-marker"}}
+          "credential_get", %{"entry_id" => ^second_id} -> {:error, "VAULT_SEALED"}
+        end)
+
+      assert {:error, "B: credential unavailable (VAULT_SEALED)"} =
+               ExecResolver.resolve(mapping, client: fake)
+
+      assert_received {:agent, "credential_get", %{"entry_id" => @id}}
+      assert_received {:agent, "credential_get", %{"entry_id" => ^second_id}}
+      refute_received {:agent, _, _}
+    end
+
     test "maps reject embedded values, invalid names and non-scalar entries" do
       fake = client(fn _, _ -> flunk("Agent must not be called") end)
 
@@ -237,6 +315,21 @@ defmodule SecretHub.CLI.HostCredentialAdaptersTest do
   end
 
   describe "secrethub credential" do
+    test "list and delete fail without stdout or stdin when the Agent is unavailable" do
+      fake = client(fn _, _ -> {:error, "Agent unavailable"} end)
+      stdin = fn -> flunk("unexpected stdin read") end
+
+      for args <- [~w(list --limit 5 --cursor #{@id}), ~w(delete --entry-id #{@id})] do
+        assert {"", 1, [message]} = CredentialCommands.run(args, stdin, client: fake)
+        assert message =~ "Agent unavailable"
+      end
+
+      assert_received {:agent, "credential_list",
+                       %{"namespace" => "generic", "limit" => 5, "cursor" => @id}}
+
+      assert_received {:agent, "credential_delete", %{"entry_id" => @id}}
+    end
+
     test "put reads the value from stdin and never from arguments" do
       fake = client(fn _, _ -> {:ok, %{"status" => "created"}} end)
 

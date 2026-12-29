@@ -42,6 +42,16 @@ defmodule SecretHub.Agent.ConnectionManagerTest do
              :sys.get_state(manager_pid)
   end
 
+  test "connection retries survive an extended outage" do
+    endpoint = "wss://localhost:19994"
+    start_supervised!({EndpointManager, core_endpoints: [endpoint], failover_threshold: 1})
+    EndpointManager.report_failure(endpoint)
+    state = %ConnectionManager{reconnect_attempts: 1_100}
+
+    assert {:noreply, %{reconnect_attempts: 1_101}} =
+             ConnectionManager.handle_info(:connect, state)
+  end
+
   defp stop_registered_process(name) do
     case Process.whereis(name) do
       nil -> :ok

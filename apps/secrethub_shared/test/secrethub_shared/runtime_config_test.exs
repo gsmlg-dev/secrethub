@@ -65,6 +65,24 @@ defmodule SecretHub.Shared.RuntimeConfigTest do
     end
   end
 
+  test "a malformed historical entry invalidates the whole keyring without exposing other keys" do
+    good = Base.encode64(String.duplicate("x", 32))
+
+    for {id, value, reason} <- [
+          {"", good, "invalid_keyring"},
+          {String.duplicate("k", 65), good, "invalid_keyring"},
+          {"old", nil, "invalid_keyring"},
+          {"old", "", "invalid_key"},
+          {"old", Base.encode64(String.duplicate("x", 4097)), "invalid_key"}
+        ] do
+      input = Jason.encode!(%{"valid" => good, id => value})
+
+      assert_raise ArgumentError, "AUDIT_HMAC_VERIFICATION_KEYS: " <> reason, fn ->
+        RuntimeConfig.verification_keys!(input)
+      end
+    end
+  end
+
   test "management origins require exact HTTPS origins without wildcard hosts or URL extras" do
     assert URI.to_string(RuntimeConfig.https_origin!("ORIGIN", "https://admin.example:8443/")) ==
              "https://admin.example:8443"

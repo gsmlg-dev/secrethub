@@ -10,6 +10,29 @@ checks. The launch operations runbook and exact-artifact harness own service and
 consumer acceptance. A database restore alone does not establish application
 recovery, RPO, or RTO.
 
+## Disposable deployment rehearsal
+
+The Deployment workflow builds the release images from the selected revision.
+It creates a disposable Compose project, issues independent management and
+runtime credentials, enrolls one Agent and exercises reference and owned
+credentials. It tests early leaf renewal and revocation, PostgreSQL downtime,
+a killed Core, explicit unseal, reconnects and an incomplete identity copy
+with networking disabled. A push runs a short smoke test. Manual dispatch can
+set `soak_seconds` from 60 to 7200, with a default of 1800. The driver samples
+RSS, thread and descriptor counts and reports peak changes. Its limits catch
+large regressions only. Use longer workload tests to determine capacity.
+
+The driver stops writers, holds the signed audit head and table digests outside
+PostgreSQL, then runs the repository backup and restore scripts against a
+separate empty PostgreSQL 16 volume. It checks the stored inventory, tests
+missing and restored historical audit keys, starts sealed, uses the original
+shares, verifies old reads, issues a certificate against the original CA,
+revokes and restores a policy, and checks audit continuity under both key IDs.
+The Agent volume is copied independently from the stopped source. Secrets,
+shares and private keys stay within the ephemeral fixture. These checks assume
+no post-backup changes and do not replace reconciliation of actual revocations,
+watermarks, lost writes or external trust on a live deployment.
+
 ## Supported contract and tools
 
 Use the operator's existing local destination through `BACKUP_DIR`. S3 is

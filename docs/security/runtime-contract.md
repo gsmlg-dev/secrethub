@@ -26,8 +26,10 @@ to Base64 key bytes. Historical unsigned metadata/version-1 signatures require
 an explicitly supplied `legacy` key. Preserve the actual historical signing
 material independently of SecretHub; the active key never substitutes for an
 unknown historical key. Do not rotate a production key until old entries have
-been verified with the proposed keyring. No rotation operation is implemented
-or authorized by this change.
+been verified with the proposed keyring. Follow the
+[operator rotation procedure](audit-key-rotation.md) to run the read-only
+`SecretHub.Core.Release.verify_audit()` check before and after a controlled restart.
+Keep the active key ID distinct from every historical ID.
 
 Agent accepts these required settings from `/etc/secrethub/agent.toml`, or a
 file selected with `SECRET_HUB_AGENT_CONFIG_FILE`: `core_url` (HTTPS

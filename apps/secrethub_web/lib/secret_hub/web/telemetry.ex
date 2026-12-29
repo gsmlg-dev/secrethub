@@ -1,6 +1,7 @@
 defmodule SecretHub.Web.Telemetry do
   use Supervisor
   import Telemetry.Metrics
+  alias SecretHub.Core.Agents.ConnectionManager
   alias SecretHub.Shared.AccessAudit.Telemetry, as: AccessTelemetry
 
   def start_link(arg) do
@@ -75,8 +76,13 @@ defmodule SecretHub.Web.Telemetry do
           tags: [:source],
           description: "Total number of database queries executed"
         ),
+        last_value("secrethub.health.readiness.ready", tags: [:service]),
+        last_value("secrethub.health.check.passing", tags: [:service, :check]),
 
         # Agent Connection Metrics
+        last_value("secrethub.agents.connected.available",
+          description: "Whether this node's Agent registry was sampled"
+        ),
         last_value("secrethub.agents.connected.count",
           description: "Current number of connected agents"
         ),
@@ -136,6 +142,8 @@ defmodule SecretHub.Web.Telemetry do
           description: "Cache miss count by cache type"
         ),
         last_value("secrethub.cache.size",
+          event_name: [:secrethub, :cache, :size],
+          measurement: :bytes,
           tags: [:cache_type],
           unit: :byte,
           description: "Current cache size in bytes"
@@ -174,9 +182,13 @@ defmodule SecretHub.Web.Telemetry do
         summary("vm.total_run_queue_lengths.cpu"),
         summary("vm.total_run_queue_lengths.io"),
         last_value("vm.process_count",
+          event_name: [:vm, :process_count],
+          measurement: :count,
           description: "Current number of processes"
         ),
         last_value("vm.port_count",
+          event_name: [:vm, :port_count],
+          measurement: :count,
           description: "Current number of ports"
         )
       ]
@@ -252,17 +264,17 @@ defmodule SecretHub.Web.Telemetry do
     cache_tables = [
       :rate_limiter_table,
       :policy_cache,
-      :secret_cache
+      :secret_cache,
+      :query_cache
     ]
 
     Enum.each(cache_tables, fn table_name ->
-      case :ets.whereis(table_name) do
+      case :ets.info(table_name, :memory) do
         :undefined ->
           :ok
 
-        _table ->
-          info = :ets.info(table_name)
-          size_bytes = info[:memory] * :erlang.system_info(:wordsize)
+        words ->
+          size_bytes = words * :erlang.system_info(:wordsize)
 
           :telemetry.execute(
             [:secrethub, :cache, :size],
@@ -276,16 +288,13 @@ defmodule SecretHub.Web.Telemetry do
   @doc """
   Measure connected agent count periodically.
   """
-  def measure_agent_connections do
-    # This will need to be implemented based on how agents are tracked
-    # TODO: Implement proper agent connection counting via Registry or ETS
-    # Phoenix.PubSub doesn't expose subscribers/2 function
-    count = 0
+  def measure_agent_connections(server \\ ConnectionManager) do
+    measurements =
+      case ConnectionManager.connection_count(server) do
+        {:ok, count} -> %{available: 1, count: count}
+        :unavailable -> %{available: 0}
+      end
 
-    :telemetry.execute(
-      [:secrethub, :agents, :connected],
-      %{count: count},
-      %{}
-    )
+    :telemetry.execute([:secrethub, :agents, :connected], measurements, %{})
   end
 end

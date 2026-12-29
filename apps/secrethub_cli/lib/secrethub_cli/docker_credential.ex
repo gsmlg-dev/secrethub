@@ -138,7 +138,7 @@ defmodule SecretHub.CLI.DockerCredential do
         {:ok, @docker_hub}
 
       path not in ["", "/"] ->
-        {:error, "unsupported registry path in #{inspect(url)}"}
+        {:error, "unsupported registry path"}
 
       Regex.match?(
         ~r/\A(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*|\[[0-9a-f:.]+\])(?::[0-9]{1,5})?\z/,

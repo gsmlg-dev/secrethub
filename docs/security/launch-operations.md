@@ -113,6 +113,19 @@ this repository. The operator confirmed this boundary on 2026-10-05. Use the
 actionable health signals below with that existing system, keeping shares,
 plaintext values and private keys out of console output.
 
+The web telemetry poller samples the **local** trusted Agent registry every
+10 seconds. Only use `secrethub.agents.connected.count` alongside a fresh
+`secrethub.agents.connected.available` of 1. A zero availability sample
+means that the registry could not be read and omits the count. A reporter
+may still hold the last count. Monitor missing samples independently.
+
+Probe management and secrets readiness separately. Each probe emits
+`secrethub.health.readiness.ready` by service and
+`secrethub.health.check.passing` by service and check. Both use 1 for success
+and 0 for failure. Probe traffic drives these events. No new database polling
+or external alert delivery is enabled. See the [Agent recovery guide](agent-recovery.md)
+and [audit key rotation guide](audit-key-rotation.md) for response procedures.
+
 | Signal | Observe | Operator action |
 | --- | --- | --- |
 | Core unavailable | Private process liveness and supervisor/container exit | Check runtime-input/preflight failure and service logs; retain original data |

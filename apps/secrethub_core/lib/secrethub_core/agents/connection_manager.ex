@@ -52,6 +52,13 @@ defmodule SecretHub.Core.Agents.ConnectionManager do
   def list_connections, do: list_connections(__MODULE__)
   def list_connections(server), do: GenServer.call(server, :list)
 
+  @doc "Bounded local count for monitoring without copying connection metadata."
+  def connection_count(server \\ __MODULE__) do
+    GenServer.call(server, :count, 500)
+  catch
+    :exit, _ -> :unavailable
+  end
+
   def connected?(agent_id), do: connected?(__MODULE__, agent_id)
   def connected?(server, agent_id), do: GenServer.call(server, {:connected?, agent_id})
 
@@ -130,6 +137,10 @@ defmodule SecretHub.Core.Agents.ConnectionManager do
       {:ok, connection} -> {:reply, {:ok, connection}, state}
       :error -> {:reply, {:error, :not_connected}, state}
     end
+  end
+
+  def handle_call(:count, _from, state) do
+    {:reply, {:ok, map_size(state.connections)}, state}
   end
 
   def handle_call(:list, _from, state) do

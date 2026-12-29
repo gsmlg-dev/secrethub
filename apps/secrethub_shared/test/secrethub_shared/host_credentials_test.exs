@@ -86,6 +86,56 @@ defmodule SecretHub.Shared.HostCredentialsTest do
                })
     end
 
+    test "delete preserves exact stale-value constraints including an empty password" do
+      params = %{"entry_id" => @entry}
+
+      assert {:ok, %{"expected_value" => nil}} =
+               HostCredentials.validate("credential_delete", params)
+
+      for expected <- ["", "old\nvalue"] do
+        assert {:ok, %{"entry_id" => @entry, "expected_value" => ^expected}} =
+                 HostCredentials.validate(
+                   "credential_delete",
+                   Map.put(params, "expected_value", expected)
+                 )
+      end
+
+      for invalid <- [
+            false,
+            <<255>>,
+            String.duplicate("x", HostCredentials.max_value_bytes() + 1)
+          ] do
+        assert {:error, :invalid_request} =
+                 HostCredentials.validate(
+                   "credential_delete",
+                   Map.put(params, "expected_value", invalid)
+                 )
+      end
+    end
+
+    test "a resumed list requires a bounded page and an exact cursor" do
+      params = %{"namespace" => "docker"}
+
+      assert {:ok, %{"cursor" => nil, "limit" => 100}} =
+               HostCredentials.validate("credential_list", params)
+
+      page = Map.merge(params, %{"cursor" => @entry, "limit" => 1})
+      assert {:ok, ^page} = HostCredentials.validate("credential_list", page)
+
+      for invalid <- [
+            %{"cursor" => ""},
+            %{"cursor" => "not-a-uuid"},
+            %{"limit" => 0},
+            %{"limit" => 101},
+            %{"limit" => "1"},
+            %{"account" => "u"},
+            %{"namespace" => "all"}
+          ] do
+        assert {:error, :invalid_request} =
+                 HostCredentials.validate("credential_list", Map.merge(page, invalid))
+      end
+    end
+
     test "resources are opaque and the reserved prefix is recognized" do
       assert HostCredentials.entry_resource("agent", "git", @entry) ==
                "host-credentials.agent.git." <> @entry
