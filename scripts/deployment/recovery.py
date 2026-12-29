@@ -100,7 +100,7 @@ def identity(compose):
                    'sha256sum agent-cert.pem agent-key.pem ca-chain.pem identity.json connect-info.json')
 
 
-def database_fault(compose, client, wait_for, expected):
+def database_fault(compose, client, wait_for, expected, unseal, shares):
     print('Stop PostgreSQL, reject cached reads, recover database connections', flush=True)
     wait_for(lambda: client.request('/v1/sys/health/ready')[0] == 200)
     cached_digest = seed_owned(compose)
@@ -115,6 +115,15 @@ def database_fault(compose, client, wait_for, expected):
         require(issue_read(compose) in OFFLINE_ERRORS)
     finally:
         compose('start', 'postgres')
+    # The readiness probe revalidates the key against durable Vault state.
+    # A failed check discards the in-memory key even if Core never restarted.
+    wait_for(lambda: client.request('/v1/sys/health/management')[0] == 200)
+    seal = client.json('/v1/sys/seal-status')[2]
+    require(seal['state'] == 'sealed' and seal['initialized'] and not seal['recovery_required'])
+    require(client.request('/v1/sys/health/ready')[0] == 503)
+    require(credential(compose, OWNED) in OFFLINE_ERRORS | {'VAULT_SEALED'})
+    print('PostgreSQL recovered, manually unseal the original Vault before resuming reads', flush=True)
+    unseal(client, shares)
     wait_for(lambda: client.request('/v1/sys/health/ready')[0] == 200)
     wait_for(lambda: issue_read(compose) == expected)
     require(credential(compose, OWNED) == cached_digest)
@@ -274,7 +283,8 @@ secrets:
         # Operator issuance proves the restored internal CA is usable. Verify
         # the newly issued certificate against the pre-backup trust bundle.
         status, _, data = client.json('/admin/api/pki/runtime-server-certificate', 'POST',
-                                      {'advertised_host': 'secrethub-core'})
+                                      {'advertised_host': 'secrethub-core',
+                                       'subject_alt_names': ['secrethub-core', 'localhost']})
         require(status == 201)
         command(['openssl', 'verify', '-CAfile', root / 'runtime/ca.crt', '-verify_hostname',
                  'secrethub-core'], data['data']['certificate_pem'].encode())
@@ -299,7 +309,7 @@ def core_fault(compose, root, shares, check_management, unseal, wait_for, expect
     require(issue_read(compose) in OFFLINE_ERRORS)
     compose('up', '--no-build', '-d', '--wait', '--wait-timeout', '180', 'caddy')
     client = check_management(root, 'sealed')
-    require(issue_read(compose) in OFFLINE_ERRORS | {'VAULT_SEALED', 'FORBIDDEN', 'UNAUTHORIZED'})
+    require(issue_read(compose) in OFFLINE_ERRORS | {'VAULT_SEALED'})
     unseal(client, shares)
     wait_for(lambda: issue_read(compose) == expected)
     require(identity(compose) == before)

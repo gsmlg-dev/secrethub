@@ -85,6 +85,14 @@ correct shares manually, then check readiness, old-secret readback, audit
 verification and stable Agent reconnection. Do not use an unseal sidecar or store
 sufficient shares in application configuration.
 
+If a database outage interrupts durable key verification, Core discards its
+active key even when the process stays alive. This can happen during a secrets
+readiness probe. Wait for management readiness to recover, check the original
+Vault identity and confirm it is sealed with no recovery requirement. Supply
+the original shares and verify secrets readiness and a real credential read.
+Keep service closed on a missing or changed identity. Never reinitialize it.
+See [Vault availability](vault-key-integrity.md#availability-and-process-behavior).
+
 Agent restart must retain identity, CA pinning, authorization floor and trust
 high-water marks. Each static delivery requires fresh Core authorization (an
 exact-revision `not_modified` response may confirm a cached value). An offline

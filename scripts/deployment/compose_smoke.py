@@ -147,7 +147,7 @@ def exercise(root):
     expected = seed['systemd']['sha256']
     wait_for(lambda: recovery.issue_read(compose) == expected)
     recovery.renew(compose, wait_for, expected)
-    owned = recovery.database_fault(compose, client, wait_for, expected)
+    owned = recovery.database_fault(compose, client, wait_for, expected, unseal, shares)
     recovery.core_fault(compose, root, shares, check_management, unseal, wait_for, expected)
     recovery.soak(compose, wait_for, expected)
     def check_policy():
