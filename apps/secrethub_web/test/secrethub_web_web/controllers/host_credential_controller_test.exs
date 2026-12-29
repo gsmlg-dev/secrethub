@@ -1,6 +1,8 @@
 defmodule SecretHub.Web.HostCredentialControllerTest do
   use SecretHub.Web.ConnCase, async: false
 
+  import Ecto.Query, only: [from: 2]
+
   alias SecretHub.Core.Repo
   alias SecretHub.Shared.Schemas.{Agent, AuditLog, HostCredentialBinding, Secret}
 
@@ -80,8 +82,7 @@ defmodule SecretHub.Web.HostCredentialControllerTest do
     assert other_id == other.id
 
     events =
-      Repo.all(AuditLog)
-      |> Enum.map(& &1.event_type)
+      Repo.all(from(a in AuditLog, order_by: [asc: a.sequence_number], select: a.event_type))
       |> Enum.filter(&String.starts_with?(&1, "host_credential."))
 
     assert events == [

@@ -260,7 +260,8 @@ defmodule SecretHub.Core.Audit do
   """
   @spec search_logs(map()) :: [AuditLog.t()]
   def search_logs(filters \\ %{}) do
-    query = from(a in AuditLog, order_by: [desc: a.timestamp])
+    # Several signed events can share a timestamp. Use append order for ties.
+    query = from(a in AuditLog, order_by: [desc: a.timestamp, desc: a.sequence_number])
 
     query =
       Enum.reduce(filters, query, fn

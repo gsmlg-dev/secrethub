@@ -584,7 +584,7 @@ defmodule SecretHub.Web.AuditLogLive do
      Repo.all(
        from(a in AuditLog,
          where: a.event_type not in ["access.observed", "access.retention_checkpoint"],
-         order_by: [desc: a.timestamp, desc: a.id],
+         order_by: [desc: a.timestamp, desc: a.sequence_number],
          limit: 50,
          select: %{
            id: a.id,

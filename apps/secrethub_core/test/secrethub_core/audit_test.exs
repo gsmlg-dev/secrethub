@@ -454,6 +454,23 @@ defmodule SecretHub.Core.AuditTest do
       assert "agent-search-002" in actor_ids
     end
 
+    test "pages recent events in reverse append order even when timestamps tie" do
+      actor = Ecto.UUID.generate()
+
+      ids =
+        for _ <- 1..4 do
+          {:ok, event} = Audit.log_event(base_event(%{actor_id: actor}))
+          event.sequence_number
+        end
+
+      page = fn offset ->
+        Audit.search_logs(%{actor_id: actor, limit: 2, offset: offset})
+        |> Enum.map(& &1.sequence_number)
+      end
+
+      assert page.(0) ++ page.(2) == Enum.reverse(ids)
+    end
+
     test "filters by event_type" do
       {:ok, _} = Audit.log_event(base_event(%{event_type: "auth.agent_login"}))
       {:ok, _} = Audit.log_event(base_event(%{event_type: "secret.accessed"}))
