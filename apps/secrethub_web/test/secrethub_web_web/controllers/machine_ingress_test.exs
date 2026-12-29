@@ -12,6 +12,7 @@ defmodule SecretHub.Web.MachineIngressTest do
   @management_paths [
     {:get, "/admin"},
     {:get, "/admin/dashboard"},
+    {:get, "/admin/metrics"},
     {:get, "/admin/api/dashboard/stats"},
     {:get, "/vault/init"},
     {:get, "/vault/unseal"},

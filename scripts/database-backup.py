@@ -375,11 +375,34 @@ def restore(source, target, report_dir):
     print("Database restored; manual application recovery checks remain required. Report: " + report_path.name)
 
 
+def backup_metrics(directory):
+    """Check the local archive offline. Return only fixed, numeric measurements."""
+    checked = datetime.now(timezone.utc).timestamp()
+    samples = {"check_timestamp_seconds": int(checked), "archive_valid": 0}
+    try:
+        manifest = read_manifest(directory / "latest-backup.json")
+        started = datetime.fromisoformat(manifest["started_at"]).timestamp()
+        finished = datetime.fromisoformat(manifest["finished_at"]).timestamp()
+        dump = manifest["dump"]
+        path = directory / dump["file"]
+        if (0 < started <= finished <= checked and
+                path.lstat().st_size == dump["size_bytes"] and checksum(path) == dump["sha256"]):
+            samples.update(archive_valid=1, finished_timestamp_seconds=int(finished),
+                           size_bytes=dump["size_bytes"])
+    except (BackupError, OSError, OverflowError, ValueError):
+        pass
+    for metric, value in samples.items():
+        print(f"secrethub_backup_{metric} {value}")
+    return 0 if samples["archive_valid"] else 1
+
+
 def main():
     os.umask(0o077)
     parser = SafeArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="action", required=True)
     subparsers.add_parser("backup")
+    metrics_parser = subparsers.add_parser("metrics", help="Check a local backup for node_exporter")
+    metrics_parser.add_argument("directory", type=Path, help="Directory containing latest-backup.json")
     restore_parser = subparsers.add_parser("restore")
     restore_parser.add_argument("source", help="Versioned local manifest or explicit S3 manifest URL")
     restore_parser.add_argument("--target", "-t", help="Prefer RESTORE_DATABASE_URL_FILE to keep credentials out of argv")
@@ -387,6 +410,8 @@ def main():
     restore_parser.add_argument("--yes", "-y", action="store_true", help="Compatibility flag; empty-target verification is always enforced")
     args = parser.parse_args()
     try:
+        if args.action == "metrics":
+            return backup_metrics(args.directory)
         if args.action == "backup":
             backup()
         else:

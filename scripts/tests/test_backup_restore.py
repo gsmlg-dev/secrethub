@@ -116,6 +116,37 @@ elif name == "psql":
         self.assertNotIn("private-db-password", manifest_path.read_text())
         self.assertEqual(manifest_path.stat().st_mode & 0o777, 0o600)
 
+    def test_metrics_verify_local_bytes_without_tools_identifiers_or_stale_success(self):
+        manifest = self.backup()
+        data = json.loads(manifest.read_text())
+        archive = manifest.parent / data["dump"]["file"]
+        self.events.unlink()
+
+        def check(valid):
+            result = subprocess.run(["python3", "-B", str(ROOT / "scripts/database-backup.py"),
+                                     "metrics", str(manifest.parent)], env=self.env,
+                                    text=True, capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 0 if valid else 1)
+            self.assertEqual(result.stderr, "")
+            self.assertFalse(self.events.exists())
+            self.assertRegex(result.stdout, r"\A(?:secrethub_backup_[a-z_]+ [0-9]+\n)+\Z")
+            values = dict(line.split() for line in result.stdout.splitlines())
+            self.assertEqual(values["secrethub_backup_archive_valid"], str(int(valid)))
+            self.assertIn("secrethub_backup_check_timestamp_seconds", values)
+            self.assertEqual("secrethub_backup_finished_timestamp_seconds" in values, valid)
+            self.assertEqual("secrethub_backup_size_bytes" in values, valid)
+
+        check(True)
+        manifest.write_text(json.dumps(dict(data, finished_at="2999-01-01T00:00:00+00:00")))
+        check(False)
+        manifest.write_text(json.dumps(data))
+        archive.write_bytes(b"x" * archive.stat().st_size)
+        check(False)
+        archive.unlink()
+        check(False)
+        manifest.unlink()
+        check(False)
+
     def test_restore_requires_explicit_separate_target(self):
         manifest = self.backup()
         self.env.pop("RESTORE_DATABASE_URL")

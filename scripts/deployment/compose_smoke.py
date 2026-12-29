@@ -10,6 +10,8 @@ import uuid
 
 from issue_runtime import management
 import recovery
+import fleet
+import qualification
 from acceptance import Client, Harness, command, require
 
 
@@ -149,7 +151,16 @@ def exercise(root):
     recovery.renew(compose, wait_for, expected)
     owned = recovery.database_fault(compose, client, wait_for, expected, unseal, shares)
     recovery.core_fault(compose, root, shares, check_management, unseal, wait_for, expected)
-    recovery.soak(compose, wait_for, expected)
+    qualification.transition(root, compose, check_management, shares, unseal, wait_for,
+                             recovery.issue_read, expected, recovery.identity)
+    client = management(root).session()
+    qualification.check_ingress(machine, root, client)
+    recovery.soak(compose, wait_for, expected, client)
+    # Use a fresh operator session after any extended qualification run.
+    client = management(root).session()
+    report = fleet.exercise(root, compose, wait_for, operator_harness(root, shares), operator, client)
+    require(int(recovery.sql(compose, 'SELECT count(*) FROM agents')) == report['additional_agents'] + 1)
+
     def check_policy():
         print('Verify restored owned credential, revoke access and require a fresh grant', flush=True)
         restored = operator_harness(root, shares)
@@ -206,3 +217,4 @@ if __name__ == '__main__':
         finally:
             compose('down', '--volumes', '--remove-orphans')
         standalone(root, project + '-standalone')
+        qualification.record('deployment_complete', passed=1)

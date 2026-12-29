@@ -87,6 +87,14 @@ jobs:
           REDIS_URL: redis://localhost:6379
         run: mix test --cover --export-coverage ci
 
+      - name: Exercise signed history search, pruning and full verification
+        env:
+          MIX_ENV: test
+          DATABASE_TEST_URL: postgresql://secrethub:secrethub_test_password@127.0.0.1:5432/secrethub_test
+          SH_AUDIT_ROWS: '2000'
+          SH_AUDIT_RETENTION_ROWS: '100'
+        run: mix run --no-start scripts/qualification/audit.exs
+
       - name: Set up Go
         uses: actions/setup-go@v5
         with:

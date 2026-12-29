@@ -103,6 +103,11 @@ defmodule SecretHub.Web.Router do
     post "/recover", VaultRecoveryController, :recover
   end
 
+  # ManagementIngress protects this sessionless, text-only endpoint.
+  scope "/admin", SecretHub.Web do
+    get "/metrics", MetricsController, :index
+  end
+
   # Admin routes with authentication
   scope "/admin", SecretHub.Web do
     pipe_through :admin_browser

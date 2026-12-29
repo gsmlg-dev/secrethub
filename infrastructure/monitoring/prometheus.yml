@@ -1,0 +1,25 @@
+# Adapt addresses and file paths for your private management network.
+global:
+  scrape_interval: 30s
+  scrape_timeout: 10s
+rule_files:
+  - alerts.yml
+scrape_configs:
+  - job_name: secrethub
+    scheme: https
+    metrics_path: /admin/metrics
+    follow_redirects: false
+    tls_config:
+      ca_file: /run/secrets/management-ca.pem
+      cert_file: /run/secrets/metrics-client.pem
+      key_file: /run/secrets/metrics-client.key
+      server_name: management.example.internal
+    static_configs:
+      - targets: ["management.example.internal:8443"]
+  - job_name: secrethub-backup
+    static_configs:
+      - targets: ["backup.example.internal:9100"]
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: secrethub_backup_.*
+        action: keep

@@ -7,6 +7,14 @@ on:
         description: 'Credential soak duration (60–7200 seconds)'
         type: number
         default: 1800
+      fleet_agents:
+        description: 'Additional isolated Agents (2–8)'
+        type: number
+        default: 3
+      fleet_requests:
+        description: 'Measured requests per Agent per burst (1–1000)'
+        type: number
+        default: 100
   push:
     branches: [main]
     paths: &deployment_paths
@@ -16,6 +24,9 @@ on:
       - docker-*
       - infrastructure/caddy/Caddyfile.compose
       - scripts/deployment/**
+      - infrastructure/monitoring/**
+      - scripts/tests/test_fleet.py
+      - scripts/tests/test_qualification.py
       - scripts/prelaunch/acceptance.py
       - scripts/database-backup.py
       - scripts/backup-database.sh
@@ -42,13 +53,29 @@ concurrency:
 jobs:
   release-images:
     runs-on: ubuntu-24.04
-    timeout-minutes: 160
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Verify backup and restore guards
-        run: scripts/test-backup-restore.sh
+      - name: Verify monitoring rules, backup guards and qualification driver
+        run: |
+          scripts/test-backup-restore.sh
+          python3 -B -m unittest discover -s scripts/tests -p 'test_fleet.py'
+          python3 -B -m unittest discover -s scripts/tests -p 'test_qualification.py'
+          python3 -m json.tool infrastructure/monitoring/grafana.json >/dev/null
+          docker run --rm --entrypoint /bin/promtool -v "$PWD/infrastructure/monitoring:/rules:ro" \
+            -w /rules prom/prometheus:v3.5.0 test rules alerts.test.yml
+      - name: Check out the same-schema Phase 3 reference
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: f932d45a3701c4c7aa708b670780f078d3556f73
+          path: _baseline
+      - name: Build the previous Core and require identical migration sources
+        run: |
+          diff -qr _baseline/apps/secrethub_core/priv/repo/migrations apps/secrethub_core/priv/repo/migrations
+          docker build -f _baseline/Dockerfile.core -t secrethub-core:phase3 _baseline
       - name: Prepare isolated PostgreSQL 16 recovery tools
         run: |
           docker build -t secrethub-recovery-tools:local - <<'EOF'
@@ -60,4 +87,18 @@ jobs:
       - name: Exercise isolated releases, Caddy mTLS, enrollment and recovery
         env:
           SH_SOAK_SECONDS: ${{ inputs.soak_seconds || 90 }}
-        run: python3 -B scripts/deployment/compose_smoke.py
+          SH_FLEET_AGENTS: ${{ inputs.fleet_agents || 2 }}
+          SH_FLEET_REQUESTS: ${{ inputs.fleet_requests || 32 }}
+          SH_PHASE3_BASELINE: '1'
+          SH_QUALIFICATION_REPORT: ${{ runner.temp }}/qualification.jsonl
+        run: |
+          [[ "$SH_SOAK_SECONDS" =~ ^[0-9]{2,4}$ ]] && ((10#$SH_SOAK_SECONDS >= 60 && 10#$SH_SOAK_SECONDS <= 7200)) || exit 1
+          python3 -B scripts/deployment/compose_smoke.py
+      - name: Save numeric qualification evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qualification-${{ github.sha }}
+          path: ${{ runner.temp }}/qualification.jsonl
+          if-no-files-found: warn
+          retention-days: 14

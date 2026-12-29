@@ -1,0 +1,43 @@
+rule_files: [alerts.yml]
+evaluation_interval: 30s
+tests:
+  - interval: 30s
+    input_series:
+      - series: 'up{job="secrethub",instance="core"}'
+        values: '1+0x20'
+      - series: 'secrethub_readiness{service="management",job="secrethub",instance="core"}'
+        values: '1+0x20'
+      - series: 'secrethub_readiness{service="secrets",job="secrethub",instance="core"}'
+        values: '0+0x9 1+0x10'
+      - series: 'up{job="secrethub-backup",instance="backup"}'
+        values: '1+0x20'
+      - series: 'secrethub_backup_archive_valid{job="secrethub-backup",instance="backup"}'
+        values: '0+0x9 1+0x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: SecretHubReadinessFailed
+        exp_alerts:
+          - exp_labels: {service: secrets, job: secrethub, instance: core, severity: critical}
+            exp_annotations:
+              summary: "Readiness failed for secrets. Check component gauges and seal status."
+      - eval_time: 6m
+        alertname: SecretHubReadinessFailed
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: SecretHubBackupInvalid
+        exp_alerts:
+          - exp_labels: {job: secrethub-backup, instance: backup, severity: critical}
+            exp_annotations:
+              summary: "Latest local archive or manifest is invalid. Preserve the previous verified copy."
+      - eval_time: 6m
+        alertname: SecretHubBackupInvalid
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: SecretHubBackupCheckMissing
+        exp_alerts:
+          - exp_labels: {job: secrethub-backup, instance: backup, severity: critical}
+            exp_annotations:
+              summary: "Backup verifier is missing or stale. Check its timer and node exporter."
+      - eval_time: 6m
+        alertname: SecretHubManagementDown
+        exp_alerts: []

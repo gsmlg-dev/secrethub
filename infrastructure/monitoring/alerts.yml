@@ -1,0 +1,117 @@
+# Single-operator examples. Review these thresholds for the actual inventory and cadence.
+groups:
+  - name: secrethub
+    interval: 30s
+    rules:
+      - alert: SecretHubManagementDown
+        expr: >-
+          up{job="secrethub"} == 0 or absent(up{job="secrethub"})
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Management scrape is missing. Check Caddy, client TLS and Core liveness."
+      - alert: SecretHubReadinessFailed
+        expr: >-
+          secrethub_readiness{job="secrethub"} == 0
+        for: 3m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Readiness failed for {{ $labels.service }}. Check component gauges and seal status."
+      - alert: SecretHubCollectorUnavailable
+        expr: >-
+          secrethub_collector_available{job="secrethub"} == 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Cannot read {{ $labels.collector }}. Its omitted samples are unknown."
+      - alert: SecretHubAgentRegistryUnavailable
+        expr: >-
+          secrethub_agent_registry_available{job="secrethub"} == 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Core cannot sample the trusted Agent registry."
+      - alert: SecretHubNoConnectedAgents
+        expr: >-
+          secrethub_agents_connected{job="secrethub"} == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "No trusted Agent is connected to this Core."
+      - alert: SecretHubAgentReportsStale
+        expr: >-
+          secrethub_audit_unknown_agents{job="secrethub"} > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Agent audit reports are missing, disconnected or stale. Check the Agent inventory."
+      - alert: SecretHubJournalUnhealthy
+        expr: >-
+          secrethub_audit_unhealthy_agents{job="secrethub"} > 0 or secrethub_audit_quarantined_events{job="secrethub"} > 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Inspect Agent journal health and quarantined events. Preserve the journal."
+      - alert: SecretHubJournalBacklog
+        expr: >-
+          secrethub_audit_oldest_pending_age_seconds{job="secrethub"} > 300 or secrethub_audit_pending_events{job="secrethub"} > 10000
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Agent audit delivery is behind. Check Core ingestion and storage."
+      - alert: SecretHubCertificateExpiry
+        expr: >-
+          secrethub_certificate_expiry_timestamp_seconds{job="secrethub"} - time() < 7 * 86400
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Renew the earliest {{ $labels.kind }} certificate and verify consumer trust."
+      - alert: SecretHubCrlExpiry
+        expr: >-
+          secrethub_crl_next_update_timestamp_seconds{job="secrethub"} - time() < 3600
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Verify CRL publication and consumer convergence."
+      - alert: SecretHubDatabaseSize
+        expr: >-
+          secrethub_database_size_bytes{job="secrethub"} > 50 * 1024 * 1024 * 1024
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Database exceeds the example size budget. Check PostgreSQL volume capacity and retention."
+      - alert: SecretHubBackupCheckMissing
+        expr: >-
+          (up{job="secrethub-backup"} == 0) or absent(up{job="secrethub-backup"}) or (up{job="secrethub-backup"} unless on(job,instance) secrethub_backup_check_timestamp_seconds) or (time() - secrethub_backup_check_timestamp_seconds{job="secrethub-backup"} > 7200)
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Backup verifier is missing or stale. Check its timer and node exporter."
+      - alert: SecretHubBackupInvalid
+        expr: >-
+          secrethub_backup_archive_valid{job="secrethub-backup"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Latest local archive or manifest is invalid. Preserve the previous verified copy."
+      - alert: SecretHubBackupStale
+        expr: >-
+          time() - secrethub_backup_finished_timestamp_seconds{job="secrethub-backup"} > 26 * 3600
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "No recent verified local backup. Check the configured cadence."

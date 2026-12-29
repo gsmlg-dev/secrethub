@@ -11,6 +11,7 @@ import time
 import uuid
 
 from acceptance import command, require
+from qualification import elapsed, record, scrape
 
 
 def sql(compose, query):
@@ -42,6 +43,10 @@ OFFLINE_ERRORS = {'UNAVAILABLE', 'AUDIT_UNAVAILABLE'}
 
 
 def credential(compose, service, value=None):
+    return credential_for(compose('ps', '-q', 'secrethub-agent'), service, value)
+
+
+def credential_for(container, service, value=None):
     params = {'namespace': 'generic', 'service': service, 'account': 'service'}
     if value is not None:
         params['value'] = value
@@ -49,7 +54,6 @@ def credential(compose, service, value=None):
                'request_id': str(uuid.uuid4()), 'params': params}
     # Keep stdin open until the asynchronous UDS reply arrives. An early EOF
     # can cause a half-close while Core is still authorizing the operation.
-    container = compose('ps', '-q', 'secrethub-agent')
     args = ['docker', 'exec', '-i', container, 'socat', '-T15', '-',
             'UNIX-CONNECT:/var/run/secrethub/agent.sock']
     with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -104,6 +108,7 @@ def database_fault(compose, client, wait_for, expected, unseal, shares):
     print('Stop PostgreSQL, reject cached reads, recover database connections', flush=True)
     wait_for(lambda: client.request('/v1/sys/health/ready')[0] == 200)
     cached_digest = seed_owned(compose)
+    start = time.monotonic()
     compose('stop', 'postgres')
     try:
         require(client.request('/v1/sys/health/live')[0] == 200)
@@ -127,6 +132,7 @@ def database_fault(compose, client, wait_for, expected, unseal, shares):
     wait_for(lambda: client.request('/v1/sys/health/ready')[0] == 200)
     wait_for(lambda: issue_read(compose) == expected)
     require(credential(compose, OWNED) == cached_digest)
+    record('postgres_recovery', seconds=elapsed(start))
     return cached_digest
 
 
@@ -214,12 +220,19 @@ def recover(root, compose, wait_for, check_management, unseal, shares, expected,
     replacement = original + '-restored'
     image = command(['docker', 'inspect', '--format', '{{.Image}}', compose('ps', '-q', 'secrethub-core')]).strip()
     original_leaf = identity(compose)
+    agent_query = 'SELECT agent_id FROM agents ORDER BY agent_id'
+    enrollment_query = 'SELECT id FROM agent_enrollments ORDER BY id'
+    agents = sql(compose, agent_query)
+    enrollments = sql(compose, enrollment_query)
+    require(agent_id in agents.splitlines() and len(agents.splitlines()) == len(enrollments.splitlines()))
     compose('stop', 'secrethub-agent', 'caddy', 'secrethub-core')
     damaged_identity(root, original)
     print('Quiesced source, save independent inventory and archive PostgreSQL', flush=True)
     anchor = observe(compose)
     (root / 'backup').mkdir(mode=0o700)
+    backup_start = time.monotonic()
     archive(root, original, image)
+    record('backup', seconds=elapsed(backup_start))
     require(observe(compose) == anchor)
     compose('down')  # preserve the source volumes until the entire drill passes
 
@@ -246,6 +259,7 @@ secrets:
     os.environ.update(COMPOSE_PROJECT_NAME=replacement, SH_RECOVERY_OVERRIDE=str(override))
     try:
         print('Restore into an independent PostgreSQL cluster with fresh storage', flush=True)
+        restore_start = time.monotonic()
         compose('up', '--no-build', '-d', '--wait', 'postgres')
         archive(root, replacement, image, restore=True)
         restored = observe(compose)
@@ -254,6 +268,8 @@ secrets:
                 raise AssertionError('Restored state mismatch in ' + table)
         report = json.loads((root / 'backup/latest-restore.json').read_text())
         require(report['status'] == 'database_restored')
+        record('database_restored', seconds=elapsed(restore_start),
+               import_seconds=report['duration_seconds'], checked_anchors=len(anchor))
         print('Audit key rotation rejects missing history before serving', flush=True)
         verify(False)
         replacement_file = root / 'populated-history'
@@ -277,8 +293,9 @@ secrets:
         wait_for(lambda: client.request('/v1/sys/health/ready')[0] == 200)
         wait_for(lambda: issue_read(compose) == expected)
         require(identity(compose) == original_leaf)
-        require(sql(compose, 'SELECT agent_id FROM agents') == agent_id)
-        require(sql(compose, 'SELECT count(*) FROM agent_enrollments') == '1')
+        require(sql(compose, agent_query) == agents)
+        require(sql(compose, enrollment_query) == enrollments)
+        record('restore_first_read', seconds=elapsed(restore_start), identities=len(agents.splitlines()))
         print('Original ciphertext, Agent identity and policy recovered. Verify PKI signer and both audit keys', flush=True)
         # Operator issuance proves the restored internal CA is usable. Verify
         # the newly issued certificate against the pre-backup trust bundle.
@@ -292,6 +309,7 @@ secrets:
         require(sql(compose, 'SELECT DISTINCT signing_key_id FROM audit_logs ORDER BY 1') ==
                 'compose-1\ncompose-2')
         verify(True)
+        record('restore_verified', seconds=elapsed(restore_start))
         print('Recovery and signature continuity verified', flush=True)
     finally:
         try:
@@ -305,6 +323,7 @@ def core_fault(compose, root, shares, check_management, unseal, wait_for, expect
     print('Abrupt Core exit, deny reads until manual recovery', flush=True)
     before = identity(compose)
     compose('rm', '--stop', '--force', 'caddy')
+    start = time.monotonic()
     compose('kill', '-s', 'SIGKILL', 'secrethub-core')
     require(issue_read(compose) in OFFLINE_ERRORS)
     compose('up', '--no-build', '-d', '--wait', '--wait-timeout', '180', 'caddy')
@@ -313,6 +332,7 @@ def core_fault(compose, root, shares, check_management, unseal, wait_for, expect
     unseal(client, shares)
     wait_for(lambda: issue_read(compose) == expected)
     require(identity(compose) == before)
+    record('core_recovery', seconds=elapsed(start))
 
 
 def sample(compose, service):
@@ -325,15 +345,22 @@ def sample(compose, service):
     return rss, threads, descriptors
 
 
-def soak(compose, wait_for, expected):
+def soak(compose, wait_for, expected, client):
     seconds = int(os.environ.get('SH_SOAK_SECONDS', '90'))
-    require(60 <= seconds <= 7200)
+    require(60 <= seconds <= 259200)
     start = time.monotonic()
     count = 0
     services = ['secrethub-core', 'secrethub-agent']
     baseline = {service: sample(compose, service) for service in services}
     leaf = identity(compose)
     peak = baseline.copy()
+    beam = scrape(client)
+    high = beam.copy()
+    record('soak_start', requested_seconds=seconds, **beam)
+    interval = min(300, max(15, seconds // 100))
+    next_sample = start + interval
+    reconnect_max = 0
+    sample_count = 1
     print(f'Observe repeated real credential reads and reconnects for {seconds}s', flush=True)
     until = start + seconds
     next_restart = start + min(30, seconds // 3)
@@ -342,16 +369,35 @@ def soak(compose, wait_for, expected):
         require(issue_read(compose) == expected)
         count += 1
         if time.monotonic() >= next_restart:
+            restart = time.monotonic()
             compose('restart', 'secrethub-agent')
             wait_for(lambda: issue_read(compose) == expected)
             require(identity(compose) == leaf)
-            next_restart = time.monotonic() + min(300, seconds // 3)
+            reconnect_max = max(reconnect_max, elapsed(restart))
+            next_restart = time.monotonic() + min(3600, seconds // 3)
             restarts += 1
-        for service in services:
-            current = sample(compose, service)
-            peak[service] = tuple(map(max, zip(peak[service], current)))
+        now = time.monotonic()
+        if now >= next_sample or seconds <= 300:
+            for service in services:
+                current = sample(compose, service)
+                peak[service] = tuple(map(max, zip(peak[service], current)))
+        if now >= next_sample:
+            current = scrape(client)
+            sample_count += 1
+            for name in beam:
+                high[name] = max(high[name], current.get(name, 0))
+            record('soak_sample', seconds=elapsed(start), reads=count, restarts=restarts,
+                   core_rss_peak_kib=peak['secrethub-core'][0],
+                   agent_rss_peak_kib=peak['secrethub-agent'][0], **current)
+            next_sample = now + interval
         time.sleep(2)
-    require(restarts >= 1 and count >= 3)
+    require(restarts >= 1 and count >= 3 and sample_count >= 2)
+    record('soak_complete', seconds=elapsed(start), reads=count, restarts=restarts,
+           max_restart_seconds=reconnect_max, samples=sample_count,
+           **{'peak_' + key: high[key] for key in ('processes', 'ports', 'tables', 'memory_bytes', 'ets_bytes')})
+    for name, budget in [('processes', 2048), ('ports', 512), ('tables', 256),
+                         ('memory_bytes', 256 * 1024 * 1024), ('ets_bytes', 128 * 1024 * 1024)]:
+        require(high[name] - beam[name] <= budget)
     print(f'Completed {count} reads and {restarts} restarts', flush=True)
     for service in services:
         growth = [p - b for p, b in zip(peak[service], baseline[service])]
