@@ -1,13 +1,13 @@
 defmodule SecretHub.Core.Operator.Authorizations do
   @moduledoc """
   Closed projection and command set for mobile access management. Business
-  state and locking remain in the original CLI, Agent and SSH contexts.
+  state and locking remain in the original CLI, Agent, SSH and device enrollment contexts.
   """
-  alias SecretHub.Core.Operator.{Agent, CLI, Proof, SSH, Security}
+  alias SecretHub.Core.Operator.{Agent, CLI, Enrollment, Proof, SSH, Security}
   alias SecretHub.Core.Repo
   alias SecretHub.Core.Vault.SealState
 
-  @rights ~w(inbox.read access.read cli.decide cli.revoke agent.decide ssh.approve ssh.retire device.read pki.read audit.read push.self)
+  @rights ~w(inbox.read access.read cli.decide cli.revoke agent.decide ssh.approve ssh.retire device.read device.revoke pki.read audit.read push.self)
   @actions %{
     "cli.approve" => {"requests", "cli", "cli.decide", "approved"},
     "cli.reject" => {"requests", "cli", "cli.decide", "rejected"},
@@ -15,7 +15,8 @@ defmodule SecretHub.Core.Operator.Authorizations do
     "agent.approve" => {"requests", "agent", "agent.decide", "approved_waiting_for_csr"},
     "agent.reject" => {"requests", "agent", "agent.decide", "rejected"},
     "ssh.approve" => {"requests", "ssh", "ssh.approve", "approved"},
-    "ssh.retire" => {"access", "ssh", "ssh.retire", "retired"}
+    "ssh.retire" => {"access", "ssh", "ssh.retire", "retired"},
+    "device.revoke" => {"devices", "device", "device.revoke", "revoked"}
   }
   @sources %{"agent" => Agent, "cli" => CLI, "ssh" => SSH}
   @security %{"devices" => "device", "certificates" => "certificate", "audit" => "audit"}
@@ -137,6 +138,20 @@ defmodule SecretHub.Core.Operator.Authorizations do
   end
 
   defp project(row, section, kind, d) do
+    actions =
+      if kind == "device" and row.id == d.id,
+        do: [],
+        else: Enum.filter(row.actions, &allowed?(d, section, kind, &1))
+
+    # A peer polling status must not invalidate the signed review. Only
+    # read-only device rows include this volatile display field.
+    row =
+      case Map.pop(row, :last_status) do
+        {nil, row} -> row
+        {activity, row} when actions == [] -> %{row | facts: row.facts ++ [activity]}
+        {_, row} -> row
+      end
+
     result = %{
       kind: if(section == "roles", do: "role", else: kind),
       id: row.id,
@@ -144,7 +159,7 @@ defmodule SecretHub.Core.Operator.Authorizations do
       title: row.title,
       revision: Proof.hex(:erlang.term_to_binary({1, section, kind, row}, [:deterministic])),
       facts: row.facts,
-      allowed_actions: Enum.filter(row.actions, &allowed?(d, section, kind, &1))
+      allowed_actions: actions
     }
 
     if displayable?(result) do
@@ -185,8 +200,7 @@ defmodule SecretHub.Core.Operator.Authorizations do
     )
 
     id = target["id"]
-    source = @sources[kind]
-    record = fetch!(source, section, id)
+    record = fetch_target!(section, kind, id, d)
     public = project(record, section, kind, d)
     ensure!(action in public.allowed_actions, :stale_revision)
     {role, options} = role!(action, params["options"], d)
@@ -216,6 +230,15 @@ defmodule SecretHub.Core.Operator.Authorizations do
   defp valid_id?(id),
     do: is_binary(id) and Regex.match?(~r/\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z/, id)
 
+  defp fetch_target!("devices", "device", id, actor) do
+    case Security.fetch("devices", id, actor.environment_id) do
+      {:ok, row} -> row
+      _ -> Repo.rollback(:stale_revision)
+    end
+  end
+
+  defp fetch_target!(section, kind, id, _actor), do: fetch!(@sources[kind], section, id)
+
   defp fetch!(source, section, id) do
     case source.fetch(section, id, true) do
       {:ok, row} -> row
@@ -223,13 +246,14 @@ defmodule SecretHub.Core.Operator.Authorizations do
     end
   end
 
-  def apply!(%{intent: intent, epoch: epoch, binding: binding}, actor) do
+  def apply!(%{intent: intent, epoch: epoch, binding: binding}, actor, trace) do
     ensure!(snapshot() == epoch, :vault_sealed)
     {_, kind, _, result} = @actions[intent.action]
     args = [intent.action, intent.target.id, intent.options[:role_ref], actor]
 
     outcome =
       case kind do
+        "device" -> Enrollment.revoke_other!(actor, binding, trace)
         "ssh" -> apply(SSH, :apply_action, args ++ [binding])
         _ -> apply(@sources[kind], :apply_action, args)
       end

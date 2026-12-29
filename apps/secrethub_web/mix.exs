@@ -63,6 +63,7 @@ defmodule SecretHub.Web.MixProject do
       {:http_fetch, "~> 1.0"},
       {:telemetry_metrics, "~> 1.2"},
       {:telemetry_poller, "~> 1.3"},
+      {:eqrcode, "~> 0.3.0"},
       {:gettext, "~> 1.1"},
       {:jason, "~> 1.4"},
       {:dns_cluster, "~> 0.3"},

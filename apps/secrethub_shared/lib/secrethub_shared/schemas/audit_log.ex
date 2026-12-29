@@ -31,7 +31,7 @@ defmodule SecretHub.Shared.Schemas.AuditLog do
     acme.certificate.published acme.revocation.requested acme.revocation.confirmed
     acme.dns.intent acme.dns.prepared acme.dns.presented acme.dns.propagated acme.dns.cleanup acme.dns.cleaned)
   @external_events ~w(pki.external.root pki.external.export pki.external.import pki.external.cancel pki.external.activate pki.external.crl pki.external.halt pki.external.expire)
-  @operator_events ~w(operator.bootstrap operator.status operator.invited operator.registered operator.cancelled operator.revoked operator.activated operator.push operator.push.bind operator.push.unbind operator.accepted operator.contribution operator.requests operator.access operator.roles operator.devices operator.certificates operator.audit operator.agent.approve operator.agent.reject operator.cli.approve operator.cli.reject operator.cli.revoke operator.ssh.approve operator.ssh.retire)
+  @operator_events ~w(operator.bootstrap operator.status operator.invited operator.registered operator.cancelled operator.revoked operator.activated operator.push operator.push.bind operator.push.unbind operator.accepted operator.contribution operator.requests operator.access operator.roles operator.devices operator.certificates operator.audit operator.agent.approve operator.agent.reject operator.cli.approve operator.cli.reject operator.cli.revoke operator.ssh.approve operator.ssh.retire operator.device.revoke)
   @upgrade_event_types [
     "system.upgrade_gate_verified",
     "system.upgrade_stale_node_acknowledged"

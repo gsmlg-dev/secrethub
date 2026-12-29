@@ -12,7 +12,7 @@ defmodule SecretHub.Core.Operator.Operations do
     status = snapshot(params["action"])
 
     Repo.transaction(fn ->
-      d = Enrollment.lock!(config, device)
+      d = Enrollment.lock_command!(config, device, params)
       %{intent: intent} = plan = plan!(config, d, params["action"], params, status)
       id = params["client_operation_id"]
       check!(uuid?(id), :invalid_request)
@@ -90,7 +90,7 @@ defmodule SecretHub.Core.Operator.Operations do
 
       result =
         Repo.transaction(fn ->
-          locked = Enrollment.lock!(config, d)
+          locked = Enrollment.lock_command!(config, d, claims)
 
           operation =
             Repo.one(
@@ -156,7 +156,7 @@ defmodule SecretHub.Core.Operator.Operations do
         finish!(o, "applied", result)
 
       action ->
-        {result, notify} = Authorizations.apply!(plan, d.id)
+        {result, notify} = Authorizations.apply!(plan, d.id, o.id)
         Enrollment.audit!("operator." <> action, d.id, o.id)
         {:notify, finish!(o, "applied", result), notify}
     end

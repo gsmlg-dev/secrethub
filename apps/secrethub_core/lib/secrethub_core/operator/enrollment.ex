@@ -1,5 +1,5 @@
 defmodule SecretHub.Core.Operator.Enrollment do
-  @moduledoc "Management-only pairing and emergency revocation. No anonymous registration."
+  @moduledoc "Management-only pairing and emergency or signed peer revocation. No anonymous registration."
   import Ecto.Query
   alias Ecto.Changeset
   alias SecretHub.Core.{Audit, Repo}
@@ -157,11 +157,24 @@ defmodule SecretHub.Core.Operator.Enrollment do
         )
 
       require!(device != nil and device.state in ["pending", "active"], :not_found)
-      update!(device, state: "revoked", device_version: device.device_version + 1)
-      if device.state == "pending", do: update!(locked_pair(device.pair_id), state: "cancelled")
-      Push.forget(device.id)
-      audit!("operator.revoked", device.id)
+      revoke_locked!(device, Ecto.UUID.generate())
     end)
+  end
+
+  # The distinct, validated actor remains an active manager. Web Admin alone
+  # can remove the last manager or cancel pending pairings.
+  def revoke_other!(actor_id, binding, trace) do
+    require!(actor_id != binding.id, :forbidden)
+    device = Repo.get_by(Device, Map.put(binding, :state, "active"))
+    require!(device != nil, :stale_revision)
+    revoke_locked!(device, trace)
+  end
+
+  defp revoke_locked!(device, trace) do
+    update!(device, state: "revoked", device_version: device.device_version + 1)
+    if device.state == "pending", do: update!(locked_pair(device.pair_id), state: "cancelled")
+    Push.forget(device.id)
+    audit!("operator.revoked", device.id, trace)
   end
 
   def lookup(config, hash) do
@@ -171,9 +184,45 @@ defmodule SecretHub.Core.Operator.Enrollment do
     end
   end
 
+  # Always take both device locks in UUID order, before the operation lock.
+  # This also serializes two managers trying to revoke one another. An exact
+  # retry may refer to an already revoked peer and still needs its receipt.
+  def lock_command!(config, actor, %{"action" => "device.revoke", "target" => %{"id" => id}}) do
+    require!(match?({:ok, ^id}, Ecto.UUID.cast(id)), :invalid_request)
+
+    require!(
+      id != actor.id and actor.state == "active" and Map.get(config, :authorizations, false) and
+        "device.read" in actor.capabilities and "device.revoke" in actor.capabilities,
+      :forbidden
+    )
+
+    ids = [actor.id, id]
+
+    devices =
+      Repo.all(
+        from(d in Device,
+          where: d.environment_id == ^config.environment_id and d.id in ^ids,
+          order_by: d.id,
+          lock: "FOR UPDATE"
+        )
+      )
+
+    actor = validate_actor!(config, actor, Enum.find(devices, &(&1.id == actor.id)))
+    require!(length(devices) == 2, :stale_revision)
+    actor
+  end
+
+  def lock_command!(_config, _actor, %{"action" => "device.revoke"}),
+    do: Repo.rollback(:invalid_request)
+
+  def lock_command!(config, actor, _), do: lock!(config, actor)
+
   def lock!(config, observed) do
     device = Repo.one(from(d in Device, where: d.id == ^observed.id, lock: "FOR UPDATE"))
+    validate_actor!(config, observed, device)
+  end
 
+  defp validate_actor!(config, observed, device) do
     require!(
       device != nil and device.device_version == observed.device_version and
         device.leaf_sha256 == observed.leaf_sha256 and valid_device?(config, device),

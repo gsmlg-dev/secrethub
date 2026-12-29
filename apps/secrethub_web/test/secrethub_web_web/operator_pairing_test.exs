@@ -1,12 +1,14 @@
 defmodule SecretHub.Web.OperatorPairingTest do
   use SecretHub.Web.ConnCase, async: false
+  import Ecto.Query, only: [from: 2]
   alias SecretHub.Core.Agents.Enrollment, as: AgentEnrollment
   alias SecretHub.Core.Auth.{AppRole, CliAccess}
-  alias SecretHub.Core.Operator.{Authorizations, Enrollment, Operation, Proof, Push}
+  alias SecretHub.Core.Operator.{Authorizations, Device, Enrollment, Operation, Proof, Push}
   alias SecretHub.Core.PKI.{CA, CSR}
   alias SecretHub.Core.Repo
   alias SecretHub.Core.Vault.SealState
   alias SecretHub.Shared.Crypto.Shamir
+  alias SecretHub.Shared.Schemas.AuditLog
   alias SecretHub.Web.OperatorEndpoint
   alias X509.{Certificate, PrivateKey, PublicKey}
   alias X509.Certificate.Extension
@@ -55,6 +57,11 @@ defmodule SecretHub.Web.OperatorPairingTest do
     start_supervised!({OperatorEndpoint, server: false, operator: config})
     start_supervised!({SealState, operator_node_ref: "node1"})
     wait_loaded(100)
+    new_phone(%{config: config, proxy: proxy, issuer: issuer})
+  end
+
+  defp new_phone(%{config: config, proxy: proxy, issuer: issuer}) do
+    ca = config.client_ca
     {:ok, invite} = Enrollment.invite(config)
     kt = PrivateKey.new_ec(:secp256r1)
     ka = PrivateKey.new_ec(:secp256r1)
@@ -84,15 +91,50 @@ defmodule SecretHub.Web.OperatorPairingTest do
     assert get(ctx.conn, "/admin/operator-devices") |> html_response(200) =~
              "Mobile operator devices"
 
-    assert post(ctx.conn, "/admin/operator-devices", %{"action" => "invite"})
-           |> html_response(200) =~ "Verification code"
+    page = post(ctx.conn, "/admin/operator-devices", %{"action" => "invite"})
+    assert get_resp_header(page, "cache-control") == ["no-store"]
+    html = html_response(page, 200)
+    assert html =~ "Verification code"
+    assert html =~ "secrethub-invitation.json"
+    assert [_, raw] = Regex.run(~r|href="data:application/json;base64,([^"]+)"|, html)
+    source = Base.decode64!(raw)
+    assert Jason.decode!(source)["environment_id"] == "lab"
+    assert html =~ String.upcase(binary_part(Proof.hex(source), 0, 8))
+    png = source |> EQRCode.encode(:m) |> EQRCode.png(width: 640)
+    assert html =~ "data:image/png;base64," <> Base.encode64(png)
 
-    assert post(ctx.conn, "/admin/operator-devices", %{
-             "action" => "review",
-             "pair_id" => ctx.pair,
-             "request" => ctx.req
-           })
-           |> html_response(200) =~ "Both fingerprints"
+    review =
+      post(ctx.conn, "/admin/operator-devices", %{
+        "action" => "review",
+        "pair_id" => ctx.pair,
+        "request" => ctx.req
+      })
+      |> html_response(200)
+
+    assert review =~ "Both fingerprints"
+    assert review =~ ~s(value="device.revoke")
+
+    {:ok, keys} = Enrollment.review(ctx.config, ctx.pair, ctx.req)
+
+    registration =
+      post(ctx.conn, "/admin/operator-devices", %{
+        "action" => "register",
+        "pair_id" => ctx.pair,
+        "request" => ctx.req,
+        "certificate" => ctx.leaf,
+        "kt" => keys.kt_sha256,
+        "ka" => keys.key_id,
+        "reviewed" => "yes",
+        "grants" => ["device.read"]
+      })
+
+    assert get_resp_header(registration, "cache-control") == ["no-store"]
+    html = html_response(registration, 200)
+    assert html =~ "secrethub-registration.json"
+    assert [_, encoded] = Regex.run(~r|href="data:application/json;base64,([^"]+)"|, html)
+    response = encoded |> Base.decode64!() |> Jason.decode!()
+    assert response["capabilities"] == ["status.read", "device.read"]
+    assert response["client_leaf_der"] == ctx.leaf
   end
 
   test "proof binds both keys, label, original invitation and direct client issuer", c do
@@ -163,6 +205,39 @@ defmodule SecretHub.Web.OperatorPairingTest do
     assert {:ok, _} = SealState.unseal(b)
     assert {:ok, _} = SealState.unseal(c3)
     assert data(get_api(c, "status"))["state"] == "unsealed"
+  end
+
+  test "status opts into managed expiry and a device-specific epoch snapshot", c do
+    {:ok, [a, b | _]} = SealState.initialize(3, 2)
+    c = c |> register(true) |> activate()
+    other = c |> new_phone() |> register(true) |> activate()
+    before = data(get_api(c, "status"))
+    refute Map.has_key?(before, "contributed")
+    refute Map.has_key?(before, "certificate_expires_at")
+
+    invalid =
+      Plug.Test.conn(:get, "/operator/v1/status") |> put_req_header("x-secrethub-status", "3")
+
+    assert dispatch_api(invalid, c).status == 400
+    assert status_v2(c)["contributed"] == false
+    expires = Repo.get!(Device, c.id).not_after
+    assert status_v2(c)["certificate_expires_at"] == DateTime.to_iso8601(expires)
+
+    {_, decision} = contribution(c, a)
+    assert data(post_api(c, "decisions", decision))["result"] == "contributed"
+    assert %{"contributed" => true, "progress" => 1, "epoch" => epoch} = status_v2(c)
+    assert %{"contributed" => false, "progress" => 1, "epoch" => ^epoch} = status_v2(other)
+    refute Map.has_key?(SealState.operator_status(), :contributed)
+    assert {:ok, _} = SealState.unseal(b)
+    assert %{"contributed" => false, "state" => "unsealed", "epoch" => next} = status_v2(c)
+    refute epoch == next
+  end
+
+  defp status_v2(c) do
+    Plug.Test.conn(:get, "/operator/v1/status")
+    |> put_req_header("x-secrethub-status", "2")
+    |> dispatch_api(c)
+    |> data()
   end
 
   test "a Web share between review and decision invalidates the challenge", c do
@@ -266,6 +341,139 @@ defmodule SecretHub.Web.OperatorPairingTest do
       assert get_api(c, section <> "/" <> Ecto.UUID.generate()).status == 404
       assert get_api(c, section <> "/" <> row["id"] <> "?ignored=1").status == 404
     end
+  end
+
+  test "device revocation requires a separate grant, a distinct active target and an unsealed Vault",
+       c do
+    assert {:error, :forbidden} = Authorizations.grants(c.config, ["device.revoke"])
+
+    assert {:error, :forbidden} =
+             Authorizations.grants(
+               %{c.config | authorizations: false},
+               ~w(device.read device.revoke)
+             )
+
+    a = c |> register(false, ~w(device.read device.revoke)) |> activate()
+    b = c |> new_phone() |> register(false, ~w(device.read)) |> activate()
+    assert get_api(a, "devices").status == 423
+    unseal!()
+    self_row = data(get_api(a, "devices/" <> a.id))
+    assert self_row["allowed_actions"] == []
+    assert ["Last status check", _] = List.last(self_row["facts"])
+    assert post_api(a, "challenges", command(self_row, "device.revoke")).status == 403
+    peer = data(get_api(b, "devices/" <> a.id))
+    assert peer["allowed_actions"] == []
+    assert ["Last status check", _] = List.last(peer["facts"])
+    assert post_api(b, "challenges", command(peer, "device.revoke")).status == 403
+
+    pending = c |> new_phone() |> register(false)
+    row = data(get_api(a, "devices/" <> pending.id))
+    assert row["allowed_actions"] == []
+    assert post_api(a, "challenges", command(row, "device.revoke")).status == 409
+    assert Repo.get!(Device, pending.id).state == "pending"
+
+    other = data(get_api(a, "devices/" <> b.id))
+
+    Repo.get!(Device, b.id)
+    |> Ecto.Changeset.change(environment_id: "elsewhere")
+    |> Repo.update!()
+
+    assert get_api(a, "devices/" <> b.id).status == 404
+    assert post_api(a, "challenges", command(other, "device.revoke")).status == 409
+    assert Repo.get!(Device, b.id).state == "active"
+  end
+
+  @tag :push
+  test "a signed peer revocation unbinds push and links actor and target audits exactly once",
+       c do
+    a = c |> register(false, ~w(device.read device.revoke audit.read)) |> activate()
+
+    b =
+      c
+      |> new_phone()
+      |> register(false, ~w(inbox.read push.self device.read device.revoke))
+      |> activate()
+
+    unseal!()
+    push = push_proof(b, data(get_api(b, "push")), Proof.hex(Ecto.UUID.generate()))
+    assert data(post_api(b, "decisions", push))["result"] == "bound"
+    assert Repo.get_by(Push.Endpoint, device_id: b.id)
+
+    counter = data(get_api(b, "devices/" <> a.id))
+
+    outstanding =
+      post_api(b, "challenges", command(counter, "device.revoke")) |> data() |> signed(b.ka)
+
+    row = data(get_api(a, "devices/" <> b.id))
+    assert row["allowed_actions"] == ["device.revoke"]
+    refute Enum.any?(row["facts"], fn [name, _] -> name == "Last status check" end)
+    assert get_api(b, "status").status == 200
+    assert row == data(get_api(a, "devices/" <> b.id))
+    request = command(row, "device.revoke")
+    challenge = data(post_api(a, "challenges", request))
+    {:ok, payload} = Proof.unurl(challenge["payload_b64"])
+    assert Jason.decode!(payload)["preview"] == %{"record" => row, "role" => nil}
+    proof = signed(challenge, a.ka)
+    assert get_api(b, "status").status == 200
+    receipt = data(post_api(a, "decisions", proof))
+    assert %{"action" => "device.revoke", "state" => "applied", "result" => "revoked"} = receipt
+    assert receipt == data(post_api(a, "decisions", proof))
+    assert receipt == data(get_api(a, "operations/" <> request.client_operation_id))
+    assert post_api(b, "decisions", outstanding).status == 403
+    assert get_api(b, "status").status == 403
+    assert %Device{state: "revoked", device_version: 2} = Repo.get!(Device, b.id)
+    assert %Device{state: "active", device_version: 1} = Repo.get!(Device, a.id)
+    refute Repo.get_by(Push.Endpoint, device_id: b.id)
+    assert data(get_api(a, "devices/" <> b.id))["allowed_actions"] == []
+    assert data(get_api(a, "devices/" <> a.id))["allowed_actions"] == []
+
+    audits = Repo.all(from(log in AuditLog, where: log.correlation_id == ^proof.challenge_id))
+    assert length(audits) == 2
+    assert Enum.any?(audits, &(&1.actor_id == a.id and &1.event_type == "operator.device.revoke"))
+    assert Enum.any?(audits, &(&1.actor_id == b.id and &1.event_type == "operator.revoked"))
+  end
+
+  test "a failed peer revocation audit leaves registration and receipt unchanged", c do
+    unseal!()
+    a = c |> register(false, ~w(device.read device.revoke)) |> activate()
+    b = c |> new_phone() |> register(false) |> activate()
+    row = data(get_api(a, "devices/" <> b.id))
+    request = command(row, "device.revoke")
+    decision = post_api(a, "challenges", request) |> data() |> signed(a.ka)
+    prior = Application.fetch_env(:secrethub_core, :audit_hmac_key_id)
+    Application.put_env(:secrethub_core, :audit_hmac_key_id, "invalid/key/id")
+
+    try do
+      assert post_api(a, "decisions", decision).status == 503
+      assert Repo.get!(Operation, decision.challenge_id).state == "pending"
+      assert %Device{state: "active", device_version: 1} = Repo.get!(Device, b.id)
+    after
+      case prior do
+        {:ok, id} -> Application.put_env(:secrethub_core, :audit_hmac_key_id, id)
+        :error -> Application.delete_env(:secrethub_core, :audit_hmac_key_id)
+      end
+    end
+  end
+
+  test "a target version change invalidates a prepared revocation and Web can win the next race",
+       c do
+    a = c |> register(false, ~w(device.read device.revoke)) |> activate()
+    b = c |> new_phone() |> register(false) |> activate()
+    unseal!()
+
+    prepare = fn ->
+      row = data(get_api(a, "devices/" <> b.id))
+      post_api(a, "challenges", command(row, "device.revoke")) |> data() |> signed(a.ka)
+    end
+
+    first = prepare.()
+    Repo.get!(Device, b.id) |> Ecto.Changeset.change(device_version: 2) |> Repo.update!()
+    assert post_api(a, "decisions", first).status == 409
+    assert Repo.get!(Device, b.id).state == "active"
+    second = prepare.()
+    assert {:ok, _} = Enrollment.revoke(a.config, b.id)
+    assert post_api(a, "decisions", second).status == 409
+    assert Repo.get!(Device, b.id).device_version == 3
   end
 
   test "audit reads paginate only device changes from the current environment", c do
