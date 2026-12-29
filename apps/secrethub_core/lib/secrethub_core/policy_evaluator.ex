@@ -1,14 +1,12 @@
 defmodule SecretHub.Core.PolicyEvaluator do
   @moduledoc """
-  Advanced policy evaluation engine with support for:
-  - Time-based restrictions (time of day, day of week, date ranges)
-  - IP-based restrictions (IP ranges, CIDR blocks)
-  - Request quota limits
-  - TTL restrictions
-  - Policy simulation and testing
+  Typed authorization and single-policy simulation for Core runtime requests.
+
+  Existing decisions remain fail-closed. New runtime documents accept only
+  conditions that Core can verify from its trusted subject/path/time context.
+  Compatibility policies for AppRole are evaluated separately by Policies.
   """
 
-  require Logger
   import Bitwise
 
   # Typed runtime operations. Credential operations are distinct grants: a
@@ -18,6 +16,49 @@ defmodule SecretHub.Core.PolicyEvaluator do
 
   @doc "Operations accepted in runtime policy documents."
   def runtime_operations, do: @runtime_operations
+
+  @document_keys ~w(version allowed_operations allowed_secrets conditions)
+
+  @doc """
+  Returns redacted validation errors for runtime policy writes and inventory.
+
+  Existing IP and TTL constraints are never silently erased. A request that
+  cannot supply their trusted context still fails closed during evaluation.
+  """
+  def runtime_errors(document, max_ttl_seconds \\ nil)
+
+  def runtime_errors(document, max_ttl_seconds) when is_map(document) do
+    checks = [
+      {document["version"] == "1.0", "requires document version 1.0"},
+      {Map.keys(document) -- @document_keys == [], "contains unsupported document fields"},
+      {valid_patterns?(document["allowed_secrets"]),
+       "requires nonempty dot-delimited secret patterns"},
+      {valid_operations?(document["allowed_operations"]), "requires valid runtime operations"},
+      {valid_time_conditions?(Map.get(document, "conditions", %{})),
+       "supports valid UTC time windows, dates and weekdays only"},
+      {is_nil(max_ttl_seconds), "cannot verify a TTL limit on this runtime"}
+    ]
+
+    for {false, message} <- checks, do: message
+  end
+
+  def runtime_errors(_, _), do: ["must be a policy document"]
+
+  defp valid_time_conditions?(conditions) when is_map(conditions) do
+    Enum.all?(conditions, &valid_time_condition?/1)
+  end
+
+  defp valid_time_conditions?(_), do: false
+
+  defp valid_patterns?([_ | _] = patterns),
+    do: Enum.all?(patterns, &(valid_runtime_pattern?(&1) and byte_size(&1) <= 512))
+
+  defp valid_patterns?(_), do: false
+
+  defp valid_operations?([_ | _] = operations),
+    do: Enum.all?(operations, &(&1 in @runtime_operations))
+
+  defp valid_operations?(_), do: false
 
   @doc "Validates the single dot-delimited runtime resource namespace."
   def normalize_runtime_path(path) when is_binary(path) and byte_size(path) <= 512 do
@@ -37,11 +78,8 @@ defmodule SecretHub.Core.PolicyEvaluator do
     with {:ok, _} <- normalize_runtime_path(context[:secret_path]),
          true <- context[:operation] in @runtime_operations,
          :ok <- validate_runtime_document(doc),
-         patterns when is_list(patterns) <- doc["allowed_secrets"],
-         true <- Enum.all?(patterns, &valid_runtime_pattern?/1),
-         true <- Enum.any?(patterns, &path_matches?(context[:secret_path], &1)),
-         operations when is_list(operations) <- doc["allowed_operations"],
-         true <- context[:operation] in operations,
+         true <- Enum.any?(doc["allowed_secrets"], &path_matches?(context[:secret_path], &1)),
+         true <- context[:operation] in doc["allowed_operations"],
          :ok <- validate_runtime_conditions(Map.get(doc, "conditions", %{}), context),
          conditions = Map.get(doc, "conditions", %{}),
          true <- Enum.all?(conditions, &runtime_condition?(&1, context)),
@@ -62,6 +100,7 @@ defmodule SecretHub.Core.PolicyEvaluator do
     patterns = doc["allowed_secrets"]
     operations = doc["allowed_operations"]
 
+    # Preserve the existing empty-list behavior for stored legacy policies.
     if is_list(patterns) and Enum.all?(patterns, &valid_runtime_pattern?/1) and
          is_list(operations) and Enum.all?(operations, &(&1 in @runtime_operations)),
        do: :ok,
@@ -99,33 +138,6 @@ defmodule SecretHub.Core.PolicyEvaluator do
       end)
   end
 
-  defp valid_runtime_condition?({"time_of_day", range}, %{timestamp: %DateTime{}})
-       when is_binary(range) do
-    case String.split(range, "-") do
-      [first, last] ->
-        match?({:ok, _}, Time.from_iso8601(first <> ":00")) and
-          match?({:ok, _}, Time.from_iso8601(last <> ":00"))
-
-      _ ->
-        false
-    end
-  end
-
-  defp valid_runtime_condition?({"date_range", range}, %{timestamp: %DateTime{}})
-       when is_binary(range) do
-    case String.split(range, ",") do
-      [first, last] ->
-        match?({:ok, _}, Date.from_iso8601(first)) and match?({:ok, _}, Date.from_iso8601(last))
-
-      _ ->
-        false
-    end
-  end
-
-  defp valid_runtime_condition?({"days_of_week", days}, %{timestamp: %DateTime{}})
-       when is_list(days),
-       do: Enum.all?(days, &(&1 in ~w(monday tuesday wednesday thursday friday saturday sunday)))
-
   defp valid_runtime_condition?({"max_ttl", ttl}, context) when is_binary(ttl) do
     case Integer.parse(ttl) do
       {limit, ""} -> valid_runtime_condition?({"max_ttl_seconds", limit}, context)
@@ -136,7 +148,48 @@ defmodule SecretHub.Core.PolicyEvaluator do
   defp valid_runtime_condition?({"max_ttl_seconds", limit}, %{requested_ttl: requested}),
     do: is_integer(limit) and limit > 0 and is_integer(requested) and requested > 0
 
+  defp valid_runtime_condition?(condition, %{timestamp: %DateTime{}}),
+    do: valid_time_condition?(condition)
+
   defp valid_runtime_condition?(_, _), do: false
+
+  defp valid_time_condition?({"time_of_day", range})
+       when is_binary(range) do
+    case String.split(range, "-") do
+      [first, last] ->
+        with {:ok, start_time} <- Time.from_iso8601(first <> ":00"),
+             {:ok, end_time} <- Time.from_iso8601(last <> ":00") do
+          Time.compare(start_time, end_time) != :gt
+        else
+          _ -> false
+        end
+
+      _ ->
+        false
+    end
+  end
+
+  defp valid_time_condition?({"date_range", range})
+       when is_binary(range) do
+    case String.split(range, ",") do
+      [first, last] ->
+        with {:ok, start_date} <- Date.from_iso8601(first),
+             {:ok, end_date} <- Date.from_iso8601(last) do
+          Date.compare(start_date, end_date) != :gt
+        else
+          _ -> false
+        end
+
+      _ ->
+        false
+    end
+  end
+
+  defp valid_time_condition?({"days_of_week", days})
+       when is_list(days) and days != [],
+       do: Enum.all?(days, &(&1 in ~w(monday tuesday wednesday thursday friday saturday sunday)))
+
+  defp valid_time_condition?(_), do: false
 
   defp runtime_condition?({"ip_ranges", ranges}, %{ip_address: ip})
        when is_list(ranges) and is_binary(ip) do
@@ -197,85 +250,56 @@ defmodule SecretHub.Core.PolicyEvaluator do
 
   defp runtime_max_ttl?(_, _), do: false
 
-  @doc """
-  Evaluates if a policy allows access given a context.
-
-  ## Context
-
-  - `:entity_id` - ID of the entity requesting access
-  - `:secret_path` - Path of the secret being accessed
-  - `:operation` - Operation type (read, write, renew, etc.)
-  - `:ip_address` - IP address of the requester
-  - `:timestamp` - When the request was made (defaults to now)
-  - `:requested_ttl` - TTL being requested for dynamic secrets
-
-  ## Returns
-
-  - `{:allow, reason}` - Access allowed with reason
-  - `{:deny, reason}` - Access denied with reason
-  """
-  def evaluate(policy, context) do
-    with {:ok, _} <- check_entity_binding(policy, context),
-         {:ok, _} <- check_secret_path(policy, context),
-         {:ok, _} <- check_operation(policy, context),
-         {:ok, _} <- check_time_restrictions(policy, context),
-         {:ok, _} <- check_ip_restrictions(policy, context),
-         {:ok, _} <- check_ttl_restrictions(policy, context) do
-      if policy.deny_policy do
-        {:deny, "Explicit deny policy"}
-      else
-        {:allow, "All conditions satisfied"}
-      end
-    else
-      {:error, reason} -> {:deny, reason}
-    end
-  end
+  @doc "Evaluates a single policy including its binding, using the same checks as runtime."
+  def evaluate(policy, context), do: evaluate_bound(policy, runtime_context(context))
 
   @doc """
-  Simulates policy evaluation with detailed step-by-step results.
-
-  Returns a map with:
-  - `:result` - :allow or :deny
-  - `:reason` - Overall reason
-  - `:steps` - List of evaluation steps with results
+  Explains one policy. The caller still needs the full authorization decision
+  for a live request, including competing grants, denies and identity checks.
   """
   def simulate(policy, context) do
-    steps = [
-      {"Entity Binding", check_entity_binding(policy, context)},
-      {"Secret Path Match", check_secret_path(policy, context)},
-      {"Operation Allowed", check_operation(policy, context)},
-      {"Time Restrictions", check_time_restrictions(policy, context)},
-      {"IP Restrictions", check_ip_restrictions(policy, context)},
-      {"TTL Restrictions", check_ttl_restrictions(policy, context)}
-    ]
-
-    final_result =
-      if Enum.all?(steps, fn {_name, result} -> match?({:ok, _}, result) end) do
-        if policy.deny_policy, do: :deny, else: :allow
-      else
-        :deny
-      end
-
-    failed_step =
-      Enum.find(steps, fn {_name, result} -> match?({:error, _}, result) end)
-
-    reason =
-      case {final_result, failed_step} do
-        {:deny, {name, {:error, msg}}} -> "Failed: #{name} - #{msg}"
-        {:deny, nil} -> "Explicit deny policy"
-        {:allow, _} -> "All conditions satisfied"
-      end
+    context = runtime_context(context)
+    binding = check_entity_binding(policy, context)
+    {decision, reason} = evaluate_bound(policy, context, binding)
+    result = if decision == :allow, do: {:ok, reason}, else: {:error, reason}
 
     %{
-      result: final_result,
+      result: decision,
       reason: reason,
-      steps: format_simulation_steps(steps),
+      steps: format_simulation_steps([{"Entity Binding", binding}, {"Runtime policy", result}]),
       policy_name: policy.name,
-      evaluated_at: DateTime.utc_now() |> DateTime.truncate(:second)
+      evaluated_at: context.timestamp
     }
   end
 
-  ## Check Functions
+  # Never let a browser-supplied IP or TTL make a policy appear usable on
+  # a path where the trusted runtime does not supply those fields.
+  defp runtime_context(context) do
+    context
+    |> Map.take([:entity_id, :secret_path, :operation, :timestamp])
+    |> Map.put_new_lazy(:timestamp, &DateTime.utc_now/0)
+  end
+
+  defp evaluate_bound(policy, context),
+    do: evaluate_bound(policy, context, check_entity_binding(policy, context))
+
+  defp evaluate_bound(_, _, {:error, reason}), do: {:deny, reason}
+
+  defp evaluate_bound(policy, context, {:ok, _}) do
+    case evaluate_runtime(policy, context) do
+      {:allow, :policy_match} ->
+        {:allow, "All conditions satisfied"}
+
+      {:deny, :explicit_deny} ->
+        {:deny, "Explicit deny policy"}
+
+      {:deny, :malformed_policy} ->
+        {:deny, "Invalid runtime policy or unavailable condition context"}
+
+      {:deny, _} ->
+        {:deny, "Path, operation or condition does not match"}
+    end
+  end
 
   defp check_entity_binding(%{bindings_detached: true}, _context),
     do: {:error, "All entity bindings have been removed"}
@@ -287,98 +311,11 @@ defmodule SecretHub.Core.PolicyEvaluator do
       policy.entity_bindings == [] ->
         {:ok, "No entity bindings (applies to all)"}
 
-      entity_id in policy.entity_bindings ->
+      is_list(policy.entity_bindings) and entity_id in policy.entity_bindings ->
         {:ok, "Entity #{entity_id} is bound to policy"}
 
       true ->
         {:error, "Entity #{entity_id} not bound to this policy"}
-    end
-  end
-
-  defp check_secret_path(policy, context) do
-    secret_path = Map.get(context, :secret_path)
-    allowed_secrets = get_in(policy.policy_document, ["allowed_secrets"]) || []
-
-    if Enum.any?(allowed_secrets, &path_matches?(secret_path, &1)) do
-      {:ok, "Secret path matches allowed patterns"}
-    else
-      {:error, "Secret path #{secret_path} not allowed by policy"}
-    end
-  end
-
-  defp check_operation(policy, context) do
-    operation = Map.get(context, :operation)
-    allowed_operations = get_in(policy.policy_document, ["allowed_operations"]) || ["read"]
-
-    operation_str = to_string(operation)
-
-    if operation_str in allowed_operations do
-      {:ok, "Operation #{operation} is allowed"}
-    else
-      {:error, "Operation #{operation} not allowed. Allowed: #{inspect(allowed_operations)}"}
-    end
-  end
-
-  defp check_time_restrictions(policy, context) do
-    conditions = get_in(policy.policy_document, ["conditions"]) || %{}
-    timestamp = Map.get(context, :timestamp, DateTime.utc_now() |> DateTime.truncate(:second))
-
-    cond do
-      # Check time of day restriction
-      time_range = Map.get(conditions, "time_of_day") ->
-        check_time_of_day(timestamp, time_range)
-
-      # Check day of week restriction
-      allowed_days = Map.get(conditions, "days_of_week") ->
-        check_day_of_week(timestamp, allowed_days)
-
-      # Check date range restriction
-      date_range = Map.get(conditions, "date_range") ->
-        check_date_range(timestamp, date_range)
-
-      true ->
-        {:ok, "No time restrictions"}
-    end
-  end
-
-  defp check_ip_restrictions(policy, context) do
-    conditions = get_in(policy.policy_document, ["conditions"]) || %{}
-    ip_address = Map.get(context, :ip_address)
-
-    case Map.get(conditions, "ip_ranges") do
-      nil ->
-        {:ok, "No IP restrictions"}
-
-      ip_ranges when is_list(ip_ranges) ->
-        if ip_address && ip_in_ranges?(ip_address, ip_ranges) do
-          {:ok, "IP #{ip_address} is in allowed ranges"}
-        else
-          {:error, "IP #{ip_address || "unknown"} not in allowed ranges: #{inspect(ip_ranges)}"}
-        end
-
-      _ ->
-        {:ok, "Invalid IP ranges configuration"}
-    end
-  end
-
-  defp check_ttl_restrictions(policy, context) do
-    requested_ttl = Map.get(context, :requested_ttl)
-
-    max_ttl =
-      policy.max_ttl_seconds || get_in(policy.policy_document, ["conditions", "max_ttl_seconds"])
-
-    cond do
-      is_nil(requested_ttl) ->
-        {:ok, "No TTL requested"}
-
-      is_nil(max_ttl) ->
-        {:ok, "No TTL restrictions"}
-
-      requested_ttl <= max_ttl ->
-        {:ok, "Requested TTL #{requested_ttl}s within limit #{max_ttl}s"}
-
-      true ->
-        {:error, "Requested TTL #{requested_ttl}s exceeds maximum #{max_ttl}s"}
     end
   end
 
@@ -398,38 +335,6 @@ defmodule SecretHub.Core.PolicyEvaluator do
       |> then(&"^#{&1}$")
 
     Regex.match?(Regex.compile!(regex_pattern), secret_path)
-  end
-
-  defp check_time_of_day(timestamp, time_range) do
-    # Format: "09:00-17:00"
-    case String.split(time_range, "-") do
-      [start_time, end_time] ->
-        current_time = Calendar.strftime(timestamp, "%H:%M")
-
-        if time_in_range?(current_time, start_time, end_time) do
-          {:ok, "Current time #{current_time} is within allowed range #{time_range}"}
-        else
-          {:error, "Current time #{current_time} outside allowed range #{time_range}"}
-        end
-
-      _ ->
-        {:error, "Invalid time_of_day format: #{time_range}"}
-    end
-  end
-
-  defp check_day_of_week(timestamp, allowed_days) do
-    # Format: ["monday", "tuesday", "wednesday", "thursday", "friday"]
-    current_day =
-      timestamp
-      |> DateTime.to_date()
-      |> Date.day_of_week()
-      |> day_of_week_to_name()
-
-    if current_day in allowed_days do
-      {:ok, "Current day #{current_day} is allowed"}
-    else
-      {:error, "Current day #{current_day} not in allowed days: #{inspect(allowed_days)}"}
-    end
   end
 
   defp check_date_range(timestamp, date_range) do
@@ -453,10 +358,6 @@ defmodule SecretHub.Core.PolicyEvaluator do
       _ ->
         {:error, "Invalid date_range format: #{date_range}"}
     end
-  end
-
-  defp time_in_range?(current, start_time, end_time) do
-    current >= start_time && current <= end_time
   end
 
   defp day_of_week_to_name(1), do: "monday"

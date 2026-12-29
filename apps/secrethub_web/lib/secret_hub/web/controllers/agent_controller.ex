@@ -1,38 +1,31 @@
 defmodule SecretHub.Web.AgentController do
-  @moduledoc """
-  REST API controller for agent management operations.
-  """
+  @moduledoc "Management requests for the local Agent runtime."
 
   use SecretHub.Web, :controller
-  require Logger
+
+  alias SecretHub.Core.Agents
 
   def disconnect(conn, %{"id" => agent_id}) do
-    Logger.info("Disconnecting agent: #{agent_id}")
+    case Agents.request_disconnect(agent_id) do
+      {:ok, :requested} ->
+        conn |> put_status(:accepted) |> json(%{status: "requested"})
 
-    # FIXME: Call SecretHub.Core.Connections.disconnect_agent(agent_id)
+      {:error, :not_found} ->
+        conn |> put_status(:not_found) |> json(%{error: "agent_not_found"})
 
-    conn
-    |> put_resp_content_type("application/json")
-    |> json(%{status: "ok", message: "Agent disconnected successfully"})
+      {:error, :not_connected} ->
+        conn |> put_status(:conflict) |> json(%{error: "not_connected"})
+
+      {:error, _reason} ->
+        conn |> put_status(:service_unavailable) |> json(%{error: "disconnect_unconfirmed"})
+    end
   end
 
-  def reconnect(conn, %{"id" => agent_id}) do
-    Logger.info("Reconnecting agent: #{agent_id}")
+  # Reconnection and process restarts are owned by the host service manager.
+  def reconnect(conn, _params), do: unsupported(conn)
+  def restart(conn, _params), do: unsupported(conn)
 
-    # FIXME: Call SecretHub.Core.Connections.reconnect_agent(agent_id)
-
-    conn
-    |> put_resp_content_type("application/json")
-    |> json(%{status: "ok", message: "Reconnect signal sent to agent"})
-  end
-
-  def restart(conn, %{"id" => agent_id}) do
-    Logger.info("Restarting agent: #{agent_id}")
-
-    # FIXME: Call SecretHub.Core.Connections.restart_agent(agent_id)
-
-    conn
-    |> put_resp_content_type("application/json")
-    |> json(%{status: "ok", message: "Restart signal sent to agent"})
+  defp unsupported(conn) do
+    conn |> put_status(:not_implemented) |> json(%{error: "unsupported_agent_operation"})
   end
 end

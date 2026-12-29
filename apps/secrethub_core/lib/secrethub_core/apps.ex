@@ -11,7 +11,7 @@ defmodule SecretHub.Core.Apps do
   """
 
   import Ecto.Query
-  alias SecretHub.Core.Repo
+  alias SecretHub.Core.{Audit, AuthorizationVersions, Repo}
   alias SecretHub.Shared.Schemas.{AppBootstrapToken, AppCertificate, Application}
   require Logger
 
@@ -142,7 +142,7 @@ defmodule SecretHub.Core.Apps do
   """
   def update_app(id, attrs) do
     Repo.transaction(fn ->
-      SecretHub.Core.AuthorizationVersions.lock_global()
+      AuthorizationVersions.lock_global()
       result = update_app_locked(id, attrs)
 
       case result do
@@ -200,12 +200,16 @@ defmodule SecretHub.Core.Apps do
   end
 
   @doc """
-  Delete an application and revoke all its certificates.
+  Delete an application and revoke all its certificates. Unbind its policies
+  before deletion while the application subject is still resolvable.
   """
   def delete_app(id) do
     Repo.transaction(fn ->
+      AuthorizationVersions.lock_global()
+
       case get_app(id) do
         {:ok, app} ->
+          if AuthorizationVersions.policy_bound?(app), do: Repo.rollback(:application_in_use)
           perform_app_deletion(app, id)
 
         {:error, :not_found} ->
@@ -527,7 +531,7 @@ defmodule SecretHub.Core.Apps do
   """
   def update_app_policies(app_id, policy_names) when is_list(policy_names) do
     Repo.transaction(fn ->
-      SecretHub.Core.AuthorizationVersions.lock_global()
+      AuthorizationVersions.lock_global()
 
       app =
         case get_app(app_id) do
@@ -594,11 +598,7 @@ defmodule SecretHub.Core.Apps do
 
         case Repo.delete(delete_changeset) do
           {:ok, deleted_app} ->
-            Logger.info("Application deleted",
-              app_id: deleted_app.id,
-              app_name: deleted_app.name
-            )
-
+            audit_app_deletion!(deleted_app)
             deleted_app
 
           {:error, changeset} ->
@@ -607,6 +607,21 @@ defmodule SecretHub.Core.Apps do
 
       {:error, reason} ->
         Repo.rollback(reason)
+    end
+  end
+
+  defp audit_app_deletion!(app) do
+    case Audit.log_event(%{
+           event_type: "auth.app_deleted",
+           hash_version: 2,
+           actor_type: "system",
+           actor_id: "secrethub_core",
+           app_id: app.id,
+           access_granted: false,
+           event_data: %{"app_id" => app.id}
+         }) do
+      {:ok, _} -> :ok
+      {:error, _} -> Repo.rollback(:audit_unavailable)
     end
   end
 

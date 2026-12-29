@@ -988,6 +988,33 @@ defmodule SecretHub.Core.RuntimeAuthorizationTest do
     assert {:ok, _} = Policies.evaluate_access(ctx.agent.agent_id, ctx.path, "read")
   end
 
+  test "a late disconnect cannot undo a committed revocation", ctx do
+    id = ctx.agent.agent_id
+    parent = self()
+
+    writer =
+      db_task(:revocation, fn ->
+        AuthorizationVersions.lock_global()
+        send(parent, :writer_locked)
+
+        receive do
+          :commit_writer -> SecretHub.Core.Agents.revoke_agent(id)
+        after
+          5_000 -> flunk("writer release missing")
+        end
+      end)
+
+    assert_receive {:backend, :revocation, _}, 2_000
+    assert_receive :writer_locked, 2_000
+    disconnect = db_task(:disconnect, fn -> SecretHub.Core.Agents.mark_disconnected(id) end)
+    assert_receive {:backend, :disconnect, backend}, 2_000
+    await_lock(backend)
+    send(writer.pid, :commit_writer)
+    assert {:ok, {:ok, %{status: :revoked}}} = Task.await(writer, 10_000)
+    assert {:ok, {:ok, %{status: :revoked}}} = Task.await(disconnect, 10_000)
+    assert Repo.get!(Agent, ctx.agent.id).status == :revoked
+  end
+
   for mutation <- [:app, :agent, :policy, :certificate] do
     @tag mutation: mutation
     test "#{mutation} writer committed first is observed by the blocked reader", ctx do

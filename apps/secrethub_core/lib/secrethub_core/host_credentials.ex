@@ -494,12 +494,7 @@ defmodule SecretHub.Core.HostCredentials do
     do: erase_result("unchanged", binding)
 
   defp perform!(_principal, %{op: :delete_owned, binding: binding}) do
-    ok!(Repo.delete(binding))
-
-    if binding.secret_id && exclusively_owned?(binding) do
-      ok!(Secrets.delete_secret(binding.secret_id))
-    end
-
+    erase_owned!(binding)
     erase_result("deleted", binding)
   end
 
@@ -513,6 +508,29 @@ defmodule SecretHub.Core.HostCredentials do
 
   defp perform!(_principal, %{op: :list, entries: entries, next_cursor: next}),
     do: %{"entries" => entries, "next_cursor" => next}
+
+  @doc false
+  # Caller holds the authorization write lock. The Agent FK cascades reference
+  # bindings only after this step. A reference never owns its source Secret.
+  def erase_owned_for_deletion!(%Agent{id: agent_id}) do
+    unless Repo.in_transaction?(), do: raise(ArgumentError, "caller-owned transaction required")
+
+    from(b in HostCredentialBinding,
+      where: b.owner_agent_id == ^agent_id and b.source_kind == "owned",
+      order_by: b.id,
+      lock: "FOR UPDATE"
+    )
+    |> Repo.all()
+    |> Enum.each(&erase_owned!/1)
+  end
+
+  defp erase_owned!(binding) do
+    ok!(Repo.delete(binding))
+
+    if binding.secret_id && exclusively_owned?(binding) do
+      ok!(Secrets.delete_secret(binding.secret_id))
+    end
+  end
 
   defp exclusively_owned?(binding) do
     case Repo.get(Secret, binding.secret_id) do

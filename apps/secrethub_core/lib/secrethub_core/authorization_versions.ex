@@ -104,6 +104,25 @@ defmodule SecretHub.Core.AuthorizationVersions do
 
   def resolve_binding(_), do: {:error, :missing_subject}
 
+  @doc """
+  Checks policy dependencies before deleting a subject under the global write
+  lock. Include legacy identifiers until all installations have been backfilled.
+  """
+  def policy_bound?(%Agent{id: id, agent_id: public_id}),
+    do: policy_references?(["agent:" <> id, id, public_id])
+
+  def policy_bound?(%Application{id: id}),
+    do: policy_references?(["application:" <> id, id])
+
+  defp policy_references?(aliases) do
+    predicate =
+      Enum.reduce(aliases, dynamic(false), fn id, expr ->
+        dynamic([p], ^expr or ^id in p.entity_bindings)
+      end)
+
+    Repo.exists?(from(p in Policy, where: ^predicate))
+  end
+
   def report do
     subjects =
       Enum.map(Repo.all(Agent), &("agent:" <> &1.id)) ++

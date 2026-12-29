@@ -1,8 +1,9 @@
 defmodule SecretHub.Core.AgentsTest do
   use SecretHub.Core.DataCase, async: false
 
-  alias SecretHub.Core.{Agents, Audit, Repo}
-  alias SecretHub.Shared.Schemas.Agent
+  alias SecretHub.Core.{Agents, Apps, Audit, Policies, Repo}
+  alias SecretHub.Core.Agents.ConnectionManager
+  alias SecretHub.Shared.Schemas.{Agent, Lease, Policy}
 
   defp unique_agent_id, do: "agent-test-#{System.unique_integer([:positive])}"
 
@@ -172,13 +173,54 @@ defmodule SecretHub.Core.AgentsTest do
     end
   end
 
+  describe "request_disconnect/1" do
+    setup do
+      start_supervised!(ConnectionManager)
+      :ok
+    end
+
+    test "requires a live local channel and lets the channel update presence on termination" do
+      {:ok, agent} = register()
+      id = agent.agent_id
+      assert {:error, :not_found} = Agents.request_disconnect("missing-agent")
+      assert {:error, :not_connected} = Agents.request_disconnect(id)
+      assert :ok = ConnectionManager.register_connection(id, "test", self(), %{})
+
+      assert {:ok, :requested} = Agents.request_disconnect(id)
+      assert_receive {:secrethub_agent_disconnect, :operator_disconnect}
+      assert ConnectionManager.connected?(id)
+      assert Agents.get_agent(id).status == agent.status
+      assert_lifecycle_event(agent, "auth.agent_disconnect_requested")
+      assert :ok = ConnectionManager.unregister_connection_for_pid(id, self())
+      assert {:error, :not_connected} = Agents.request_disconnect(id)
+    end
+
+    test "an unavailable signing key prevents the disconnect request" do
+      {:ok, agent} = register()
+      assert :ok = ConnectionManager.register_connection(agent.agent_id, "test", self(), %{})
+      key = Application.fetch_env(:secrethub_core, :audit_hmac_secret)
+
+      try do
+        Application.put_env(:secrethub_core, :audit_hmac_secret, "")
+        assert {:error, :audit_unavailable} = Agents.request_disconnect(agent.agent_id)
+        refute_received {:secrethub_agent_disconnect, _}
+        assert ConnectionManager.connected?(agent.agent_id)
+      after
+        case key do
+          {:ok, value} -> Application.put_env(:secrethub_core, :audit_hmac_secret, value)
+          :error -> Application.delete_env(:secrethub_core, :audit_hmac_secret)
+        end
+      end
+    end
+  end
+
   describe "suspend_agent/2" do
     test "suspends an existing agent" do
       {:ok, agent} = register()
       assert {:ok, _} = Agents.suspend_agent(agent.agent_id, "Testing suspension")
       refetched = Agents.get_agent(agent.agent_id)
       assert refetched.status == :suspended
-      assert_disable_event(refetched, "auth.agent_suspended")
+      assert_lifecycle_event(refetched, "auth.agent_suspended")
     end
 
     test "returns error for unknown agent" do
@@ -192,7 +234,7 @@ defmodule SecretHub.Core.AgentsTest do
       assert {:ok, _} = Agents.revoke_agent(agent.agent_id, "Test revocation")
       refetched = Agents.get_agent(agent.agent_id)
       assert refetched.status == :revoked
-      assert_disable_event(refetched, "auth.agent_revoked")
+      assert_lifecycle_event(refetched, "auth.agent_revoked")
     end
 
     test "returns error for unknown agent" do
@@ -200,7 +242,66 @@ defmodule SecretHub.Core.AgentsTest do
     end
   end
 
+  test "a revoked Agent cannot be downgraded to suspended or lose the original reason" do
+    {:ok, agent} = register()
+    assert {:ok, _} = Agents.revoke_agent(agent.agent_id, "original")
+    assert {:ok, revoked} = Agents.revoke_agent(agent.agent_id, "retry")
+    assert revoked.metadata["revocation_reason"] == "original"
+    assert {:error, :revoked} = Agents.suspend_agent(agent.agent_id)
+    assert Agents.get_agent(agent.agent_id).status == :revoked
+  end
+
   describe "delete_agent/1" do
+    test "dependent applications block removal without disconnecting or expiring leases" do
+      start_supervised!(ConnectionManager)
+      {:ok, agent} = register()
+      id = agent.agent_id
+      assert :ok = ConnectionManager.register_connection(id, "test", self(), %{})
+      {:ok, %{app: app}} = Apps.register_app(%{name: "dependent-app", agent_id: agent.id})
+      now = DateTime.utc_now() |> DateTime.truncate(:second)
+
+      lease =
+        Repo.insert!(%Lease{
+          agent_id: id,
+          lease_id: Ecto.UUID.generate(),
+          secret_id: "fixture",
+          issued_at: now,
+          expires_at: DateTime.add(now, 600, :second),
+          ttl_seconds: 600,
+          credentials: %{"fixture" => true},
+          engine_type: "postgresql"
+        })
+
+      assert {:error, :agent_in_use} = Agents.delete_agent(id)
+      assert ConnectionManager.connected?(id)
+      refute_received {:secrethub_agent_disconnect, _}
+      assert Repo.get!(Lease, lease.id).expires_at == lease.expires_at
+      assert {:ok, _} = Apps.delete_app(app.id)
+      assert {:ok, _} = Agents.delete_agent(id)
+      assert_receive {:secrethub_agent_disconnect, "removed"}
+      assert DateTime.compare(Repo.get!(Lease, lease.id).expires_at, lease.expires_at) == :lt
+      assert_lifecycle_event(agent, "auth.agent_deleted")
+    end
+
+    test "blocks both typed and unconverted Agent references without changing policy scope" do
+      {:ok, agent} = register()
+
+      for subject <- ["agent:" <> agent.id, agent.id, agent.agent_id] do
+        policy =
+          Repo.insert!(%Policy{
+            name: "agent-removal",
+            policy_document: %{"version" => "1", "allowed_secrets" => ["test"]},
+            entity_bindings: [subject]
+          })
+
+        assert {:error, :agent_in_use} = Agents.delete_agent(agent.agent_id)
+        assert Repo.get!(Policy, policy.id).entity_bindings == [subject]
+        assert {:ok, _} = Policies.delete_policy(policy.id)
+      end
+
+      assert {:ok, _} = Agents.delete_agent(agent.agent_id)
+    end
+
     test "removes an existing agent registration" do
       {:ok, agent} = register()
 
@@ -271,7 +372,7 @@ defmodule SecretHub.Core.AgentsTest do
       {:ok, agent} = register()
       assert {:ok, revoked} = Agents.revoke_agent_certificate(agent.id)
       assert revoked.status == :revoked
-      assert_disable_event(revoked, "auth.agent_revoked")
+      assert_lifecycle_event(revoked, "auth.agent_revoked")
     end
 
     test "returns error for unknown database ID" do
@@ -280,7 +381,7 @@ defmodule SecretHub.Core.AgentsTest do
     end
   end
 
-  defp assert_disable_event(agent, type) do
+  defp assert_lifecycle_event(agent, type) do
     assert [log] =
              Audit.search_logs(%{event_type: type})
              |> Enum.filter(&(&1.agent_id == agent.agent_id))

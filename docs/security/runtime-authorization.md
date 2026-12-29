@@ -1,5 +1,55 @@
 # Static runtime authorization and cutover
 
+## Management cutover checklist
+
+Use the mTLS-protected management interface at `/admin/policies`. In an
+authorized Core console, `SecretHub.Core.Policies.runtime_policy_inventory()`
+returns the same review list with policy IDs, scopes and validation messages.
+Run `SecretHub.Core.AuthorizationVersions.report()` separately to check for
+missing or ambiguous subjects. Neither check changes stored grants.
+
+1. Review **global** policies first. Legacy empty bindings without a detached
+   marker still apply globally. Bind each policy to its intended subjects or
+   explicitly confirm that it should remain global. Saving a new policy with
+   no selection requires explicit global confirmation.
+2. Review flagged documents before replacing them. Runtime grants use dot
+   paths, explicit operations and UTC time restrictions. Existing IP or TTL
+   restrictions are preserved until replaced. If the current runtime cannot
+   enforce a restriction, keep the grant disabled or detached. Do not remove
+   a restriction simply to pass validation. AppRole compatibility policies
+   use a separate evaluator.
+3. Select Agent or application subjects by their typed IDs. Removing the
+   final binding requires confirming **detached** scope and grants nothing.
+   Rebind the policy to enable it again. A detached policy cannot be made
+   global by editing it. Workload-specific binding safeguards still apply.
+4. Simulate both the intended subject and an unrelated subject. The result
+   covers this policy only. Check the actual Agent request separately because
+   other policies, a second application gate, certificate validity and Vault
+   state can still deny it. Reload a stale editor before retrying a change.
+
+Runtime editor writes and deletes require a successful audit append in the
+same transaction. Review `policy.runtime_changed` events after changes.
+There is no automatic rewrite of existing policy documents or scopes.
+
+## Agent operations and observability
+
+- A connection is local to the serving Core node. Its registry can be
+  unavailable even when registration records are readable. An accepted
+  disconnect (HTTP 202) means that Core sent a request to the registered
+  channel. Check for a later disconnect or reconnect. The Agent may reconnect
+  automatically. A missing local channel returns 409.
+- Revoke an Agent to stop future authorized requests. Core records the
+  revocation and revokes its linked certificate transactionally. Rotate any
+  previously delivered credentials as needed. Before deleting a registration,
+  remove dependent applications and policy bindings. Deletion also removes
+  owned host credentials. Review these dependencies before confirming removal.
+- Remote restart, forced reconnect and the unimplemented bulk maintenance
+  actions return HTTP 501. Use the host service manager for process control.
+- Latency percentiles use up to 512 completed Phoenix endpoint requests on
+  this node over the last 60 seconds. The sampler retains only timestamps
+  and durations. No samples and unavailable measurements are distinct from
+  measured zero. Lease counts include only unexpired, unrevoked records.
+
 ## Agent-scoped local reads
 
 The negotiated `local_socket_read_v1` capability enables `secret:read_local`

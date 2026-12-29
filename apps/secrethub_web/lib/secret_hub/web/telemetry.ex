@@ -12,6 +12,7 @@ defmodule SecretHub.Web.Telemetry do
     :ok = AccessTelemetry.install_handler_monitor()
 
     children = [
+      SecretHub.Web.EndpointSamples,
       # Telemetry poller will execute the given period measurements
       # every 10_000ms. Learn more here: https://hexdocs.pm/telemetry_metrics
       {:telemetry_poller, measurements: periodic_measurements(), period: 10_000}

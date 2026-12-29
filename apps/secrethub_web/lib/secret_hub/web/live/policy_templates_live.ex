@@ -9,7 +9,6 @@ defmodule SecretHub.Web.PolicyTemplatesLive do
   """
 
   use SecretHub.Web, :live_view
-  require Logger
 
   alias SecretHub.Core.PolicyTemplates
 
@@ -57,7 +56,7 @@ defmodule SecretHub.Web.PolicyTemplatesLive do
           <div>
             <h1 class="text-3xl font-bold text-on-surface">Policy Templates</h1>
             <p class="mt-2 text-sm text-on-surface-variant">
-              Start with a pre-configured template for common use cases
+              Choose a starting point, review the paths and select the subjects before saving.
             </p>
           </div>
           <.link
@@ -108,6 +107,10 @@ defmodule SecretHub.Web.PolicyTemplatesLive do
               <div class="mb-4">
                 <h4 class="text-xs font-medium text-on-surface mb-2">Features:</h4>
                 <ul class="text-xs text-on-surface-variant space-y-1">
+                  <li class="break-all">
+                    Resources
+                    <code>{Enum.join(template.policy_document["allowed_secrets"], ", ")}</code>
+                  </li>
                   <%= if template.policy_document["allowed_operations"] do %>
                     <li>
                       Operations:
@@ -132,11 +135,11 @@ defmodule SecretHub.Web.PolicyTemplatesLive do
                       </span>
                     </li>
                   <% end %>
-                  <%= if template.policy_document["conditions"]["ip_ranges"] do %>
+                  <%= if template.policy_document["conditions"]["date_range"] do %>
                     <li>
-                      IP restrictions:
+                      UTC dates
                       <span class="font-medium">
-                        {length(template.policy_document["conditions"]["ip_ranges"])} ranges
+                        {template.policy_document["conditions"]["date_range"]}
                       </span>
                     </li>
                   <% end %>
@@ -259,7 +262,6 @@ defmodule SecretHub.Web.PolicyTemplatesLive do
   defp category_color(category) do
     case category do
       "time_based" -> "bg-primary/10 text-primary"
-      "network_security" -> "bg-tertiary/10 text-tertiary"
       "permissions" -> "bg-success/10 text-success"
       "environment" -> "bg-warning/10 text-warning"
       "emergency" -> "bg-error/10 text-error"

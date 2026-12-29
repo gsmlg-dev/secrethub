@@ -1,7 +1,7 @@
 defmodule SecretHub.Core.AppsTest do
   use SecretHub.Core.DataCase, async: false
 
-  alias SecretHub.Core.{Agents, Apps, Repo}
+  alias SecretHub.Core.{Agents, Apps, Audit, Policies, Repo}
   alias SecretHub.Core.PKI.CA
   alias SecretHub.Shared.Schemas.AppCertificateRenewal
 
@@ -156,6 +156,40 @@ defmodule SecretHub.Core.AppsTest do
       {:ok, %{app: app}} = register_app()
       assert {:ok, _deleted} = Apps.delete_app(app.id)
       assert {:error, :not_found} = Apps.get_app(app.id)
+
+      assert [log] =
+               Audit.search_logs(%{event_type: "auth.app_deleted"})
+               |> Enum.filter(&(&1.app_id == app.id))
+
+      assert log.event_data == %{"app_id" => app.id}
+      assert log.hash_version == 2 and is_binary(log.signature)
+    end
+
+    test "requires an explicit final unbind before deleting a policy subject" do
+      {:ok, %{app: app}} = register_app()
+      subject = "application:" <> app.id
+
+      {:ok, policy} =
+        Policies.create_policy(%{
+          name: "app-removal",
+          entity_bindings: [subject],
+          policy_document: %{
+            "version" => "1.0",
+            "allowed_secrets" => ["test"],
+            "allowed_operations" => ["read"]
+          }
+        })
+
+      assert {:error, :application_in_use} = Apps.delete_app(app.id)
+      assert {:ok, _} = Apps.get_app(app.id)
+
+      assert {:ok, %{bindings_detached: true}} =
+               Policies.unbind_policy_from_entity(policy.id, subject)
+
+      assert {:ok, _} = Apps.delete_app(app.id)
+
+      assert {:ok, %{entity_bindings: [], bindings_detached: true}} =
+               Policies.get_policy(policy.id)
     end
 
     test "returns error for non-existent app" do

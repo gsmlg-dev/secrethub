@@ -241,6 +241,7 @@ defmodule SecretHub.Core.Audit do
   - `:event_type` - Filter by event type
   - `:actor_type` - Filter by actor type (agent, app, admin)
   - `:actor_id` - Filter by specific actor ID
+  - `:agent_id` - Filter by public Agent ID, including management events
   - `:secret_id` - Filter by secret ID
   - `:access_granted` - Filter by access result (true/false)
   - `:from` - Start timestamp (DateTime)
@@ -271,6 +272,9 @@ defmodule SecretHub.Core.Audit do
 
         {:actor_id, id}, q ->
           where(q, [a], a.actor_id == ^id)
+
+        {:agent_id, id}, q ->
+          where(q, [a], a.agent_id == ^id)
 
         {:secret_id, id}, q ->
           where(q, [a], a.secret_id == ^id)
