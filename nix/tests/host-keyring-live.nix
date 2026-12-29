@@ -104,7 +104,7 @@ pkgs.testers.runNixOSTest {
         SECRET_HUB_AGENT_ENDPOINT_CA_CERT_PATH = "/run/keyring-core/ca.pem";
       };
       script = ''
-        export RELEASE_COOKIE="$(head -c 32 /dev/urandom | base64)"
+        ${builtins.readFile ../release-cookie.sh}
         if [ ! -f ca.pem ]; then
           head -c 64 /dev/urandom | base64 -w0 > base
           head -c 32 /dev/urandom | base64 -w0 > hmac

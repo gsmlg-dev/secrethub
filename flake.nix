@@ -92,8 +92,7 @@
               entrypoint = pkgs.writeShellScript "${name}-entrypoint" ''
                 set -eo pipefail
                 umask 077
-                RELEASE_COOKIE="$(head -c 32 /dev/urandom | base64)"
-                export RELEASE_COOKIE
+                ${builtins.readFile ./nix/release-cookie.sh}
                 # Older Nix image invocations supplied the full executable path.
                 if [ "$1" = "${binary}" ]; then shift; fi
                 exec ${binary} "$@"
@@ -345,8 +344,7 @@
           # mixRelease removes the build cookie. Distribution is disabled.
           launch = command: ''
             set -eo pipefail
-            RELEASE_COOKIE="$(head -c 32 /dev/urandom | base64)"
-            export RELEASE_COOKIE
+            ${builtins.readFile ./nix/release-cookie.sh}
             exec ${cfg.package}/bin/secrethub_core ${command}
           '';
           common = name: {
@@ -974,7 +972,7 @@
               '' + ''
                 # mixRelease removes its build-time cookie. Distribution is off,
                 # so a fresh process-local cookie needs no persistent secret.
-                export RELEASE_COOKIE="$(head -c 32 /dev/urandom | base64)"
+                ${builtins.readFile ./nix/release-cookie.sh}
                 exec ${cfg.package}/bin/secrethub_agent start
               '';
              };
@@ -1052,7 +1050,7 @@
                 fi
               '';
               script = ''
-                export RELEASE_COOKIE="$(head -c 32 /dev/urandom | base64)"
+                ${builtins.readFile ./nix/release-cookie.sh}
                 exec ${cfg.package}/bin/secrethub_agent start
               '';
             };

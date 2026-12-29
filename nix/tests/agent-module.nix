@@ -313,6 +313,13 @@ pkgs.runCommand "secrethub-agent-module-check" {
   userStartFile = pkgs.writeText "user-agent-start" userService.script;
   agentPackage = enabled.services.secrethub-agent.package;
 } ''
+  # A fixed first byte of 0xf8 encodes to a leading '+' in standard Base64.
+  # Force this case without depending on a lucky random draw.
+  (
+    head() { printf '\370'; printf '%031d' 0; }
+    ${builtins.readFile ../release-cookie.sh}
+    [[ "$RELEASE_COOKIE" =~ ^[0-9a-f]{64}$ ]]
+  )
   # Use the evaluated service environment and startup preparation, replacing only
   # systemd-managed directories with sandbox-owned temporary directories.
   export agentTestRoot="$TMPDIR/agent-test"
@@ -354,7 +361,7 @@ pkgs.runCommand "secrethub-agent-module-check" {
       if private_ca:
           env["SECRET_HUB_AGENT_ENROLLMENT_CA_PATH"] = root + "/credentials/enrollment-ca"
       result = subprocess.run(["${pkgs.bash}/bin/bash", "-eu", "-c", start], env=env, text=True, capture_output=True)
-      assert result.returncode == 0, result.stdout + result.stderr
+      assert result.returncode == 0, "packaged Agent preflight failed"
       reports = [json.loads(line) for line in result.stdout.splitlines() if line.startswith('{')]
       assert reports and reports[-1]["passed"], result.stdout
       print("Agent packaged preflight passed (private enrollment CA: %s)" % private_ca)
@@ -376,7 +383,7 @@ pkgs.runCommand "secrethub-agent-module-check" {
       '/bin/secrethub_agent start', "/bin/secrethub_agent eval '" + probe + "'")
   result = subprocess.run(["${pkgs.bash}/bin/bash", "-eu", "-c", user_start],
                           env=user_env, text=True, capture_output=True)
-  assert result.returncode == 0, result.stdout + result.stderr
+  assert result.returncode == 0, "packaged Agent preflight failed"
   reports = [json.loads(line) for line in result.stdout.splitlines() if line.startswith('{')]
   assert reports and reports[-1]["passed"] and reports[-1]["checks"]["bundle_directory"], result.stdout
   print("User Agent packaged preflight passed")
@@ -420,7 +427,7 @@ pkgs.runCommand "secrethub-agent-module-check" {
       Path(env["RELEASE_TMP"]).mkdir(mode=0o700, exist_ok=True)
       result = subprocess.run(["${pkgs.bash}/bin/bash", "-eu", os.environ[script]],
                               cwd=env["RELEASE_TMP"], env=env, text=True, capture_output=True, timeout=180)
-      assert result.returncode == expected, result.stdout + result.stderr
+      assert result.returncode == expected, "unexpected Core release exit status"
       return result.stdout
 
   def preflight(passed):

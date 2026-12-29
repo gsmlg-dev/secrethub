@@ -89,3 +89,36 @@ jobs:
 
       - name: Enroll a real Agent and qualify host consumers across two NixOS VMs
         run: nix build --no-write-lock-file --no-link -L .#checks.x86_64-linux.host-keyring-live
+
+      - name: Build and boot the Nix OCI release launchers
+        run: |
+          set -euo pipefail
+          version=$(nix eval --no-write-lock-file --raw .#packages.x86_64-linux.secrethub-core.version)
+          for role in core agent; do
+            archive=$(nix build --no-write-lock-file --no-link --print-out-paths ".#docker-$role")
+            docker load -i "$archive"
+          done
+
+          # Keep both probes offline. These inputs belong only to this job.
+          SECRET_KEY_BASE="$(openssl rand -hex 48)"
+          AUDIT_HMAC_KEY="$(openssl rand -base64 32)"
+          export SECRET_KEY_BASE AUDIT_HMAC_KEY
+          docker run --rm --network none -e SECRET_KEY_BASE -e AUDIT_HMAC_KEY \
+            -e AUDIT_HMAC_KEY_ID=ci -e SECRET_HUB_CLUSTER_NODE_ID=ci-oci \
+            -e SECRET_HUB_MANAGEMENT_ORIGIN=https://admin.example.test \
+            -e DATABASE_URL=postgresql://secrethub@localhost/fixture \
+            "secrethub-core:$version" eval '
+              true = File.exists?(Application.app_dir(:secrethub_core, "priv/repo/migrations"))
+              File.write!("/app/tmp/probe", "")
+              "none" = System.fetch_env!("RELEASE_DISTRIBUTION")
+            '
+
+          key="$RUNNER_TEMP/oci-agent-key"
+          trap 'rm -f "$key" "$key.pub"' EXIT
+          ssh-keygen -q -t ecdsa -b 256 -m PEM -N "" -f "$key"
+          chmod 0440 "$key"
+          docker run --rm --network none --group-add "$(id -g)" \
+            --mount "type=bind,src=$key,dst=/run/agent-key,readonly" \
+            -e SECRET_HUB_AGENT_CORE_URL=https://core.example.test:4665 \
+            -e SECRET_HUB_AGENT_HOST_KEY_PATH=/run/agent-key \
+            "secrethub-agent:$version" eval 'SecretHub.Agent.Preflight.run()'
