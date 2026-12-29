@@ -94,7 +94,12 @@ defmodule SecretHub.Web.AdminDashboardLive do
         </:title>
         <p :if={is_nil(@agents)}>Connection registry unavailable</p>
         <p :if={@agents == []}>No connected Agents on this Core.</p>
-        <.data_grid_frame :if={@agents not in [nil, []]} id="connected-agents-grid" label="Connected agents" pinned_actions>
+        <.data_grid_frame
+          :if={@agents not in [nil, []]}
+          id="connected-agents-grid"
+          label="Connected agents"
+          pinned_actions
+        >
           <table class="table table-hover w-full">
             <thead>
               <tr>

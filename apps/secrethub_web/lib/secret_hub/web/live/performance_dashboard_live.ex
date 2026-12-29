@@ -32,7 +32,11 @@ defmodule SecretHub.Web.PerformanceDashboardLive do
           <h2 class="text-2xl font-bold">Performance Dashboard</h2>
           <p class="text-sm text-on-surface-variant">This Core node · {@metrics.measured_at}</p>
         </div>
-        <button class="btn btn-secondary" phx-click="toggle_refresh" aria-pressed={to_string(@auto_refresh)}>
+        <button
+          class="btn btn-secondary"
+          phx-click="toggle_refresh"
+          aria-pressed={to_string(@auto_refresh)}
+        >
           {if @auto_refresh, do: "Pause refresh", else: "Resume refresh"}
         </button>
       </div>

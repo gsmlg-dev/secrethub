@@ -51,7 +51,26 @@ defmodule SecretHub.Web.AgentControllerTest do
     end
   end
 
-  defp management_post(path) do
+  test "audit rows and exports respect typed filters and reject invalid dates", %{id: id} do
+    assert {:ok, _} = Agents.suspend_agent(id)
+    assert {:ok, _} = Agents.revoke_agent(id)
+
+    path = "/admin/api/dashboard/audit"
+    params = %{"event_type" => "auth.agent_revoked", "agent_id" => id}
+
+    assert %{"data" => [%{"agent_id" => ^id, "event_type" => "auth.agent_revoked"}]} =
+             build_conn() |> get(path, params) |> json_response(200)
+
+    csv = management_post("/admin/api/export/audit", params) |> response(200)
+    assert csv =~ "auth.agent_revoked"
+    refute csv =~ "auth.agent_suspended"
+
+    assert %{"error" => "invalid_audit_filter"} =
+             management_post("/admin/api/export/audit", %{"from" => "invalid"})
+             |> json_response(400)
+  end
+
+  defp management_post(path, params \\ %{}) do
     csrf_conn = get(build_conn(), "/v1/sys/csrf-token")
     csrf_token = json_response(csrf_conn, 200)["csrf_token"]
 
@@ -59,6 +78,6 @@ defmodule SecretHub.Web.AgentControllerTest do
     |> recycle()
     |> put_private(:plug_skip_csrf_protection, false)
     |> put_req_header("x-csrf-token", csrf_token)
-    |> post(path, %{})
+    |> post(path, params)
   end
 end

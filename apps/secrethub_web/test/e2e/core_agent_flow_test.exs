@@ -245,6 +245,45 @@ defmodule SecretHub.E2E.CoreAgentFlowTest do
     Process.flag(:trap_exit, false)
   end
 
+  test "operator disconnect allows rejoin but revocation blocks the same certificate" do
+    previous = Process.flag(:trap_exit, true)
+
+    try do
+      %{certificate: cert, cert_der: der, enrollment: enrollment} =
+        issue_valid_agent_certificate!()
+
+      id = enrollment.agent_id
+      first = monitor_trusted_channel(der, id)
+      assert {:ok, :requested} = Agents.request_disconnect(id)
+      assert_receive {:DOWN, ^first, :process, _, _}, 5_000
+      refute ConnectionManager.connected?(id)
+      assert Agents.get_agent(id).status == :disconnected
+      refute Repo.get!(Certificate, cert.id).revoked
+
+      second = monitor_trusted_channel(der, id)
+      assert :ok = Agents.authorize_runtime(id, cert.id)
+      assert {:ok, %{status: :revoked}} = Agents.revoke_agent(id, "management")
+      assert_receive {:DOWN, ^second, :process, _, _}, 5_000
+      refute ConnectionManager.connected?(id)
+      assert Agents.get_agent(id).status == :revoked
+      assert Repo.get!(Certificate, cert.id).revoked
+      assert {:error, _} = Agents.authorize_runtime(id, cert.id)
+      assert {:error, :revoked} = SecretHub.Core.PKI.Verifier.verify_agent_certificate(der)
+    after
+      Process.flag(:trap_exit, previous)
+    end
+  end
+
+  defp monitor_trusted_channel(der, id) do
+    socket = trusted_agent_socket(der)
+
+    assert {:ok, %{agent_id: ^id}, _} =
+             subscribe_and_join(socket, AgentRuntimeChannel, "agent:runtime", %{})
+
+    assert {:ok, %{socket_pid: pid}} = ConnectionManager.get_connection(id)
+    Process.monitor(pid)
+  end
+
   # ─── Scenario 6: Trusted Runtime Data Transfer ─────────────
 
   test "S6: trusted runtime transfers secret data over mTLS channel" do

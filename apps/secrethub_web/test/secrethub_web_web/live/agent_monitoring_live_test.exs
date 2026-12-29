@@ -3,8 +3,9 @@ defmodule SecretHub.Web.AgentMonitoringLiveTest do
 
   import Phoenix.LiveViewTest
 
-  alias SecretHub.Core.{Agents, Audit}
+  alias SecretHub.Core.{Agents, Audit, Repo}
   alias SecretHub.Core.Agents.ConnectionManager
+  alias SecretHub.Shared.Schemas.Lease
 
   setup %{conn: conn} do
     conn = init_test_session(conn, %{admin_id: "test-admin"})
@@ -82,6 +83,49 @@ defmodule SecretHub.Web.AgentMonitoringLiveTest do
 
     assert [%{agent_id: ^id}] =
              Audit.search_logs(%{agent_id: id, event_type: "auth.agent_revoked"})
+  end
+
+  test "the dashboard follows channel registration independently of the stored Agent", %{
+    conn: conn
+  } do
+    unless Process.whereis(ConnectionManager), do: start_supervised!(ConnectionManager)
+    id = "dash-" <> Ecto.UUID.generate()
+    {:ok, _} = Agents.register_agent(%{agent_id: id, name: "Dashboard agent"})
+    {:ok, view, _} = live(conn, "/admin/dashboard")
+    refute has_element?(view, "#connected-agents-grid", "Dashboard agent")
+
+    :ok = ConnectionManager.register_connection(id, "serial", self(), %{})
+    send(view.pid, :refresh_dashboard)
+    assert has_element?(view, "#connected-agents-grid", "Dashboard agent")
+
+    :ok = ConnectionManager.unregister_connection(id)
+    send(view.pid, :refresh_dashboard)
+    refute has_element?(view, "#connected-agents-grid", "Dashboard agent")
+  end
+
+  test "lease dashboard projects only active lease metadata", %{conn: conn} do
+    now = DateTime.utc_now() |> DateTime.truncate(:second)
+
+    [active, expired, revoked] =
+      for {seconds, revoked?} <- [{600, false}, {-60, false}, {300, true}] do
+        Repo.insert!(%Lease{
+          agent_id: "lease-dashboard",
+          lease_id: Ecto.UUID.generate(),
+          secret_id: "fixture",
+          issued_at: DateTime.add(now, -120),
+          expires_at: DateTime.add(now, seconds),
+          ttl_seconds: seconds + 120,
+          revoked: revoked?,
+          credentials: %{"fixture" => "lease-private-field"},
+          engine_type: "postgresql"
+        })
+      end
+
+    {:ok, _view, html} = live(conn, "/admin/leases/dashboard")
+    assert html =~ active.lease_id
+    refute html =~ expired.lease_id
+    refute html =~ revoked.lease_id
+    refute html =~ "lease-private-field"
   end
 
   test "list disconnect is available only for a registered live channel", %{conn: conn} do

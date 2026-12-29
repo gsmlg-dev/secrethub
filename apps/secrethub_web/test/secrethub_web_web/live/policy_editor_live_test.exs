@@ -5,6 +5,7 @@ defmodule SecretHub.Web.PolicyEditorLiveTest do
 
   alias SecretHub.Core.{
     Agents,
+    Apps,
     AuthorizationVersions,
     Policies,
     PolicyTemplates,
@@ -57,6 +58,23 @@ defmodule SecretHub.Web.PolicyEditorLiveTest do
     refute policy.bindings_detached
     assert :ok == authorize(a, "dev.example")
     assert {:error, :permission_denied} == authorize(b, "dev.example")
+  end
+
+  test "an application grant does not authorize its Agent or a sibling application", %{conn: conn} do
+    "agent:" <> id = agent = register_agent()
+    {:ok, %{app: app}} = Apps.register_app(%{name: unique_name(), agent_id: id})
+    {:ok, %{app: sibling}} = Apps.register_app(%{name: unique_name(), agent_id: id})
+    subject = "application:" <> app.id
+    name = unique_name()
+    {:ok, view, _} = live(conn, "/admin/policies/new?template=dev_environment")
+
+    submit(view, %{"name" => name, "entity_bindings" => [subject]})
+    assert_redirect(view, "/admin/policies")
+    assert {:ok, %{entity_bindings: [^subject]}} = Policies.get_policy_by_name(name)
+    assert :ok = authorize(subject, "dev.example")
+    assert {:error, :permission_denied} = authorize(agent, "dev.example")
+    assert {:error, :permission_denied} = authorize("application:" <> sibling.id, "dev.example")
+    assert {:error, :application_in_use} = Apps.delete_app(app.id)
   end
 
   test "removal requires explicit detachment and rebind never implies global", %{conn: conn} do

@@ -25,7 +25,9 @@ defmodule SecretHub.Web.LeaseDashboardLive do
     ~H"""
     <div class="space-y-6">
       <h2 class="text-2xl font-bold">Lease Dashboard</h2>
-      <p :if={!LaunchProfile.enabled?(:dynamic_secrets)}>Dynamic secrets are disabled for this profile.</p>
+      <p :if={!LaunchProfile.enabled?(:dynamic_secrets)}>
+        Dynamic secrets are disabled for this profile.
+      </p>
       <p :if={is_nil(@inventory)} role="status">Lease records unavailable</p>
       <div :if={@inventory} class="space-y-6">
         <.dm_card>
