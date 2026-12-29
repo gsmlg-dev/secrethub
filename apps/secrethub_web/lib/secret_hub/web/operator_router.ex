@@ -236,7 +236,7 @@ defmodule SecretHub.Web.OperatorRouter do
   defp read(:bootstrap, conn, %Device{} = d, c), do: OperatorTransactions.bootstrap(conn, c, d)
 
   defp read(:status, conn, %Device{} = d, c) do
-    s = SealState.operator_status()
+    s = SealState.operator_status(d.id)
     active = c.vault_enabled and s.node_ref == c.node_ref and "vault.contribute" in d.capabilities
 
     data =
@@ -247,7 +247,23 @@ defmodule SecretHub.Web.OperatorRouter do
       |> Map.merge(Map.take(c, [:environment_id, :node_ref, :vault_ref]))
       |> Map.put(:share_generation, if(active, do: s.share_generation))
 
-    {:ok, conn, data}
+    # V1 parsers require an exact key set. Opt in only on a managed status
+    # read. No query parameter or header can select a different device.
+    case get_req_header(conn, "x-secrethub-status") do
+      ["2"] ->
+        {:ok, conn,
+         Map.merge(data, %{
+           contributed:
+             active and is_binary(s.share_generation) and s.progress > 0 and s.contributed,
+           certificate_expires_at: DateTime.to_iso8601(d.not_after)
+         })}
+
+      [] ->
+        {:ok, conn, data}
+
+      _ ->
+        {:error, :invalid_request}
+    end
   end
 
   defp read(action, conn, d, c) do

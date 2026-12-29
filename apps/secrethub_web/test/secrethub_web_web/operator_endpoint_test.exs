@@ -109,6 +109,11 @@ defmodule SecretHub.Web.OperatorEndpointTest do
              "server_time" => time
            }
 
+    opted =
+      request(ctx, @status) |> put_req_header("x-secrethub-status", "2") |> dispatch_operator()
+
+    legacy = json_response(opted, 200)["data"]
+    assert Map.delete(legacy, "server_time") == Map.delete(data, "server_time")
     assert Audit.get_last_audit_entry().event_type == "operator.status"
   end
 

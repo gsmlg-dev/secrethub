@@ -1,6 +1,6 @@
 defmodule SecretHub.Core.Operator.Security do
   @moduledoc """
-  Read-only inventory and operator change timeline. Select public columns in
+  Inventory projections and operator change timeline. Select public columns in
   SQL. Never load private key material, full audit details or pending proofs.
   """
   import Ecto.Query
@@ -11,8 +11,8 @@ defmodule SecretHub.Core.Operator.Security do
 
   @events ~w(operator.registered operator.activated operator.revoked operator.contribution operator.push.bind operator.push.unbind
     operator.agent.approve operator.agent.reject operator.cli.approve operator.cli.reject
-    operator.cli.revoke operator.ssh.approve operator.ssh.retire)
-  @device_fields ~w(id label state not_before not_after issuer_sha256 leaf_sha256 capabilities)a
+    operator.cli.revoke operator.ssh.approve operator.ssh.retire operator.device.revoke)
+  @device_fields ~w(id label state environment_id device_version not_before not_after issuer_sha256 leaf_sha256 capabilities)a
   @ca_fields ~w(id common_name cert_type fingerprint canonical_fingerprint valid_from valid_until revoked)a
 
   def list(section, cursor, limit, env) do
@@ -85,15 +85,17 @@ defmodule SecretHub.Core.Operator.Security do
       id: d.id,
       title: d.label,
       state: d.state,
-      actions: [],
+      binding: Map.take(d, [:id, :environment_id, :device_version]),
+      expires_at: nil,
+      last_status: ["Last status check", iso(last)],
+      actions: if(d.state == "active", do: ["device.revoke"], else: []),
       facts: [
         ["Device ID", d.id],
         ["Permissions", Enum.join(d.capabilities, ", ")],
         ["Client certificate", d.leaf_sha256],
         ["Client issuer", d.issuer_sha256],
         ["Valid from", iso(d.not_before)],
-        ["Expires", iso(d.not_after)],
-        ["Last status check", iso(last)]
+        ["Expires", iso(d.not_after)]
       ]
     }
   end

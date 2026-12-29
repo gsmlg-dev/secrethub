@@ -47,7 +47,9 @@ the actual status again after any restart or authority change.
 
 1. On Web Admin open `/admin/operator-devices`. Create an invitation. The same
    15-minute window covers proof, certificate issuance, registration and activation.
-   Send the exact public JSON to the phone. Compare the environment, origin,
+   Scan the locally rendered QR code or download the public invitation JSON.
+   Both carry exactly the same bytes as the text box. Do not reformat the JSON
+   or append a newline. Compare the environment, origin,
    eight-character code and full root fingerprint independently.
 2. On the phone generate separate P-256 transport (Kt) and approval (Ka) keys.
    Enter a device label and authorize the public request. Return that request to
@@ -59,7 +61,8 @@ the actual status again after any restart or authority change.
    Return the public leaf PEM or Base64 DER. Never upload the issuing key.
 4. Register the device. Leave the grant unchecked for status only. Enable the
    additional contribution permission only when required. Return the public
-   registration response to the phone together with the public server root.
+   registration response (download or exact JSON) to the phone together with
+   the public server root. Keep the CA private key offline.
 5. Verify identity and permissions on the phone, then activate with a fresh Ka
    signature over the server challenge. Until activation the device can bootstrap
    and complete its activation flow only. Cancel unused invitations. Revoke an
@@ -81,10 +84,18 @@ The legacy file registry still allows only the first two reads.
 | Method and resource | Contract |
 | --- | --- |
 | GET `bootstrap` | Returns device state, identity, grants and a five-minute CSRF token with a secure host-only session cookie for managed devices. |
-| GET `status` | Returns current Vault status. Managed devices receive epoch and revision. Only eligible contributors receive the current generation. |
+| GET `status` | Returns current Vault status. Managed devices receive epoch and revision. Only eligible contributors receive the current generation. Send `X-SecretHub-Status: 2` for two additional fields on managed devices. |
 | POST `challenges` | Requires cookie and `X-CSRF-Token`. Creates a device-scoped operation with a new client UUID and a challenge valid for at most 90 seconds. |
 | POST `decisions` | Requires the same protection and compact ES256 JWS over the exact issued segments. Revalidates device, target and current intent. |
 | GET `operations/{client_operation_id}` | Retrieves only the calling device's receipt. This is the recovery path for a lost response. |
+
+The opt-in status response adds `certificate_expires_at` (the registered client
+leaf's expiry in UTC) and `contributed` (a boolean for the authenticated device
+in this exact Vault epoch). Read both from the response data object. The
+original status shape is unchanged without the header and for file devices.
+On older servers these fields can be absent. Treat missing values as unknown.
+When contributed, wait for other holders and keep local share maintenance
+available. Core still enforces duplicate-device and duplicate-coordinate checks.
 
 Each accepted contribution must still pass the serialized SealState checks.
 Core rechecks the device under lock before committing the receipt and audit.
@@ -125,7 +136,7 @@ MIX_ENV=test mix test apps/secrethub_web/test/secrethub_web_web/operator_*_test.
 MIX_ENV=test python3 scripts/test_operator_mtls.py
 ```
 
-The script uses two simulated devices with real mTLS, Caddy, Bandit, Core and
+The script uses two simulated holders and a temporary peer with real mTLS, Caddy, Bandit, Core and
 PostgreSQL. It mixes their contributions with a call to the existing Web-domain
 unseal function in a disposable 3-of-5 Vault. It also checks revocation over an
 existing connection. Verify the [physical device matrix](https://github.com/gsmlg-app/secrethub/blob/main/app_plugin/operator_security/README.md#verification-gates)

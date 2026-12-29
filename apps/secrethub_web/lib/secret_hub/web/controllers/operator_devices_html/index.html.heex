@@ -20,6 +20,17 @@
         Verification code <strong>{@result.invite.code}</strong>
         · expires {@result.invite.expires_at}
       </p>
+      <p>Scan this invitation in SecretHub. Verify the code and server root separately.</p>
+      <img
+        src={invitation_qr(@result.invite.source)}
+        width="320"
+        height="320"
+        class="max-w-full"
+        alt="Public pairing invitation QR code"
+      />
+      <a class="link" download="secrethub-invitation.json" href={download_json(@result.invite.source)}>
+        Download invitation JSON
+      </a>
       <textarea class="textarea w-full" rows="5" readonly aria-label="Public invitation">{@result.invite.source}</textarea>
       <.form for={%{}} action="/admin/operator-devices" method="post">
         <input type="hidden" name="pair_id" value={@result.invite.pair_id} />
@@ -78,7 +89,7 @@
       <fieldset :if={@config_info[:authorizations]} class="space-y-2">
         <legend class="font-semibold">Optional access management permissions</legend>
         <p>
-          Select read permissions first. Approvals require the inbox. Revocation and retirement require access history.
+          Select read permissions first. Approvals require the inbox. CLI revocation and SSH retirement require access history.
           Changes to an existing device require revocation and fresh enrollment.
         </p>
         <label
@@ -92,6 +103,7 @@
               {"ssh.approve", "Activate pending SSH identities"},
               {"ssh.retire", "Retire active SSH identities"},
               {"device.read", "View managed devices and client certificate fingerprints"},
+              {"device.revoke", "Block other active devices. Requires device read access. Revoke certificates separately."},
               {"pki.read", "View business root and intermediate CA metadata"},
               {"audit.read", "View operator changes and device IDs"}
             ]
@@ -111,6 +123,9 @@
   <section :if={@result[:response]}>
     <h2 class="text-xl font-semibold">4. Return this public response to the phone</h2>
     <p>Activation requires the phone’s biometric confirmation before the invitation expires.</p>
+    <a class="link" download="secrethub-registration.json" href={download_json(@result.response)}>
+      Download registration JSON
+    </a>
     <textarea class="textarea w-full" rows="7" readonly aria-label="Public device response">{@result.response}</textarea>
   </section>
   <section class="space-y-3">

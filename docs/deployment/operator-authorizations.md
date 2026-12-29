@@ -34,6 +34,7 @@ Keep the Web Admin recovery path available. For opt-in reminders, see the
 | `ssh.approve` | Approve a pending SSH identity | `inbox.read` |
 | `ssh.retire` | Retire an approved SSH identity | `access.read` |
 | `device.read` | Managed devices, certificate fingerprints, validity and last bootstrap or status check | — |
+| `device.revoke` | Sign revocation of another active managed device in this environment | `device.read` |
 | `pki.read` | Business root and intermediate CA metadata | — |
 | `audit.read` | Operator device changes, contributions and signed business decisions | — |
 
@@ -54,7 +55,7 @@ not full database rows. Unsafe, incomplete or oversized previews require Web Adm
 
 Use GET `devices`, `certificates` and `audit` for the three independent
 security views. Use `?cursor=` for subsequent pages and append `/{id}`
-without a query to fetch one item. These resources have no actions.
+without a query to fetch one item. Certificates and audits are read-only.
 Device and audit rows are scoped to the current environment. Certificate
 records are the shared business CAs, excluding client and client-auth CA
 records. The audit timeline shows recorded changes in descending sequence
@@ -73,6 +74,28 @@ operation and options including the selected CLI role revision. State changes,
 resets or a new seal epoch invalidate an outstanding review. Refresh and
 review again. If a reply is lost, GET `operations/{client_operation_id}` from
 the original device. Never automatically resubmit a decision.
+
+## Blocking another phone
+
+Grant `device.revoke` only to an updated, trusted manager. Device inventory
+alone remains read-only. After checking the peer ID and client fingerprint, sign
+`device.revoke` with target kind `device`, the target UUID, its displayed revision,
+empty options and no role. The result is `revoked`. The actor must remain active
+and distinct from the target, so a phone cannot remove the last active manager.
+Read-only records include the last status check. Actionable peer records omit
+it so a polling phone cannot invalidate the review. Signed previews still match
+the entire displayed record, including the permissions and certificate dates.
+Both devices are locked in UUID order, and an intervening revocation, change of
+version or stale preview invalidates a new decision. Exact retries by the current
+manager return the original receipt. Push removal, the version increment and
+the linked `operator.device.revoke` (actor) and `operator.revoked` (target)
+audit records commit with that receipt under the same correlation ID.
+
+Use Web Admin for self-removal, pending registrations, a sealed Vault or loss of
+all managers. Revoke the leaf at the issuer separately. Removing the registration
+does not erase remote data or retract an accepted share. Review the recovery
+plan before rotating any exposed shares. To roll back, retire upgraded registrations
+before installing clients that reject unknown capabilities.
 
 ## CLI scope and rollback
 

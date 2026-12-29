@@ -549,7 +549,7 @@ def enroll(d, admin, name, pair, root_hash):
     grants = (
         [
             "inbox.read", "access.read", "cli.decide", "cli.revoke",
-            "device.read", "pki.read", "audit.read", "push.self",
+            "device.read", "device.revoke", "pki.read", "audit.read", "push.self",
         ]
         if name == "mobile-a"
         else []
@@ -1113,7 +1113,15 @@ def run(d, directory, env, cli):
             )
             op = confirm(mobile_a, challenge(mobile_a, first), "contributed")
             assert request(mobile_b[0], api + "/operations/" + op, 404) == "not_found"
-            assert request(c, api + "/status")[0]["progress"] == 1
+            assert "contributed" not in initial and "certificate_expires_at" not in initial
+            header = {"X-SecretHub-Status": "2"}
+            ours = request(c, api + "/status", headers=header)[0]
+            other = request(mobile_b[0], api + "/status", headers=header)[0]
+            assert ours["progress"] == other["progress"] == 1
+            assert ours["epoch"] == other["epoch"] == initial["epoch"]
+            assert ours["contributed"] is True and other["contributed"] is False
+            assert datetime.datetime.fromisoformat(ours["certificate_expires_at"]) == a[1].not_valid_after_utc
+            print("PASS: opt-in status, leaf expiry and epoch membership through Caddy", flush=True)
             confirm(
                 mobile_a, challenge(mobile_a, last), "already_contributed", "rejected"
             )
@@ -1148,6 +1156,15 @@ def run(d, directory, env, cli):
                 assert request(mobile_b[0], api + "/" + section, 403) == "forbidden"
             print("PASS: scoped device, CA and audit views through Caddy", flush=True)
             assert request(mobile_b[0], api + "/push", 403) == "forbidden"
+            assert request(c, api + "/status", headers=header)[0]["contributed"] is False
+
+            lost = enroll(d, admin, "lost", cert(d, "lost", client_root), root_hash)
+            confirm(lost, challenge(lost), "activated")
+            row = request(c, api + "/devices/" + lost[2]["device_id"])[0]
+            assert ["Client certificate", lost[2]["leaf_sha256"]] in row["facts"]
+            access_decision(mobile_a, row, "device.revoke", "revoked")
+            assert request(lost[0], api + "/status", 403) == "forbidden"
+            print("PASS: signed peer removal, receipt retry and same-session denial", flush=True)
             # The complete scenario spans more than one device quota window.
             # Keep the production limits and start CLI login after this pause.
             time.sleep(61)

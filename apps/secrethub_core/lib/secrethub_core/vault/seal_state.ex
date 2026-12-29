@@ -65,7 +65,11 @@ defmodule SecretHub.Core.Vault.SealState do
   Internal, single-node view. Only expose share_generation to authorized
   contributors. Ordinary status/0 intentionally does not include these fields.
   """
-  def operator_status, do: GenServer.call(__MODULE__, :operator_status)
+  def operator_status, do: operator_status(nil)
+
+  @doc "Read one device’s membership in the same snapshot as the current epoch."
+  def operator_status(device_id) when is_binary(device_id) or is_nil(device_id),
+    do: GenServer.call(__MODULE__, {:operator_status, device_id})
 
   @doc """
   Apply an already authenticated and durably accepted single-use operation.
@@ -168,7 +172,7 @@ defmodule SecretHub.Core.Vault.SealState do
   @impl true
   def handle_call(:status, _from, state), do: {:reply, public_status(state), state}
 
-  def handle_call(:operator_status, _from, state) do
+  def handle_call({:operator_status, device_id}, _from, state) do
     view =
       Map.merge(public_status(state), %{
         node_ref: state.operator_node_ref,
@@ -176,6 +180,13 @@ defmodule SecretHub.Core.Vault.SealState do
         revision: state.operator_revision,
         share_generation: share_generation(state)
       })
+
+    view =
+      if device_id do
+        Map.put(view, :contributed, MapSet.member?(state.operator_devices, device_id))
+      else
+        view
+      end
 
     {:reply, view, state}
   end
