@@ -111,8 +111,16 @@ defmodule SecretHub.Core.Audit do
 
   @max_retries 10
   defp do_log_event(event_attrs, retry_count, signing_key) do
-    # Get the last log entry to build the chain
-    last_entry = get_last_audit_entry()
+    # Only the head position and digest are needed while the append lock
+    # is held. Avoid loading or decoding the previous event's entire envelope.
+    last_entry =
+      Repo.one(
+        from(a in AuditLog,
+          order_by: [desc: a.sequence_number],
+          limit: 1,
+          select: %{sequence_number: a.sequence_number, current_hash: a.current_hash}
+        )
+      )
 
     # Generate sequence number and hash chain
     sequence_number = if last_entry, do: last_entry.sequence_number + 1, else: 1
@@ -498,7 +506,8 @@ defmodule SecretHub.Core.Audit do
   defp acquire_append_lock! do
     Repo.query!(
       "SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))",
-      [@append_lock_name]
+      [@append_lock_name],
+      telemetry_options: [qualification: :append_lock]
     )
 
     :ok

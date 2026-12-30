@@ -11,6 +11,8 @@ defmodule SecretHub.Qualification.Audit do
   @samples 100
   @batch 10
   @actor "qualification-history"
+  @pool_size 4
+  @measurement {__MODULE__, :append}
 
   def run do
     # Fail before starting a database pool when configuration is ambiguous.
@@ -32,6 +34,8 @@ defmodule SecretHub.Qualification.Audit do
     nil = config[:url]
     count = input("SH_AUDIT_ROWS", "10000", 1000..1_000_000)
     retention = input("SH_AUDIT_RETENTION_ROWS", "100", 10..10_000)
+    writers = input("SH_AUDIT_WRITERS", "1", 1..8)
+    contention_rows = input("SH_AUDIT_CONTENTION_ROWS", "100", 10..1000)
     0 = rem(retention, @batch)
 
     Application.put_env(:secrethub_core, :audit_hmac_key_id, "qualification")
@@ -45,7 +49,16 @@ defmodule SecretHub.Qualification.Audit do
       %{rows: [["secrethub_test", "secrethub"]]} =
         Postgrex.query!(admin, "SELECT current_database(), current_user", [])
 
-      isolated(admin, fn -> benchmark(count, retention) end)
+      result = isolated(admin, fn -> benchmark(count, retention) end)
+
+      if writers == 1 do
+        result
+      else
+        # Keep contention writes and their instrumentation outside all
+        # capacity, retention, search and signature timing measurements.
+        diagnostic = isolated(admin, fn -> contention(writers, contention_rows) end)
+        Map.put(result, :contention, diagnostic)
+      end
     after
       GenServer.stop(admin)
     end
@@ -71,7 +84,7 @@ defmodule SecretHub.Qualification.Audit do
         Repo.start_link(
           database: database,
           pool: DBConnection.ConnectionPool,
-          pool_size: 4,
+          pool_size: @pool_size,
           log: false
         )
 
@@ -97,8 +110,11 @@ defmodule SecretHub.Qualification.Audit do
 
   defp benchmark(count, retention) do
     %{rows: [[version]]} = Repo.query!("SHOW server_version_num")
+    initial_size = storage()
     {append_us, oldest} = :timer.tc(fn -> append(count) end)
+    after_append = storage()
     {access_us, request_id} = :timer.tc(fn -> observe(retention) end)
+    after_access = storage()
     initial = count + retention
     ^initial = Repo.aggregate(AuditLog, :count)
     Repo.query!("ANALYZE audit_logs")
@@ -111,7 +127,9 @@ defmodule SecretHub.Qualification.Audit do
     old = DateTime.add(DateTime.utc_now(), -40, :day)
     {^retention, _} = Repo.update_all(Request, set: [last_received_at: old])
     batches = div(retention, @batch)
+    before_prune = storage()
     {prune_us, :ok} = :timer.tc(fn -> Enum.each(1..batches, fn _ -> prune() end) end)
+    after_prune = storage()
     {:ok, %{observations: 0, requests: 0}} = AccessAudit.prune(enabled: true)
     {:error, :raw_expired} = AccessAudit.timeline("core", request_id)
     0 = Repo.aggregate(Observation, :count)
@@ -121,7 +139,7 @@ defmodule SecretHub.Qualification.Audit do
     ^final = Repo.aggregate(AuditLog, :count)
     true = Audit.get_last_audit_entry().sequence_number == initial + batches
     after_us = verify()
-    {expiry_us, :ok} = expire_aggregates(retention, batches)
+    {expiry_us, expiry_growth} = expire_aggregates(retention, batches)
     0 = Repo.aggregate(Request, :count)
     {:error, :raw_expired} = AccessAudit.timeline("core", request_id)
     true = Repo.aggregate(AuditLog, :count) == final + batches
@@ -130,6 +148,13 @@ defmodule SecretHub.Qualification.Audit do
     %{
       postgres_version: version,
       database_bytes_before_prune: bytes,
+      storage: %{
+        initial_database_bytes: initial_size.database_bytes,
+        append: growth(initial_size, after_append),
+        access_observations: growth(after_append, after_access),
+        prune: growth(before_prune, after_prune),
+        expire_aggregates: expiry_growth
+      },
       append: timing(count, append_us),
       access_observations: timing(retention, access_us),
       search: search,
@@ -144,21 +169,174 @@ defmodule SecretHub.Qualification.Audit do
     }
   end
 
+  # Measure allocated leaf relations. The partitioned parent has no rows.
+  # WAL insertion distance covers the whole disposable PostgreSQL cluster.
+  defp storage do
+    sql = """
+    SELECT pg_database_size(current_database()),
+           sum(pg_table_size(relid))::bigint, sum(pg_indexes_size(relid))::bigint,
+           pg_wal_lsn_diff(pg_current_wal_insert_lsn(), '0/0')::bigint
+    FROM pg_partition_tree('audit_logs') WHERE isleaf
+    """
+
+    %{rows: [[database, tables, indexes, wal]]} = Repo.query!(sql)
+
+    %{
+      database_bytes: database,
+      audit_table_bytes: tables,
+      audit_index_bytes: indexes,
+      cluster_wal_bytes: wal
+    }
+  end
+
+  defp growth(before, current) do
+    result = Map.new(current, fn {key, bytes} -> {key, bytes - Map.fetch!(before, key)} end)
+    true = result.cluster_wal_bytes > 0
+    result
+  end
+
   defp append(count) do
     Enum.reduce(1..count, nil, fn i, first ->
       actor = if i == 1, do: @actor, else: "qualification-#{rem(i, 100)}"
 
-      {:ok, %{sequence_number: ^i, signature_version: 2} = row} =
-        Audit.log_event(%{
-          event_type: "secret.accessed",
-          actor_type: "agent",
-          actor_id: actor,
-          event_data: %{"secret_path" => "qualification.synthetic"},
-          access_granted: true
-        })
+      %{sequence_number: ^i} = row = append_event(actor)
+
+      if rem(i, 100_000) == 0, do: IO.puts(:stderr, "Signed #{i} rows")
 
       first || row
     end)
+  end
+
+  defp append_event(actor) do
+    {:ok, %{signature_version: 2} = row} =
+      Audit.log_event(%{
+        event_type: "secret.accessed",
+        actor_type: "agent",
+        actor_id: actor,
+        event_data: %{"secret_path" => "qualification.synthetic"},
+        access_granted: true
+      })
+
+    row
+  end
+
+  defp contention(writers, per_writer) do
+    %{sequence_number: 1} = append_event("warmup")
+    event = Keyword.fetch!(Repo.config(), :telemetry_prefix) ++ [:query]
+    id = make_ref()
+    :ok = :telemetry.attach(id, event, &__MODULE__.on_query/4, nil)
+
+    try do
+      count = writers * per_writer
+      serial = burst(1, count, 1)
+      concurrent = burst(writers, per_writer, 1 + count)
+      expected = 1 + 2 * count
+      ^expected = Repo.aggregate(AuditLog, :count)
+
+      %{
+        pool_size: @pool_size,
+        serial: serial,
+        concurrent: concurrent,
+        verify: timing(expected, verify())
+      }
+    after
+      :telemetry.detach(id)
+    end
+  end
+
+  # Ecto emits these events synchronously on the caller. Save numbers only,
+  # scoped to one measured transaction. Never retain SQL parameters or results.
+  def on_query(_event, measurements, metadata, _config) do
+    case Process.get(@measurement) do
+      nil ->
+        :ok
+
+      {locks, queue} ->
+        locks =
+          if metadata.options[:qualification] == :append_lock or
+               metadata.query == "SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))" do
+            [measurements.query_time | locks]
+          else
+            locks
+          end
+
+        Process.put(@measurement, {locks, queue + Map.get(measurements, :queue_time, 0)})
+    end
+  end
+
+  defp burst(writers, per_writer, offset) do
+    owner = self()
+    ref = make_ref()
+    {:ok, supervisor} = Task.Supervisor.start_link()
+
+    try do
+      tasks =
+        for _ <- 1..writers do
+          Task.Supervisor.async_nolink(supervisor, fn ->
+            send(owner, {ref, self()})
+
+            receive do
+              ^ref -> for _ <- 1..per_writer, do: timed_append()
+            after
+              15_000 -> raise "Writer barrier timed out"
+            end
+          end)
+        end
+
+      Enum.each(tasks, fn %{pid: pid} ->
+        receive do
+          {^ref, ^pid} -> :ok
+        after
+          10_000 -> raise "Writer did not start"
+        end
+      end)
+
+      {us, results} =
+        :timer.tc(fn ->
+          Enum.each(tasks, &send(&1.pid, ref))
+          Task.await_many(tasks, :timer.minutes(10))
+        end)
+
+      rows = List.flatten(results)
+      count = writers * per_writer
+      expected = Enum.to_list((offset + 1)..(offset + count))
+      ^expected = Enum.sort(Enum.map(rows, & &1.sequence))
+
+      Map.merge(timing(count, us), %{
+        writers: writers,
+        append: distribution(Enum.map(rows, & &1.append)),
+        advisory_call: distribution(Enum.map(rows, & &1.lock)),
+        pool_queue: distribution(Enum.map(rows, & &1.queue))
+      })
+    after
+      Supervisor.stop(supervisor)
+    end
+  end
+
+  defp timed_append do
+    Process.put(@measurement, {[], 0})
+    {us, row} = :timer.tc(fn -> append_event("qualification-writer") end)
+    {[lock], queue} = Process.delete(@measurement)
+
+    %{
+      sequence: row.sequence_number,
+      append: us,
+      lock: System.convert_time_unit(lock, :native, :microsecond),
+      queue: System.convert_time_unit(queue, :native, :microsecond)
+    }
+  end
+
+  defp distribution(samples) do
+    times = Enum.sort(samples)
+    count = length(times)
+
+    %{
+      p50_us: Enum.at(times, ceil(0.50 * count) - 1),
+      p95_us: Enum.at(times, ceil(0.95 * count) - 1),
+      p99_us: Enum.at(times, ceil(0.99 * count) - 1),
+      max_us: List.last(times),
+      total_us: Enum.sum(times)
+    }
   end
 
   defp observe(count) do
@@ -234,12 +412,17 @@ defmodule SecretHub.Qualification.Audit do
     old = DateTime.add(DateTime.utc_now(), -400, :day)
     {^retention, _} = Repo.update_all(Request, set: [last_received_at: old])
 
-    :timer.tc(fn ->
-      Enum.each(1..batches, fn _ ->
-        {:ok, %{observations: 0, checkpoints: 0, requests: @batch}} =
-          AccessAudit.prune(enabled: true, limit: @batch)
+    before_expiry = storage()
+
+    {us, :ok} =
+      :timer.tc(fn ->
+        Enum.each(1..batches, fn _ ->
+          {:ok, %{observations: 0, checkpoints: 0, requests: @batch}} =
+            AccessAudit.prune(enabled: true, limit: @batch)
+        end)
       end)
-    end)
+
+    {us, growth(before_expiry, storage())}
   end
 
   defp verify do

@@ -1,0 +1,85 @@
+name: Signed audit capacity
+
+on:
+  workflow_dispatch:
+    inputs:
+      rows:
+        description: 'Signed appends (1000 to 1000000)'
+        type: number
+        default: 1000000
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/audit-capacity.yml
+      - scripts/qualification/audit.exs
+
+permissions:
+  contents: read
+
+jobs:
+  capacity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: secrethub
+          POSTGRES_PASSWORD: secrethub_test_password
+          POSTGRES_DB: secrethub_test
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Elixir
+        uses: erlef/setup-beam@v1
+        with:
+          elixir-version: '1.18'
+          otp-version: '28'
+
+      - name: Cache dependencies
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            deps
+            _build
+          key: ${{ runner.os }}-mix-${{ hashFiles('**/mix.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-mix-
+
+      - name: Install dependencies
+        run: |
+          mix local.hex --force
+          mix local.rebar --force
+          mix deps.get
+
+      - name: Measure database growth, WAL, signed history and contention
+        env:
+          MIX_ENV: test
+          DATABASE_TEST_URL: postgresql://secrethub:secrethub_test_password@127.0.0.1:5432/secrethub_test
+          SH_AUDIT_ROWS: ${{ inputs.rows || 1000000 }}
+          SH_AUDIT_RETENTION_ROWS: '2000'
+          SH_AUDIT_WRITERS: '8'
+          SH_AUDIT_CONTENTION_ROWS: '200'
+        run: |
+          set -euo pipefail
+          mix compile
+          mix run --no-compile --no-start scripts/qualification/audit.exs | tee "$RUNNER_TEMP/benchmark.log"
+          tail -n 1 "$RUNNER_TEMP/benchmark.log" | python3 -m json.tool > "$RUNNER_TEMP/audit-capacity.json"
+
+      - name: Save aggregate measurements
+        uses: actions/upload-artifact@v4
+        with:
+          name: audit-capacity-${{ github.sha }}
+          path: ${{ runner.temp }}/audit-capacity.json
+          if-no-files-found: error
+          retention-days: 30
