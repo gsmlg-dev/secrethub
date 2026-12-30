@@ -8,7 +8,7 @@ defmodule SecretHub.Web.Prometheus do
   """
 
   alias SecretHub.Core.Agents.ConnectionManager
-  alias SecretHub.Core.{Health, OperationalMetrics}
+  alias SecretHub.Core.{CredentialTimings, Health, OperationalMetrics}
   alias SecretHub.Shared.Schemas.Certificate
   alias SecretHub.Web.AgentEndpoint
 
@@ -21,9 +21,23 @@ defmodule SecretHub.Web.Prometheus do
 
     [
       vm(),
+      credential_timings(),
       registry(),
       readiness(management, secrets),
       collectors(management, secrets)
+    ]
+  end
+
+  defp credential_timings do
+    samples = CredentialTimings.snapshot()
+
+    [
+      counter(:credential_calls_total, for({s, n, _, _} <- samples, do: {[stage: s], n})),
+      counter(
+        :credential_duration_microseconds_total,
+        for({s, _, us, _} <- samples, do: {[stage: s], us})
+      ),
+      counter(:credential_slow_calls_total, for({s, _, _, n} <- samples, do: {[stage: s], n}))
     ]
   end
 
@@ -164,13 +178,20 @@ defmodule SecretHub.Web.Prometheus do
   defp gauge(_, []), do: []
   defp gauge(name, value) when is_number(value), do: gauge(name, [{[], value}])
 
-  defp gauge(name, samples) do
+  defp gauge(name, samples), do: series(name, samples, "gauge")
+
+  defp counter(_, []), do: []
+  defp counter(name, samples), do: series(name, samples, "counter")
+
+  defp series(name, samples, kind) do
     metric = "secrethub_#{name}"
 
     [
       "# TYPE ",
       metric,
-      " gauge\n",
+      " ",
+      kind,
+      "\n",
       Enum.map(samples, fn {tags, value} when is_number(value) ->
         [metric, labels(tags), " ", to_string(value), "\n"]
       end)

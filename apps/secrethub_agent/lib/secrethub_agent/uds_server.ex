@@ -3,7 +3,7 @@ defmodule SecretHub.Agent.UDSServer do
   use GenServer
   alias SecretHub.Agent.AccessAudit.Journal
   alias SecretHub.Agent.{Cache, CertVerifier, Connection, IdentityStore, UDSAuth}
-  alias SecretHub.Agent.HostCredentials.{LocalAPI, Provider}
+  alias SecretHub.Agent.HostCredentials.{LocalAPI, Provider, Timings}
   alias SecretHub.Shared.AccessAudit.{Event, Telemetry}
 
   @frame_limit 65_536
@@ -44,12 +44,16 @@ defmodule SecretHub.Agent.UDSServer do
          :ok <- File.chmod(path, 0o600) do
       {agent_id, floor} = persisted_runtime(Keyword.get(opts, :state_dir))
       GenServer.cast(Connection, {:sync_uds_runtime, self()})
-      send(self(), :accept)
+      server = self()
+      acceptor = spawn_link(fn -> accept(listener, server) end)
 
       {:ok,
        %{
          socket_path: path,
          listener: listener,
+         acceptor: acceptor,
+         timings:
+           if(System.get_env("SECRET_HUB_AGENT_CREDENTIAL_TIMINGS") == "1", do: Timings.new()),
          agent_id: agent_id,
          minimum_uds_auth_version: floor,
          local_socket_read_capable: false,
@@ -87,11 +91,62 @@ defmodule SecretHub.Agent.UDSServer do
     {:reply, reply, state}
   end
 
+  def handle_call({:accepted, socket}, {pid, _}, %{acceptor: pid} = state) do
+    if map_size(state.connections) < state.max_connections and
+         :inet.setopts(socket, active: :once, packet: :line, packet_size: @frame_limit) == :ok do
+      connection = %{
+        connection_id: Ecto.UUID.generate(),
+        auth_state: :unauthenticated,
+        auth_version: 0,
+        principal: nil,
+        local_agent_id: nil,
+        in_flight: 0,
+        challenge: nil,
+        attempts: 0,
+        timer:
+          Process.send_after(self(), {:authentication_timeout, socket}, state.connection_timeout)
+      }
+
+      state =
+        state
+        |> put_in([:connections, socket], connection)
+        |> count(:total_connections)
+        |> count(:active_connections)
+
+      {:reply, :ok, state}
+    else
+      :gen_tcp.close(socket)
+      {:reply, :ok, state}
+    end
+  end
+
   def handle_call(:shutdown, _from, state), do: {:stop, :normal, :ok, state}
 
   def handle_call({:configure_runtime, agent_id, floor, capabilities}, _from, state)
       when is_binary(agent_id) and floor in [1, 2] and is_list(capabilities) do
     {:reply, :ok, apply_runtime(state, agent_id, floor, capabilities)}
+  end
+
+  # Only this linked process waits for new clients. A synchronous hand-off
+  # bounds the queue to one passive socket, even if the server is saturated.
+  # The server owns the listener and all admitted sockets, including on crash.
+  defp accept(listener, server) do
+    case :gen_tcp.accept(listener) do
+      {:ok, socket} ->
+        case :gen_tcp.controlling_process(socket, server) do
+          :ok -> GenServer.call(server, {:accepted, socket}, :infinity)
+          {:error, _} -> :gen_tcp.close(socket)
+        end
+
+        accept(listener, server)
+
+      {:error, :closed} ->
+        :ok
+
+      {:error, _} ->
+        Process.sleep(100)
+        accept(listener, server)
+    end
   end
 
   defp apply_runtime(state, agent_id, floor, capabilities) do
@@ -122,51 +177,6 @@ defmodule SecretHub.Agent.UDSServer do
   def handle_info({:configure_runtime, agent_id, floor, capabilities}, state)
       when is_binary(agent_id) and floor in [1, 2] and is_list(capabilities) do
     {:noreply, apply_runtime(state, agent_id, floor, capabilities)}
-  end
-
-  def handle_info(:accept, state) do
-    next =
-      case :gen_tcp.accept(state.listener, 50) do
-        {:ok, socket} when map_size(state.connections) < state.max_connections ->
-          :ok = :inet.setopts(socket, active: :once, packet: :line, packet_size: @frame_limit)
-
-          timer =
-            Process.send_after(
-              self(),
-              {:authentication_timeout, socket},
-              state.connection_timeout
-            )
-
-          connection = %{
-            connection_id: Ecto.UUID.generate(),
-            auth_state: :unauthenticated,
-            auth_version: 0,
-            principal: nil,
-            local_agent_id: nil,
-            in_flight: 0,
-            challenge: nil,
-            attempts: 0,
-            timer: timer
-          }
-
-          state
-          |> put_in([:connections, socket], connection)
-          |> count(:total_connections)
-          |> count(:active_connections)
-
-        {:ok, socket} ->
-          :gen_tcp.close(socket)
-          state
-
-        {:error, :timeout} ->
-          state
-
-        {:error, _} ->
-          state
-      end
-
-    send(self(), :accept)
-    {:noreply, next}
   end
 
   def handle_info({:tcp, socket, frame}, state) do
@@ -327,6 +337,13 @@ defmodule SecretHub.Agent.UDSServer do
     state
   end
 
+  defp dispatch(socket, id, "credential_timings", params, %{auth_state: auth_state}, state)
+       when auth_state in [:unauthenticated, :local] and map_size(params) == 0 and
+              not is_nil(state.timings) do
+    reply(socket, id, Timings.snapshot(state.timings))
+    state
+  end
+
   # Initialization only: no secret is fetched and no credential grant is cached.
   # The current Connection is checked too, since a previously negotiated UDS
   # capability alone does not establish that Core is still connected.
@@ -414,12 +431,18 @@ defmodule SecretHub.Agent.UDSServer do
 
   defp start_credential_task(socket, id, action, params, connection, state) do
     server = self()
-    context = %{agent_id: state.agent_id, timeout: state.request_timeout}
+    timings = if action == "credential_get", do: state.timings
+    context = %{agent_id: state.agent_id, timeout: state.request_timeout, timings: timings}
+    queued = Timings.start(timings)
 
     task =
       Task.Supervisor.start_child(state.credential_tasks, fn ->
         try do
-          LocalAPI.handle(socket, id, action, params, context)
+          Timings.record(timings, :queue, queued)
+
+          Timings.measure(timings, :handler, fn ->
+            LocalAPI.handle(socket, id, action, params, context)
+          end)
         after
           send(server, {:credential_done, socket})
         end

@@ -5,6 +5,7 @@ x-core: &core
   group_add: ["${SH_FILE_GID:?use ./docker-dev.sh}"]
   environment:
     SECRETHUB_ROLE: core
+    SECRET_HUB_CORE_CREDENTIAL_TIMINGS: "${SECRET_HUB_CORE_CREDENTIAL_TIMINGS:-0}"
     PHX_SERVER: "true"
     PORT: "4664"
     RELEASE_DISTRIBUTION: none

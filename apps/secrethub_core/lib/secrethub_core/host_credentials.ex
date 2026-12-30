@@ -24,6 +24,7 @@ defmodule SecretHub.Core.HostCredentials do
     Agents,
     Audit,
     AuthorizationVersions,
+    CredentialTimings,
     Repo,
     RuntimeAuthorization,
     RuntimePrincipal,
@@ -91,21 +92,41 @@ defmodule SecretHub.Core.HostCredentials do
 
   defp run(principal, operation, request, context) do
     Repo.transaction(fn ->
-      lock!(principal, operation)
+      authorized =
+        CredentialTimings.measure(:identity, fn ->
+          lock!(principal, operation)
+          current_principal(principal)
+        end)
 
       decision =
-        with :ok <- current_principal(principal) do
-          policies = RuntimeAuthorization.subject_policies("agent:" <> principal.agent_id)
-          decide(%{principal: principal, policies: policies}, operation, request)
+        with :ok <- authorized do
+          policies =
+            CredentialTimings.measure(:policies, fn ->
+              RuntimeAuthorization.subject_policies("agent:" <> principal.agent_id)
+            end)
+
+          CredentialTimings.measure(:decision, fn ->
+            decide(%{principal: principal, policies: policies}, operation, request)
+          end)
         end
 
-      decision_event = observe!(principal, operation, evidence(decision), context)
+      decision_event =
+        CredentialTimings.measure(:observation, fn ->
+          observe!(principal, operation, evidence(decision), context)
+        end)
 
       case decision do
         {:ok, plan} ->
-          result = perform!(principal, plan)
-          observe!(principal, operation, access_evidence(plan, decision_event), context)
-          chain!(principal, operation, {:ok, result}, plan)
+          result = CredentialTimings.measure(:effect, fn -> perform!(principal, plan) end)
+
+          CredentialTimings.measure(:observation, fn ->
+            observe!(principal, operation, access_evidence(plan, decision_event), context)
+          end)
+
+          CredentialTimings.measure(:chain, fn ->
+            chain!(principal, operation, {:ok, result}, plan)
+          end)
+
           {:ok, Map.put(result, "audit_event_id", decision_event.event_id)}
 
         {:error, reason} ->
@@ -144,12 +165,12 @@ defmodule SecretHub.Core.HostCredentials do
   @doc false
   def current_principal(principal) do
     with %UpgradeGate{} <- Repo.get_by(UpgradeGate, name: "typed_runtime_authorization"),
-         :ok <-
-           Agents.authorize_runtime(principal.agent_public_id, principal.agent_certificate_id),
-         %Agent{id: id} when id == principal.agent_id <-
-           Repo.get_by(Agent, agent_id: principal.agent_public_id),
-         %Certificate{entity_type: "agent"} = certificate <-
-           Repo.get(Certificate, principal.agent_certificate_id),
+         {:ok, %Agent{id: id}, %Certificate{entity_type: "agent"} = certificate}
+         when id == principal.agent_id <-
+           Agents.authorized_runtime_identity(
+             principal.agent_public_id,
+             principal.agent_certificate_id
+           ),
          true <- live?(certificate) do
       :ok
     else

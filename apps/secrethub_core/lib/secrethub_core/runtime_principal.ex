@@ -24,9 +24,8 @@ defmodule SecretHub.Core.RuntimePrincipal do
     result =
       with agent_public_id when is_binary(agent_public_id) <- identity[:agent_id],
            certificate_id when is_binary(certificate_id) <- identity[:certificate_id],
-           :ok <- Agents.authorize_runtime(agent_public_id, certificate_id),
-           %Agent{} = agent <- Repo.get_by(Agent, agent_id: agent_public_id),
-           %Certificate{} = certificate <- Repo.get(Certificate, certificate_id),
+           {:ok, agent, certificate} <-
+             Agents.authorized_runtime_identity(agent_public_id, certificate_id),
            true <- certificate.entity_type == "agent",
            true <- live?(certificate.valid_from, certificate.valid_until) do
         {:ok,

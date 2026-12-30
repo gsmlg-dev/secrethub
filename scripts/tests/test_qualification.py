@@ -63,6 +63,25 @@ class QualificationTest(unittest.TestCase):
                 else:
                     self.assertIn(':' + metric, source)
 
+    def test_profile_is_fixed_and_checks_each_signed_read(self):
+        client = Mock()
+        body = ''.join(f'secrethub_credential_{metric}_total{{stage="{stage}"}} 10\n'
+                       for metric in qualification.TIMING_NAMES for stage in qualification.CORE_STAGES)
+        client.request.return_value = 200, {}, (body + 'secrethub_credential_calls_total{stage="hidden"} 5\n').encode()
+        with patch.dict(os.environ, SECRETHUB_COMPOSE_DIR='/tmp/disposable'), \
+                patch.object(qualification, 'management', return_value=client):
+            before = qualification.profile(Mock(return_value="100"))
+        self.assertNotIn('hidden_count', before)
+        after = {k: v + 1 for k, v in before.items()}
+        after.update(observation_count=12, access_lock_count=12, append_lock_count=13)
+        with patch.object(qualification, 'record') as report, \
+                patch.object(qualification, 'profile', return_value=after):
+            qualification.finish_profile(None, before, 'burst')
+            self.assertEqual(report.call_args.kwargs['append_lock_count'], 3)
+            after['access_lock_count'] = 11
+            with self.assertRaises(CheckFailed):
+                qualification.finish_profile(None, before, 'burst')
+
     def test_unrelated_projects_cannot_trigger_a_binary_transition(self):
         with patch.dict(os.environ, SH_PHASE3_BASELINE='1', COMPOSE_PROJECT_NAME='existing'), \
                 self.assertRaises(CheckFailed):

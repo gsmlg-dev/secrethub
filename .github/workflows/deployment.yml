@@ -8,13 +8,17 @@ on:
         type: number
         default: 1800
       fleet_agents:
-        description: 'Additional isolated Agents (2–8)'
+        description: 'Additional isolated Agents (2–32)'
         type: number
         default: 3
       fleet_requests:
         description: 'Measured requests per Agent per burst (1–1000)'
         type: number
         default: 100
+      paced_seconds:
+        description: 'Paced read duration (1–1800 seconds)'
+        type: number
+        default: 60
   push:
     branches: [main]
     paths: &deployment_paths
@@ -54,6 +58,12 @@ concurrency:
 
 jobs:
   release-images:
+    # Use [fleet-matrix] in a main push subject to request four comparable runs.
+    # Ordinary releases keep the four-Agent check. Dispatch selects one size.
+    strategy:
+      fail-fast: false
+      matrix:
+        agents: ${{ fromJSON(github.event_name == 'push' && contains(github.event.head_commit.message, '[fleet-matrix]') && '[4,8,16,32]' || '[4]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
@@ -99,18 +109,23 @@ jobs:
       - name: Exercise isolated releases, Caddy mTLS, enrollment and recovery
         env:
           SH_SOAK_SECONDS: ${{ inputs.soak_seconds || 90 }}
-          SH_FLEET_AGENTS: ${{ inputs.fleet_agents || 4 }}
+          SH_FLEET_AGENTS: ${{ inputs.fleet_agents || matrix.agents }}
           SH_FLEET_REQUESTS: ${{ inputs.fleet_requests || 128 }}
+          SH_FLEET_SECONDS: ${{ inputs.paced_seconds || 15 }}
           SH_QUALIFICATION_REPORT: ${{ runner.temp }}/qualification.jsonl
         run: |
           [[ "$SH_SOAK_SECONDS" =~ ^[0-9]{2,4}$ ]] && ((10#$SH_SOAK_SECONDS >= 60 && 10#$SH_SOAK_SECONDS <= 7200)) || exit 1
+          [[ "$SH_FLEET_SECONDS" =~ ^[0-9]{1,4}$ ]] && ((10#$SH_FLEET_SECONDS >= 1 && 10#$SH_FLEET_SECONDS <= 1800)) || exit 1
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            export SH_FLEET_REQUESTS="$((512 / SH_FLEET_AGENTS))"
+          fi
           python3 -B scripts/deployment/compose_smoke.py
           python3 -B scripts/qualification/check_soak.py "$SH_QUALIFICATION_REPORT" "$SH_SOAK_SECONDS" "$SH_PHASE3_BASELINE"
       - name: Save numeric qualification evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: qualification-${{ github.sha }}
+          name: qualification-${{ github.sha }}-${{ inputs.fleet_agents || matrix.agents }}
           path: ${{ runner.temp }}/qualification.jsonl
           if-no-files-found: warn
           retention-days: 14

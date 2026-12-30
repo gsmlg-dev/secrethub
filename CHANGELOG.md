@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Remove the Agent's blocking accept loop from credential dispatch. Reduce
+  repeated identity and audit projection queries. Add optional
+  [credential timings and load tests](docs/testing/credential-performance.md)
+  and measure signed audit growth, WAL and lock contention.
+
 - Add [production qualification](docs/testing/production-qualification.md) for
   concurrent Agent reads and reconnects, continuous operation, signed audit
   retention, compatible Core rollback and timed recovery. Provide management

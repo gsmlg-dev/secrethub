@@ -207,6 +207,7 @@ def standalone(root, name):
 if __name__ == '__main__':
     os.chdir(Path(__file__).resolve().parents[2])
     os.environ.pop('SH_RECOVERY_OVERRIDE', None)
+    os.environ['SECRET_HUB_CORE_CREDENTIAL_TIMINGS'] = '1'
     project = 'secrethub-prelaunch-' + uuid.uuid4().hex[:12]
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary) / 'material'

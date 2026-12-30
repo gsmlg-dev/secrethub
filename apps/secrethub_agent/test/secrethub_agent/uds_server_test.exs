@@ -28,6 +28,53 @@ defmodule SecretHub.Agent.UDSServerTest do
     %{socket: socket, path: path, state_dir: dir}
   end
 
+  test "waiting for a new client never blocks established sockets and shutdown reaps the acceptor",
+       %{socket: socket} do
+    assert request(socket, "ping", %{})["status"] == "ok"
+    %{acceptor: acceptor} = :sys.get_state(UDSServer)
+    ref = Process.monitor(acceptor)
+    true = :erlang.suspend_process(acceptor)
+
+    try do
+      for _ <- 1..10 do
+        assert request(socket, "ping", %{})["status"] == "ok"
+      end
+    after
+      :erlang.resume_process(acceptor)
+    end
+
+    assert :ok = stop_supervised(UDSServer)
+    assert_receive {:DOWN, ^ref, :process, ^acceptor, _}, 1_000
+    assert {:error, :closed} = :gen_tcp.recv(socket, 0, 1_000)
+  end
+
+  test "at capacity an extra client is closed, then a free slot accepts another client",
+       %{socket: socket, path: path} do
+    assert request(socket, "ping", %{})["status"] == "ok"
+    :sys.replace_state(UDSServer, &%{&1 | max_connections: 1})
+
+    connect = fn ->
+      :gen_tcp.connect(
+        {:local, to_charlist(path)},
+        0,
+        [:binary, packet: :line, active: false],
+        1_000
+      )
+    end
+
+    assert {:ok, extra} = connect.()
+    assert {:error, :closed} = :gen_tcp.recv(extra, 0, 1_000)
+    assert {:ok, %{active_connections: 1, total_connections: 1}} = UDSServer.get_stats()
+    assert request(socket, "ping", %{})["status"] == "ok"
+    :ok = :gen_tcp.close(socket)
+    assert eventually(fn -> match?({:ok, %{active_connections: 0}}, UDSServer.get_stats()) end)
+
+    assert {:ok, next} = connect.()
+    assert request(next, "ping", %{})["status"] == "ok"
+    assert {:ok, %{active_connections: 1, total_connections: 2}} = UDSServer.get_stats()
+    :ok = :gen_tcp.close(next)
+  end
+
   test "socket is owner-only and legacy auth cannot bypass Core floor", %{
     socket: socket,
     path: path
@@ -1047,9 +1094,10 @@ end
 
 defmodule SecretHub.Agent.UDSCoreFixture do
   use GenServer
+  alias SecretHub.Agent.Connection
 
   def start_link(opts),
-    do: GenServer.start_link(__MODULE__, opts, name: SecretHub.Agent.Connection)
+    do: GenServer.start_link(__MODULE__, opts, name: Connection)
 
   def init(opts),
     do:
@@ -1062,7 +1110,7 @@ defmodule SecretHub.Agent.UDSCoreFixture do
 
   def handle_cast({:sync_uds_runtime, server}, state) do
     {:noreply, _} =
-      SecretHub.Agent.Connection.handle_cast({:sync_uds_runtime, server}, state.runtime)
+      Connection.handle_cast({:sync_uds_runtime, server}, state.runtime)
 
     # Wait for the actual UDS callback before notifying the test process.
     :sys.get_state(server)

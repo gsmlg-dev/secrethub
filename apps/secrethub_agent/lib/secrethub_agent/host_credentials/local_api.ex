@@ -13,7 +13,7 @@ defmodule SecretHub.Agent.HostCredentials.LocalAPI do
   """
   alias SecretHub.Agent.AccessAudit.Journal
   alias SecretHub.Agent.{Cache, Connection}
-  alias SecretHub.Agent.HostCredentials.HTTPAuth
+  alias SecretHub.Agent.HostCredentials.{HTTPAuth, Timings}
   alias SecretHub.Shared.AccessAudit.Event
   alias SecretHub.Shared.HostCredentials, as: Contract
   alias SecretHub.Shared.StaticSecretWrites
@@ -199,23 +199,32 @@ defmodule SecretHub.Agent.HostCredentials.LocalAPI do
   defp admitted(responder, request_id, operation, request, ctx, started) do
     attrs = attrs(operation, ctx.agent_id, request_id)
 
-    with {:ok, audit} <- Journal.admit(attrs),
-         {:ok, _} <- Journal.append(audit.reservation, Map.put(attrs, :phase, "attempt")) do
+    timings = Map.get(ctx, :timings)
+
+    with {:ok, audit} <- Timings.measure(timings, :journal, fn -> Journal.admit(attrs) end),
+         {:ok, _} <- append(timings, audit, Map.put(attrs, :phase, "attempt")) do
       operation
       |> forward(request, audit, ctx)
-      |> respond(responder, audit, attrs, started)
+      |> respond(responder, audit, attrs, started, timings)
     else
       _ -> responder.error.("AUDIT_UNAVAILABLE")
     end
   end
 
-  defp respond({:ok, data, release}, responder, audit, attrs, started) do
+  defp append(timings, audit, attrs) do
+    Timings.measure(timings, :journal, fn -> Journal.append(audit.reservation, attrs) end)
+  end
+
+  defp respond({:ok, data, release}, responder, audit, attrs, started, timings) do
     release = Map.merge(attrs, Map.put(release, :phase, "release_intent"))
 
-    case Journal.append(audit.reservation, release) do
+    case append(timings, audit, release) do
       {:ok, _} ->
-        sent = responder.ok.(data)
-        finish(audit, release, sent, "success", "allowed", started)
+        sent = Timings.measure(timings, :send, fn -> responder.ok.(data) end)
+
+        Timings.measure(timings, :finish, fn ->
+          finish(audit, release, sent, "success", "allowed", started)
+        end)
 
       _ ->
         # Core has already acknowledged this operation. Failing to persist its
@@ -227,11 +236,14 @@ defmodule SecretHub.Agent.HostCredentials.LocalAPI do
     end
   end
 
-  defp respond({:error, code, details}, responder, audit, attrs, started) do
+  defp respond({:error, code, details}, responder, audit, attrs, started, timings) do
     {outcome, reason} = Map.fetch!(details, :classification)
     failed = attrs |> Map.merge(details) |> Map.delete(:classification)
-    sent = responder.error.(code)
-    finish(audit, failed, sent, outcome, reason, started)
+    sent = Timings.measure(timings, :send, fn -> responder.error.(code) end)
+
+    Timings.measure(timings, :finish, fn ->
+      finish(audit, failed, sent, outcome, reason, started)
+    end)
   end
 
   defp finish(audit, attrs, sent, outcome, reason, started) do
@@ -266,7 +278,12 @@ defmodule SecretHub.Agent.HostCredentials.LocalAPI do
 
     payload = request |> Map.put("known", known) |> correlate(audit)
 
-    case Connection.credential_request("get", payload, ctx.timeout) do
+    result =
+      Timings.measure(Map.get(ctx, :timings), :upstream, fn ->
+        Connection.credential_request("get", payload, ctx.timeout)
+      end)
+
+    case result do
       {:ok, %{"not_modified" => true} = response} ->
         with {:ok, %{data: data}} <- cached,
              true <- same_revision?(data, response) do

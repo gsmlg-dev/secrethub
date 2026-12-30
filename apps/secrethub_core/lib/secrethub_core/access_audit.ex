@@ -86,8 +86,14 @@ defmodule SecretHub.Core.AccessAudit do
       {:error, _} -> Repo.rollback(:unauthorized)
     end
 
-    {accepted, duplicates} =
-      Enum.reduce(events, {[], []}, &ingest_event!(&1, &2, namespace(agent_id)))
+    ns = namespace(agent_id)
+
+    {accepted, duplicates, changed} =
+      Enum.reduce(events, {[], [], MapSet.new()}, &ingest_event!(&1, &2, ns))
+
+    # Keep all per-event checks, signatures and producer advances sequential.
+    # Project each changed request once before acknowledging this atomic batch.
+    Enum.each(changed, &project!(ns, &1))
 
     if status do
       Repo.insert_all(
@@ -101,10 +107,13 @@ defmodule SecretHub.Core.AccessAudit do
     %{accepted: Enum.reverse(accepted), duplicates: Enum.reverse(duplicates)}
   end
 
-  defp ingest_event!(event, {accepted, duplicates}, ns) do
+  defp ingest_event!(event, {accepted, duplicates, changed}, ns) do
     case persist!(ns, event) do
-      {:inserted, _} -> {[event["event_id"] | accepted], duplicates}
-      {:duplicate, _} -> {accepted, [event["event_id"] | duplicates]}
+      {:inserted, _} ->
+        {[event["event_id"] | accepted], duplicates, MapSet.put(changed, event["request_id"])}
+
+      {:duplicate, _} ->
+        {accepted, [event["event_id"] | duplicates], changed}
     end
   end
 
@@ -136,7 +145,8 @@ defmodule SecretHub.Core.AccessAudit do
 
       case Event.validate(event, source: "core") do
         {:ok, normalized} ->
-          {_, record} = persist!(ns, normalized)
+          {status, record} = persist!(ns, normalized)
+          if status == :inserted, do: project!(ns, normalized["request_id"])
           record
 
         {:error, reason} ->
@@ -316,7 +326,6 @@ defmodule SecretHub.Core.AccessAudit do
       })
 
     update_producer!(observation)
-    project!(ns, event["request_id"])
     {:inserted, observation}
   end
 
@@ -358,6 +367,7 @@ defmodule SecretHub.Core.AccessAudit do
         from(e in Observation,
           where: e.namespace == ^ns and e.request_id == ^request_id,
           order_by: [asc: e.observed_at, asc: e.producer_sequence, asc: e.event_id],
+          select: map(e, [:observed_at, :received_at, :envelope]),
           limit: @max_request_observations
         )
       )
@@ -527,7 +537,10 @@ defmodule SecretHub.Core.AccessAudit do
   defp namespace(_), do: Repo.rollback(:invalid_event)
 
   defp lock!,
-    do: Repo.query!("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))", [@lock])
+    do:
+      Repo.query!("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))", [@lock],
+        telemetry_options: [qualification: :access_lock]
+      )
 
   defp default(map, key, value), do: if(is_nil(map[key]), do: Map.put(map, key, value), else: map)
 

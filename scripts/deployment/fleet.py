@@ -1,5 +1,6 @@
 """Exercise distinct disposable Agent releases against the Compose fixture's Core."""
-from concurrent.futures import ThreadPoolExecutor
+from array import array
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack
 import hashlib
 import json
@@ -12,6 +13,7 @@ import threading
 import time
 import uuid
 
+import qualification
 from acceptance import command, require
 from qualification import record, scrape
 from recovery import REFERENCE, credential_for, sql
@@ -30,6 +32,11 @@ def _launch(root, project, index, cleanup):
     # the enrolled identity. Never mount the original Agent's state or host key.
     container = command([
         'docker', 'run', '-d', '--pull', 'never', '--name', project + '-' + hostname,
+        # A fixed, small scheduler topology keeps 32 VMs independent of the
+        # host CPU count. Limit only the extra synthetic Agent containers.
+        '--pids-limit', '128', '--memory', '512m',
+        '-e', 'ERL_FLAGS=+S 2:2 +SDcpu 1 +SDio 2 +sbwt none +sbwtdcpu none +sbwtdio none',
+        '-e', 'SECRET_HUB_AGENT_CREDENTIAL_TIMINGS=1',
         '--hostname', hostname, '--network', project + '_runtime', '--group-add', str(os.getgid()),
         '-v', str(host_key) + ':/run/secrets/agent-host-key:ro',
         '-v', str(root / 'runtime/ca.crt') + ':/run/secrets/runtime-ca:ro',
@@ -92,17 +99,47 @@ def _read(pipe, entry_id, digest):
     return elapsed
 
 
-def _stream(agent, barrier, count):
+def _scheduled(seconds, interval_ms, size):
+    return (seconds * 1000 * size + interval_ms - 1) // interval_ms
+
+
+def _paced(read, stop, start, seconds, interval_ms, index, size):
+    # Spread one read per worker per period across the same monotonic clock.
+    # An overrun skips missed slots instead of introducing a catch-up burst.
+    period = interval_ms / 1000
+    deadline = start + seconds
+    samples = array('d')
+    for slot in range(index, _scheduled(seconds, interval_ms, size), size):
+        when = start + slot * period / size
+        if stop.wait(max(0, when - time.monotonic())):
+            break
+        if time.monotonic() >= min(deadline, when + period):
+            continue
+        samples.append(read())
+    return samples
+
+
+def _stream(agent, barrier, stop, started, index, count, seconds, interval_ms):
     container, entry_id, digest = agent
-    args = ['docker', 'exec', '-i', container, 'socat', '-T30', '-', 'UNIX-CONNECT:' + SOCKET]
+    args = ['docker', 'exec', '-i', container, 'socat', '-T90', '-', 'UNIX-CONNECT:' + SOCKET]
     with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL) as pipe:
         try:
-            _read(pipe, entry_id, digest)  # warm the transport before measurement
-            barrier.wait(timeout=30)
-            start = time.monotonic()
-            samples = [_read(pipe, entry_id, digest) for _ in range(count)]
-            return start, time.monotonic(), samples
+            def read():
+                return _read(pipe, entry_id, digest)
+
+            read()  # exactly one unmeasured transport warmup per phase
+            barrier.wait(timeout=60)
+            if seconds:
+                samples = _paced(read, stop, started[0], seconds, interval_ms, index, barrier.parties)
+            else:
+                samples = array('d')
+                for _ in range(count):
+                    if stop.is_set():
+                        break
+                    samples.append(read())
+            require(samples)
+            return time.monotonic(), samples
         finally:
             if pipe.poll() is None:
                 pipe.stdin.close()
@@ -112,50 +149,57 @@ def _stream(agent, barrier, count):
                     pipe.kill()
 
 
-def _burst(pool, agents, count):
-    barrier = threading.Barrier(len(agents))
-    tasks = [pool.submit(_stream, agent, barrier, count) for agent in agents]
-    results = [task.result() for task in tasks]
-    duration = max(end for _, end, _ in results) - min(begin for begin, _, _ in results)
-    times = sorted(elapsed for _, _, samples in results for elapsed in samples)
-    require(len(times) == len(agents) * count and duration > 0)
-    return {'reads': len(times), 'seconds': round(duration, 3),
-            'reads_per_second': round(len(times) / duration, 2),
-            **{f'p{p}_ms': round(1000 * times[math.ceil(p * len(times) / 100) - 1], 2)
-               for p in (50, 95, 99, 100)}}
+def _workload(pool, agents, count, seconds=0, interval_ms=1000):
+    size = len(agents)
+    started = []
+    barrier = threading.Barrier(size, action=lambda: started.append(time.monotonic()))
+    stop = threading.Event()
+
+    tasks = []
+    try:
+        for index, agent in enumerate(agents):
+            tasks.append(pool.submit(_stream, agent, barrier, stop, started, index, count,
+                                     seconds, interval_ms))
+        for task in as_completed(tasks):
+            task.result()  # propagate the first failure without waiting for the slowest stream
+    except BaseException:
+        stop.set()
+        barrier.abort()
+        raise
+    results = [task.result() for task in tasks]  # restore enrollment order for per-Agent counts
+    if seconds:
+        stop.wait(max(0, started[0] + seconds - time.monotonic()))
+    duration = max(seconds, max(end for end, _ in results) - started[0])
+    completed = [len(samples) for _, samples in results]
+    times = sorted(elapsed for _, samples in results for elapsed in samples)
+    require(duration > 0 and min(completed) > 0)
+    metrics = {'reads': len(times), 'seconds': round(duration, 3),
+               'reads_per_second': round(len(times) / duration, 2),
+               **{f'p{p}_ms': round(1000 * times[math.ceil(p * len(times) / 100) - 1], 2)
+                  for p in (50, 95, 99, 100)}}
+    if seconds:
+        scheduled = _scheduled(seconds, interval_ms, size)
+        require(scheduled >= len(times))
+        metrics.update(interval_ms=interval_ms, scheduled_reads=scheduled,
+                       missed_reads=scheduled - len(times))
+    else:
+        require(completed == [count] * size)
+    return metrics, completed
 
 
-def _sustain(pool, agents, seconds):
-    # Pace extended checks to bound the amount of ledger data per Agent.
-    # Keep aggregate results only, without retaining per-request samples.
-    start = time.monotonic()
-    deadline = start + seconds
-    reads = 0
-    worst = 0
-    next_report = start + 300
-    while time.monotonic() < deadline:
-        tick = time.monotonic()
-        batch = _burst(pool, agents, 1)
-        reads += batch['reads']
-        worst = max(worst, batch['p100_ms'])
-        if tick >= next_report:
-            print(f'Fleet observed {reads} measured reads in {int(tick - start)} seconds', flush=True)
-            next_report = tick + 300
-        time.sleep(max(0, min(tick + 10, deadline) - time.monotonic()))
-    return {'seconds': round(time.monotonic() - start, 2), 'reads': reads, 'max_ms': worst}
-
-
-def _drained(compose, expected, size):
-    # Every read, including unmeasured warmups, must have a committed Core
-    # decision and a committed Agent delivery before destroying the extra hosts.
+def _drained(compose, expected):
+    # Compare per-Agent counts, so one host cannot silently make up for lost
+    # audit deliveries on another. Only this fixture creates fleet-agent-N.
     query = """
-        SELECT count(*), count(DISTINCT r.agent_id)
+        SELECT a.hostname, count(*)
         FROM access_audit_requests r JOIN agents a ON a.agent_id = r.agent_id
         WHERE a.hostname LIKE 'fleet-agent-%' AND r.operation = 'credential_read'
           AND r.core_outcome = 'success' AND r.delivery_outcome = 'success'
           AND NOT r.incomplete AND NOT r.contradictory
+        GROUP BY a.hostname
     """
-    return sql(compose, query) == f'{expected}|{size}'
+    return sorted(sql(compose, query).splitlines()) == sorted(
+        f'fleet-agent-{i}|{n}' for i, n in enumerate(expected))
 
 
 def exercise(root, compose, wait_for, harness, operator, client):
@@ -165,17 +209,25 @@ def exercise(root, compose, wait_for, harness, operator, client):
     size = int(os.getenv('SH_FLEET_AGENTS', '2'))
     count = int(os.getenv('SH_FLEET_REQUESTS', '32'))
     seconds = int(os.getenv('SH_FLEET_SECONDS', '0'))
-    require(2 <= size <= 8 and 1 <= count <= 1000 and 0 <= seconds <= 259200)
+    interval_ms = int(os.getenv('SH_FLEET_INTERVAL_MS', '1000' if seconds <= 3600 else '10000'))
+    require(2 <= size <= 32 and 1 <= count <= 1000 and 0 <= seconds <= 259200)
+    require(100 <= interval_ms <= 10000)
+    # Bound exact percentile storage to 32,768 doubles per Agent.
+    require(not seconds or interval_ms <= seconds * 1000 <= 32768 * interval_ms)
     print(f'Enroll {size} additional Agents with independent identities and grants', flush=True)
     initial = _online(client)
     require(len(initial) == 1)
     with ExitStack() as cleanup, ThreadPoolExecutor(max_workers=size) as pool:
-        fleet = [_launch(root, project, i, cleanup) for i in range(size)]
-        require(len({fingerprint for _, _, fingerprint in fleet}) == size)
+        # Keep approval wait below the Agent enrollment deadline for larger fleets.
+        fleet, ids = [], []
         pending = "SELECT count(*) FROM agent_enrollments WHERE status = 'pending_registered'"
-        wait_for(lambda: sql(compose, pending) == str(size))
-        ids = [operator(harness, 'approve', hostname=host, fingerprint=fp)['agent_id']
-               for _, host, fp in fleet]
+        for first in range(0, size, 8):
+            group = [_launch(root, project, i, cleanup) for i in range(first, min(first + 8, size))]
+            fleet.extend(group)
+            wait_for(lambda: sql(compose, pending) == str(len(group)))
+            ids.extend(operator(harness, 'approve', hostname=host, fingerprint=fp)['agent_id']
+                       for _, host, fp in group)
+        require(len({fingerprint for _, _, fingerprint in fleet}) == size)
         expected = initial.union(ids)
         require(len(expected) == size + 1)
         wait_for(lambda: _online(client) == expected)
@@ -195,13 +247,27 @@ def exercise(root, compose, wait_for, harness, operator, client):
         leaves = list(pool.map(_leaf, containers))
         require(len(set(leaves)) == size)
         print('Exercise concurrent reads with identical selectors and per-Agent values', flush=True)
-        report = {'additional_agents': size, 'before_restart': _burst(pool, agents, count)}
-        record('fleet_before_restart', agents=size, **report['before_restart'])
+        report = {'additional_agents': size}
+        expected_reads = [1] * size  # one successful readiness read per Agent
+        timeout = 120 + 2 * count + 5 * size
+
+        def measure(key, phase, duration=0):
+            before = qualification.profile(compose)
+            metrics, completed = _workload(pool, agents, count, duration, interval_ms)
+            qualification.finish_profile(compose, before, phase)
+            for index, reads in enumerate(completed):
+                expected_reads[index] += reads + 1  # per-connection warmup
+            drain_start = time.monotonic()
+            wait_for(lambda: _drained(compose, expected_reads), timeout=timeout)
+            metrics['drain_seconds'] = round(time.monotonic() - drain_start, 3)
+            report[key] = metrics
+            record('fleet_' + key, agents=size, **metrics)
+
+        measure('before_restart', 'burst')
         if seconds:
-            report['sustained'] = _sustain(pool, agents, seconds)
-            record('fleet_sustained', agents=size, **report['sustained'])
-        total = size * (count + 2) + 2 * report.get('sustained', {}).get('reads', 0)
-        wait_for(lambda: _drained(compose, total, size), timeout=120 + 2 * count)
+            measure('sustained', 'paced', seconds)
+        qualification.agent_profile(containers[0], 'initial')
+        qualification.fleet_resources(compose, containers)
         print('Restart the fleet together and verify the original registrations and grants', flush=True)
         list(pool.map(lambda cid: command(['docker', 'stop', cid]), containers))
         wait_for(lambda: _online(client) == initial)
@@ -214,10 +280,9 @@ def exercise(root, compose, wait_for, harness, operator, client):
         require(scrape(client)['connected'] == size + 1)
         require(list(pool.map(_leaf, containers)) == leaves)
         require(sql(compose, 'SELECT count(*) FROM agent_enrollments') == str(size + 1))
-        report['after_restart'] = _burst(pool, agents, count)
-        record('fleet_after_restart', agents=size, **report['after_restart'])
-        total += size * (count + 2)
-        wait_for(lambda: _drained(compose, total, size), timeout=120 + 2 * count)
-        record('fleet_audit', agents=size, confirmed_reads=total)
+        expected_reads = [reads + 1 for reads in expected_reads]  # post-restart readiness
+        measure('after_restart', 'restarted')
+        qualification.agent_profile(containers[0], 'restarted')
+        record('fleet_audit', agents=size, confirmed_reads=sum(expected_reads))
     wait_for(lambda: _online(client) == initial)
     return report

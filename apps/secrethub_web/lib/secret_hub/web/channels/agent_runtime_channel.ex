@@ -13,6 +13,7 @@ defmodule SecretHub.Web.AgentRuntimeChannel do
   alias SecretHub.Core.Agents.ConnectionManager
   alias SecretHub.Core.AgentSecretWrites
   alias SecretHub.Core.AuthorizationVersions
+  alias SecretHub.Core.CredentialTimings
   alias SecretHub.Core.HostCredentials
   alias SecretHub.Core.KubernetesBindings
   alias SecretHub.Core.PKI.ClientAuth.Notifier
@@ -179,7 +180,7 @@ defmodule SecretHub.Web.AgentRuntimeChannel do
           {:reply, {:error, %{reason: "unsupported_schema"}}, socket}
 
         true ->
-          audit_batch_reply(socket, payload)
+          CredentialTimings.run(:batch, fn -> audit_batch_reply(socket, payload) end)
       end
     end)
   rescue
@@ -231,18 +232,13 @@ defmodule SecretHub.Web.AgentRuntimeChannel do
   # caller-supplied Agent or application identity is not part of the payload.
   def handle_in("credential:" <> operation, payload, socket)
       when operation in ~w(get put delete list) do
-    with_runtime_authorized(socket, fn ->
-      cond do
-        "host_credentials_v1" not in (socket.assigns[:runtime_capabilities] || []) ->
-          {:reply, {:error, %{reason: "INCOMPATIBLE_VERSION"}}, socket}
+    handler = fn ->
+      with_runtime_authorized(socket, fn ->
+        dispatch_credential(socket, operation, payload)
+      end)
+    end
 
-        not is_map(payload) ->
-          {:reply, {:error, credential_failure(:invalid_request)}, socket}
-
-        true ->
-          credential_reply(socket, operation, payload)
-      end
-    end)
+    if operation == "get", do: CredentialTimings.run(:read, handler), else: handler.()
   rescue
     _ -> {:reply, {:error, %{reason: "UNAVAILABLE"}}, socket}
   end
@@ -529,13 +525,28 @@ defmodule SecretHub.Web.AgentRuntimeChannel do
     end
   end
 
+  defp dispatch_credential(socket, operation, payload) do
+    cond do
+      "host_credentials_v1" not in (socket.assigns[:runtime_capabilities] || []) ->
+        {:reply, {:error, %{reason: "INCOMPATIBLE_VERSION"}}, socket}
+
+      not is_map(payload) ->
+        {:reply, {:error, credential_failure(:invalid_request)}, socket}
+
+      true ->
+        credential_reply(socket, operation, payload)
+    end
+  end
+
   defp credential_reply(socket, operation, payload) do
     identity = %{agent_id: socket.assigns.agent_id, certificate_id: socket.assigns.certificate_id}
     correlation = audit_correlation(payload)
     params = Map.drop(payload, ["audit_request_id", "audit_attempt_id"])
 
     with {:ok, principal} <-
-           RuntimePrincipal.resolve_agent_runtime_principal(identity, correlation),
+           CredentialTimings.measure(:principal, fn ->
+             RuntimePrincipal.resolve_agent_runtime_principal(identity, correlation)
+           end),
          {:ok, result} <-
            HostCredentials.execute(principal, "credential_" <> operation, params, correlation) do
       {:reply, {:ok, result}, socket}

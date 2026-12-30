@@ -36,6 +36,20 @@ defmodule SecretHub.Web.MetricsControllerTest do
     assert scrape() =~ ~s(secrethub_health_check{service="secrets",check="seal_status"} 1\n)
   end
 
+  test "the optional profile exposes only fixed cumulative counters" do
+    alias SecretHub.Core.CredentialTimings
+    refute scrape() =~ "secrethub_credential_calls_total"
+    :ok = CredentialTimings.install()
+    on_exit(&CredentialTimings.uninstall/0)
+    CredentialTimings.run(:read, fn -> Repo.query!("SELECT $1::text", ["metric-canary"]) end)
+    body = scrape()
+    assert body =~ "# TYPE secrethub_credential_calls_total counter"
+    assert body =~ ~s(secrethub_credential_calls_total{stage="read"} 1\n)
+    assert body =~ ~s(secrethub_credential_calls_total{stage="query"} 1\n)
+    refute body =~ "metric-canary"
+    assert_unique_series(body)
+  end
+
   test "a forged proxy header cannot authorize the scrape", %{conn: conn} do
     conn =
       conn
@@ -249,7 +263,8 @@ defmodule SecretHub.Web.MetricsControllerTest do
         [name, value] = String.split(line)
         assert {_, ""} = Float.parse(value)
         metric = hd(String.split(name, "{"))
-        assert "# TYPE #{metric} gauge" in types
+        kind = if String.ends_with?(metric, "_total"), do: "counter", else: "gauge"
+        assert "# TYPE #{metric} #{kind}" in types
         name
       end
 

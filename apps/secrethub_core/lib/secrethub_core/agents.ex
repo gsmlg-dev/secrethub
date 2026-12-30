@@ -183,11 +183,17 @@ defmodule SecretHub.Core.Agents do
   Authorize an already-joined trusted runtime request against current Core state.
   """
   def authorize_runtime(agent_id, certificate_id) do
+    with {:ok, _, _} <- authorized_runtime_identity(agent_id, certificate_id), do: :ok
+  end
+
+  @doc false
+  def authorized_runtime_identity(agent_id, certificate_id) do
     with {:ok, certificate_id} <- cast_certificate_id(certificate_id),
          {:ok, agent, certificate} <- runtime_agent_and_certificate(agent_id, certificate_id),
          :ok <- verify_runtime_agent_status(agent, @runtime_authorized_statuses),
-         :ok <- verify_runtime_certificate_binding(agent, certificate) do
-      verify_runtime_certificate(certificate, agent_id)
+         :ok <- verify_runtime_certificate_binding(agent, certificate),
+         :ok <- verify_runtime_certificate(certificate, agent_id) do
+      {:ok, agent, certificate}
     end
   end
 

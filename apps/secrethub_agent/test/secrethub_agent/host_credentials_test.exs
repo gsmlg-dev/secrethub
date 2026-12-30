@@ -36,6 +36,88 @@ defmodule SecretHub.Agent.HostCredentialsTest do
     %{path: path}
   end
 
+  test "timings are off by default, opt in at start, and expose only bounded local counters",
+       %{path: path} do
+    socket = connect(path)
+
+    assert %{"error" => %{"code" => "PROOF_REQUIRED"}} =
+             request(socket, "credential_timings", %{})
+
+    assert {:ok, prior} = Journal.batch()
+    stop_supervised!(UDSServer)
+
+    variable = "SECRET_HUB_AGENT_CREDENTIAL_TIMINGS"
+    original = System.get_env(variable)
+    System.put_env(variable, "1")
+
+    try do
+      start_supervised!({UDSServer, socket_path: path})
+    after
+      if original, do: System.put_env(variable, original), else: System.delete_env(variable)
+    end
+
+    :ok = UDSServer.configure_runtime("agent-1", 2, ["host_credentials_v1"])
+    local = connect(path)
+    assert %{"data" => initial} = request(local, "credential_timings", %{})
+    assert map_size(initial) == 12
+    assert Enum.all?(initial, fn {_, value} -> value == 0 end)
+    reply_with(fn "get", _ -> {:ok, get_response("private-value", 1, 1)} end)
+    assert %{"status" => "ok"} = request(local, "credential_get", generic())
+    reply_with(fn "get", _ -> {:error, %{"reason" => "FORBIDDEN"}} end)
+    assert %{"error" => %{"code" => "FORBIDDEN"}} = request(local, "credential_get", generic())
+    await_phases(length(prior) + 7)
+    snapshot = await_completed(local, 2, 100)
+    assert map_size(snapshot) == 12
+
+    for stage <- ~w(handler queue upstream journal send finish) do
+      assert snapshot[stage <> "_count"] == if(stage == "journal", do: 5, else: 2)
+      duration = snapshot[stage <> "_us"]
+      assert is_integer(duration) and duration >= 0
+    end
+
+    assert %{"status" => "error"} = request(local, "credential_timings", %{"reset" => true})
+    assert %{"data" => ^snapshot} = request(local, "credential_timings", %{})
+    app = connect(path)
+    request(app, "authenticate", %{"auth_version" => 2, "certificate" => "invalid"})
+    assert %{"error" => %{"code" => "PROOF_REQUIRED"}} = request(app, "credential_timings", %{})
+  end
+
+  test "a full UDS request window rejects the ninth read and resumes after draining",
+       %{path: path} do
+    socket = connect(path)
+    owner = self()
+
+    reply_with(fn "get", _ ->
+      send(owner, {:pending_read, self()})
+
+      receive do
+        :release -> {:ok, get_response("released", 1, 1)}
+      end
+    end)
+
+    for i <- 1..8, do: send_frame(socket, "read-#{i}", "credential_get", generic())
+
+    workers =
+      for _ <- 1..8 do
+        assert_receive {:pending_read, pid}, 2_000
+        pid
+      end
+
+    assert %{"request_id" => "overflow", "error" => %{"code" => "BUSY"}} =
+             request(socket, "credential_get", generic(), "overflow")
+
+    refute_receive {:pending_read, _}
+    Enum.each(workers, &send(&1, :release))
+    replies = for _ <- 1..8, do: recv(socket)
+    assert Enum.sort(Enum.map(replies, & &1["request_id"])) == Enum.map(1..8, &"read-#{&1}")
+    assert Enum.all?(replies, &(&1["data"]["value"] == "released"))
+    await_phases(34)
+    assert {:ok, events} = Journal.batch()
+    assert Enum.count(events, &(&1["phase"] == "rejected")) == 1
+    reply_with(fn "get", _ -> {:ok, get_response("again", 2, 2)} end)
+    assert %{"data" => %{"value" => "again"}} = request(socket, "credential_get", generic())
+  end
+
   test "credential operations are forwarded with audit correlation and Agent-only identity",
        %{path: path} do
     socket = connect(path)
@@ -887,6 +969,19 @@ defmodule SecretHub.Agent.HostCredentialsTest do
   defp current_uid do
     {:ok, %{uid: uid}} = File.stat("/proc/self")
     uid
+  end
+
+  defp await_completed(_socket, _count, 0), do: flunk("timing observations incomplete")
+
+  defp await_completed(socket, count, attempts) do
+    case request(socket, "credential_timings", %{}) do
+      %{"data" => %{"handler_count" => ^count} = data} ->
+        data
+
+      _ ->
+        Process.sleep(10)
+        await_completed(socket, count, attempts - 1)
+    end
   end
 
   defp await_phases(expected, attempts \\ 300)

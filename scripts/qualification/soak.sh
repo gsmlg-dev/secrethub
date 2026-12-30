@@ -30,7 +30,7 @@ export SH_QUALIFICATION_REPORT="$evidence/observations.jsonl"
 export SH_SOAK_SECONDS=$((hours * 3600))
 export SH_FLEET_AGENTS=${SH_FLEET_AGENTS:-4}
 export SH_FLEET_REQUESTS=${SH_FLEET_REQUESTS:-128}
-export SH_FLEET_SECONDS=0
+export SH_FLEET_SECONDS=${SH_FLEET_SECONDS:-60}
 unset SH_PHASE3_BASELINE
 # The extended run exercises one candidate. CI separately rehearses rollback.
 docker build -t secrethub-recovery-tools:local - <<'EOF'

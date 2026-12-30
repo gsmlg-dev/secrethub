@@ -52,6 +52,16 @@ class ReportTest(unittest.TestCase):
         self.validate(self.rows[:2] + steps + self.rows[2:])
         self.assertEqual(check(self.path, 600, rollback=True), 200)
 
+    def test_paced_run_tracks_skipped_slots_without_double_counting_warmups(self):
+        rows = self.rows.copy()
+        rows[8] = dict(rows[8], confirmed_reads=156)
+        rows.insert(6, dict(event='fleet_sustained', agents=2, seconds=10,
+                            scheduled_reads=20, missed_reads=2, reads=18))
+        self.assertEqual(self.validate(rows), 200)
+        rows[6]['missed_reads'] = 0
+        with self.assertRaises(ValueError):
+            self.validate(rows)
+
     def test_wall_clock_pauses_counts_and_unavailable_readiness(self):
         for pos, change in [(2, {'requested_seconds': 90}), (3, {'seconds': 370}),
                             (3, {'ready': 0}), (3, {'reads': 201}), (3, {'processes': float('nan')}),

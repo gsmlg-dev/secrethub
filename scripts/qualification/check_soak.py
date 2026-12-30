@@ -1,6 +1,7 @@
 """Validate one bounded, uninterrupted sequence of numeric observations."""
 import json
 import math
+import os
 from pathlib import Path
 import sys
 
@@ -23,6 +24,9 @@ def check(path, seconds, rollback=False):
                 'fleet_before_restart', 'fleet_reconnect', 'fleet_after_restart', 'fleet_audit',
                 'backup', 'database_restored', 'restore_first_read', 'restore_verified',
                 'deployment_complete']
+    if os.getenv('SH_FLEET_SECONDS', '0') != '0' or 'fleet_sustained' in names:
+        pos = required.index('fleet_reconnect')
+        required.insert(pos, 'fleet_sustained')
     if rollback:
         required[2:2] = ['rollback', 'upgrade']
     expect([n for n in names if n in required] == required)
@@ -36,14 +40,32 @@ def check(path, seconds, rollback=False):
            >= by_name['database_restored']['seconds'])
     expect(by_name['database_restored']['checked_anchors'] >= 14)
     size = by_name['fleet_reconnect']['agents']
-    expect(2 <= size <= 8 and by_name['restore_first_read']['identities'] == size + 1)
+    expect(2 <= size <= 32 and by_name['restore_first_read']['identities'] == size + 1)
     measured = by_name['fleet_before_restart']['reads']
     expect(measured >= size and measured % size == 0)
     expect(by_name['fleet_after_restart']['reads'] == measured)
     for event in ('fleet_before_restart', 'fleet_after_restart', 'fleet_audit'):
         expect(by_name[event]['agents'] == size)
-    sustained = by_name.get('fleet_sustained', {}).get('reads', 0)
-    expect(by_name['fleet_audit']['confirmed_reads'] == 2 * (measured + 2 * size + sustained))
+    total = 2 * (measured + 2 * size)
+    if 'fleet_sustained' in by_name:
+        paced = by_name['fleet_sustained']
+        expect(paced['agents'] == size and paced['reads'] >= size and paced['missed_reads'] >= 0)
+        expect(paced['reads'] + paced['missed_reads'] == paced['scheduled_reads'])
+        expect(paced['seconds'] >= int(os.getenv('SH_FLEET_SECONDS', '0')))
+        total += paced['reads'] + size
+    expect(by_name['fleet_audit']['confirmed_reads'] == total)
+    if 'SH_FLEET_AGENTS' in os.environ:
+        expect(size == int(os.environ['SH_FLEET_AGENTS']))
+        expect(measured == size * int(os.getenv('SH_FLEET_REQUESTS', str(measured // size))))
+        for phase, kind in [('burst', 'before_restart'), ('restarted', 'after_restart'),
+                            ('paced', 'sustained')]:
+            if 'fleet_' + kind in by_name:
+                expect(names.count('core_' + phase) == 1)
+                profile = by_name['core_' + phase]
+                expect(profile['read_count'] == by_name['fleet_' + kind]['reads'] + size)
+                expect(profile['query_count'] > 0 and profile['access_lock_count'] > 0)
+        for phase in ('initial', 'restarted'):
+            expect(by_name['agent_' + phase]['upstream_count'] > 0)
     start, end = names.index('soak_start'), names.index('soak_complete')
     expect(rows[start]['requested_seconds'] == seconds and end > start + 1)
     expect(names.count('soak_sample') == end - start - 1)

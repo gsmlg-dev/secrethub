@@ -4,6 +4,7 @@ defmodule SecretHub.Core.Application do
   use Application
   require Logger
 
+  alias SecretHub.Core.CredentialTimings
   alias SecretHub.Core.Operator.Push
   alias SecretHub.Core.Shutdown
 
@@ -21,6 +22,10 @@ defmodule SecretHub.Core.Application do
 
     opts = [strategy: :one_for_one, name: SecretHub.Core.Supervisor]
     result = Supervisor.start_link(children(), opts)
+
+    if match?({:ok, _}, result) and System.get_env("SECRET_HUB_CORE_CREDENTIAL_TIMINGS") == "1" do
+      CredentialTimings.install()
+    end
 
     Logger.info("SecretHub.Core.Application started")
     result
@@ -58,6 +63,7 @@ defmodule SecretHub.Core.Application do
       wait_for_jobs: true
     )
 
+    CredentialTimings.uninstall()
     Logger.info("SecretHub.Core.Application stopped")
     :ok
   end

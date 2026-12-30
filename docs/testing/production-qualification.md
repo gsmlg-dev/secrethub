@@ -9,9 +9,11 @@ together. A failed job may upload partial observations for diagnosis.
 ## Deployment and rollback
 
 A push exercises one Core, PostgreSQL 16, Caddy, a primary Agent and four
-additional Agents with 128 reads per burst each. The default soak is 90 seconds. Manual dispatch accepts
-60–7,200 seconds, 2–8 additional Agents and 1–1,000 measured reads per
-additional Agent per burst. The numeric JSONL artifact stays in Actions
+additional Agents with 128 reads per burst each. The default soak is 90 seconds.
+Manual dispatch accepts 60–7,200 seconds, 2–32 additional Agents, 1–1,000
+measured reads per additional Agent per burst and 1–1,800 seconds of paced
+reads. See the [performance guide](credential-performance.md) for the
+comparative run and the limits on interpreting timed stages. The numeric JSONL artifact stays in Actions
 for 14 days. It intentionally excludes credential values, request bodies,
 identifiers and operator material.
 

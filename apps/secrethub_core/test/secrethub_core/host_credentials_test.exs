@@ -6,6 +6,7 @@ defmodule SecretHub.Core.HostCredentialsTest do
     AccessAudit,
     Agents,
     Audit,
+    CredentialTimings,
     HostCredentials,
     OpenVPN,
     Policies,
@@ -98,6 +99,54 @@ defmodule SecretHub.Core.HostCredentialsTest do
     assert Repo.get(Secret, ctx.source.id)
     assert [] = SecretHub.Core.AuthorizationVersions.report().findings
     assert {:ok, :valid} = Audit.verify_chain()
+  end
+
+  test "timings are opt-in, scoped and count every authenticated read and audit append", ctx do
+    grant!(ctx.a, ~w(credential_read credential_write))
+    assert {:ok, _} = call(ctx.a, "credential_put", git("alice", "fixture-value"))
+    assert CredentialTimings.snapshot() == []
+    assert :ok = CredentialTimings.install()
+    on_exit(&CredentialTimings.uninstall/0)
+
+    assert {:ok, %{"value" => "fixture-value"}} =
+             CredentialTimings.run(:read, fn ->
+               call(ctx.a, "credential_get", git_lookup("alice"))
+             end)
+
+    first = CredentialTimings.snapshot()
+    counts = Map.new(first, fn {stage, count, _, _} -> {stage, count} end)
+
+    assert %{
+             read: 1,
+             identity: 1,
+             policies: 1,
+             decision: 1,
+             observation: 2,
+             effect: 1,
+             chain: 1,
+             access_lock: 2,
+             append_lock: 3,
+             batch: 0
+           } = counts
+
+    assert counts.query > 5
+    assert counts.queue > 0
+    assert Enum.all?(first, fn {_, _, us, slow} -> is_integer(us) and is_integer(slow) end)
+    refute inspect(first) =~ "fixture-value"
+    assert {:ok, _} = call(ctx.a, "credential_get", git_lookup("alice"))
+    assert CredentialTimings.snapshot() == first
+
+    assert_raise RuntimeError, fn ->
+      CredentialTimings.run(:batch, fn ->
+        Repo.query!("SELECT 1")
+        raise "failure"
+      end)
+    end
+
+    snapshot = CredentialTimings.snapshot()
+    assert {:batch_query, 1, _, _} = List.keyfind(snapshot, :batch_query, 0)
+    Repo.query!("SELECT 1")
+    assert CredentialTimings.snapshot() == snapshot
   end
 
   describe "owned entries" do
