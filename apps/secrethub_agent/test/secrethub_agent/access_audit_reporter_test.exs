@@ -59,6 +59,45 @@ defmodule SecretHub.Agent.AccessAudit.ReporterTest do
     assert eventually(fn -> Journal.batch(journal) == {:ok, []} end)
   end
 
+  test "full chunks drain without the idle delay but partial acknowledgements do not spin",
+       %{journal: journal} do
+    owner = self()
+
+    for _ <- 1..65 do
+      assert {:ok, _} =
+               Journal.admit(
+                 %{
+                   operation: "read",
+                   outcome: "unknown",
+                   reason_code: "none",
+                   cache_status: "none",
+                   identity_status: "unverified",
+                   attribution: "none"
+                 },
+                 journal
+               )
+    end
+
+    {:ok, original} = Journal.batch(journal)
+
+    submit = fn events ->
+      send(owner, {:chunk, events})
+
+      ids =
+        if hd(events)["producer_sequence"] == 1, do: Enum.map(events, & &1["event_id"]), else: []
+
+      {:ok, %{"accepted" => ids, "duplicates" => []}}
+    end
+
+    start_supervised!({Reporter, name: nil, journal: journal, submit: submit, interval: 30_000})
+    assert_receive {:chunk, first}, 2_000
+    assert_receive {:chunk, second}, 2_000
+    assert first == Enum.take(original, 32)
+    assert second == Enum.slice(original, 32, 32)
+    refute_receive {:chunk, _}, 200
+    assert Journal.batch(journal) == {:ok, Enum.drop(original, 32)}
+  end
+
   test "success replies acknowledge only explicitly returned submitted IDs", %{journal: journal} do
     owner = self()
 

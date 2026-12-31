@@ -59,7 +59,8 @@ def scrape(client):
 
 CORE_STAGES = ('read', 'principal', 'identity', 'policies', 'decision', 'effect',
                'observation', 'chain', 'query', 'queue', 'access_lock', 'append_lock',
-               'batch', 'batch_query', 'batch_queue', 'batch_access_lock', 'batch_append_lock')
+               'batch', 'batch_query', 'batch_queue', 'batch_access_lock', 'batch_append_lock', 'batch_admission',
+               'namespace_lock', 'batch_namespace_lock')
 TIMING_NAMES = {'calls': 'count', 'duration_microseconds': 'us', 'slow_calls': 'slow'}
 AGENT_STAGES = ('queue', 'handler', 'journal', 'upstream', 'send', 'finish')
 
@@ -113,9 +114,12 @@ def finish_profile(compose, before, phase):
     # an additional host-credential audit entry inside the transaction.
     reads = delta['read_count']
     require(all(delta[key + '_count'] == reads for key in
-                ('principal', 'identity', 'policies', 'decision', 'effect', 'chain')))
+                ('principal', 'identity', 'policies', 'decision', 'effect')))
     require(delta['observation_count'] == 2 * reads and delta['access_lock_count'] == 2 * reads)
-    require(delta['append_lock_count'] == 3 * reads)
+    # The decision precedes extraction. Access evidence shares the second append
+    # with host_credential.read. Both observations use a namespace lock in the same transaction.
+    require(delta['namespace_lock_count'] == 2 * reads)
+    require(delta['append_lock_count'] == delta['chain_count'] == 2 * reads)
     record('core_' + phase, **delta)
 
 

@@ -123,9 +123,10 @@ defmodule SecretHub.Core.HostCredentialsTest do
              decision: 1,
              observation: 2,
              effect: 1,
-             chain: 1,
+             chain: 2,
              access_lock: 2,
-             append_lock: 3,
+             namespace_lock: 2,
+             append_lock: 2,
              batch: 0
            } = counts
 
@@ -766,6 +767,35 @@ defmodule SecretHub.Core.HostCredentialsTest do
       assert {:ok, %{"username" => "deploy", "value" => "new-token"}} =
                call(ctx.a, "credential_get", ctx.registry)
     end
+  end
+
+  test "a failed final signed read rolls back the decision, projection and producer", ctx do
+    grant!(ctx.a, ~w(credential_read credential_write))
+    assert {:ok, _} = call(ctx.a, "credential_put", git("alice", "fixture-value"))
+    head = Audit.get_last_audit_entry()
+    prior = observations(ctx.a)
+    producers = Repo.all(AccessAudit.Producer)
+    projections = Repo.aggregate(AccessAudit.Request, :count)
+
+    Repo.query!("""
+    CREATE FUNCTION skip_read_operation() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      IF NEW.event_type = 'host_credential.read' THEN RETURN NULL; END IF;
+      RETURN NEW;
+    END $$
+    """)
+
+    Repo.query!("""
+    CREATE TRIGGER skip_read_operation BEFORE INSERT ON audit_logs
+    FOR EACH ROW EXECUTE FUNCTION skip_read_operation()
+    """)
+
+    assert {:error, :audit_unavailable} = call(ctx.a, "credential_get", git_lookup("alice"))
+    assert Audit.get_last_audit_entry() == head
+    assert observations(ctx.a) == prior
+    assert Repo.all(AccessAudit.Producer) == producers
+    assert Repo.aggregate(AccessAudit.Request, :count) == projections
+    assert {:ok, :valid} = Audit.verify_chain()
   end
 
   test "credential operations record version 2 observations without values", ctx do

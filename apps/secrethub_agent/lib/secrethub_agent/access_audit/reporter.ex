@@ -5,6 +5,10 @@ defmodule SecretHub.Agent.AccessAudit.Reporter do
   alias SecretHub.Agent.Connection
   alias SecretHub.Shared.AccessAudit.Telemetry
 
+  # Keep a hot journal moving without monopolizing the shared channel.
+  @upload_limit 32
+  @drain_interval 50
+
   def start_link(opts \\ []),
     do: GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
 
@@ -27,23 +31,7 @@ defmodule SecretHub.Agent.AccessAudit.Reporter do
   def handle_info(:upload, state) do
     started = System.monotonic_time(:microsecond)
 
-    result =
-      with {:ok, events, blocked?} <- Journal.batch_through(peer_version(state), state.journal),
-           reply <- submit(state.submit, events) do
-        result = handle_reply(reply, events, state.journal)
-
-        status =
-          case {reply, result} do
-            {_, :ok} when blocked? -> :unsupported
-            {_, :ok} -> :healthy
-            {{:error, :unsupported}, _} -> :unsupported
-            {{:error, :capability_unavailable}, _} -> :unsupported
-            _ -> :audit_unavailable
-          end
-
-        Journal.reporting_status(status, state.journal)
-        result
-      end
+    {result, drain?} = upload(state, Journal.batch_through(peer_version(state), state.journal))
 
     Telemetry.emit(
       :upload_result,
@@ -52,7 +40,14 @@ defmodule SecretHub.Agent.AccessAudit.Reporter do
     )
 
     retries = if result == :ok, do: 0, else: min(state.retries + 1, 10)
-    delay = if result == :ok, do: state.interval, else: backoff(retries)
+
+    delay =
+      cond do
+        retries > 0 -> backoff(retries)
+        drain? -> min(state.interval, @drain_interval)
+        true -> state.interval
+      end
+
     Process.send_after(self(), :upload, delay)
     {:noreply, %{state | retries: retries}}
   end
@@ -60,6 +55,26 @@ defmodule SecretHub.Agent.AccessAudit.Reporter do
   @impl true
   def format_status(status),
     do: status |> Map.put(:state, :redacted) |> Map.put(:message, :redacted)
+
+  defp upload(state, {:ok, pending, blocked?}) do
+    events = Enum.take(pending, @upload_limit)
+    reply = submit(state.submit, events)
+    result = handle_reply(reply, events, state.journal)
+
+    status =
+      case {reply, result} do
+        {_, :ok} when blocked? -> :unsupported
+        {_, :ok} -> :healthy
+        {{:error, :unsupported}, _} -> :unsupported
+        {{:error, :capability_unavailable}, _} -> :unsupported
+        _ -> :audit_unavailable
+      end
+
+    Journal.reporting_status(status, state.journal)
+    {result, length(pending) > @upload_limit and fully_acknowledged?(reply, events, result)}
+  end
+
+  defp upload(_state, error), do: {error, false}
 
   defp peer_version(state) do
     if state.kubernetes_audit_capable?.() == true, do: 3, else: 2
@@ -76,6 +91,13 @@ defmodule SecretHub.Agent.AccessAudit.Reporter do
   catch
     _, _ -> {:error, :audit_unavailable}
   end
+
+  # handle_reply/3 has already checked membership and uniqueness. A partial
+  # or empty acknowledgement must not drive an immediate replay loop.
+  defp fully_acknowledged?({:ok, %{"accepted" => a, "duplicates" => d}}, events, :ok),
+    do: length(a) + length(d) == length(events)
+
+  defp fully_acknowledged?(_, _, _), do: false
 
   defp handle_reply({:ok, %{"accepted" => accepted, "duplicates" => duplicates}}, events, journal)
        when is_list(accepted) and is_list(duplicates) do

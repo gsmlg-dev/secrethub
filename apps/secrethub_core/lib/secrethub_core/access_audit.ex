@@ -8,13 +8,22 @@ defmodule SecretHub.Core.AccessAudit do
   signed checkpoints and replay tombstones survive expiration.
   """
   import Ecto.Query
-  alias SecretHub.Core.AccessAudit.{Observation, Producer, Queries, Rebuild, Request, Retention}
-  alias SecretHub.Core.{Agents, Audit, Repo}
+
+  alias SecretHub.Core.AccessAudit.{
+    Batch,
+    Observation,
+    Producer,
+    Queries,
+    Rebuild,
+    Request,
+    Retention
+  }
+
+  alias SecretHub.Core.{Agents, Audit, CredentialTimings, Repo}
   alias SecretHub.Shared.AccessAudit.Event
 
   @core_producer "00000000-0000-4000-8000-000000000001"
   @lock "secrethub:access-audit:v1"
-  @max_request_observations 1000
   @workload_identity_fields ~w(principal_type workload_binding_id cluster_id node_uid
     kubernetes_namespace service_account_uid pod_uid)a
 
@@ -79,24 +88,18 @@ defmodule SecretHub.Core.AccessAudit do
   def record_health(identity, status), do: ingest(identity, [], status)
 
   defp ingest_locked!(agent_id, certificate_id, events, status) do
-    lock!()
+    ns = namespace(agent_id)
+    lock!(ns)
     # A batch queued before revocation must recheck after acquiring the lock.
     case Agents.authorize_runtime(agent_id, certificate_id) do
       :ok -> :ok
       {:error, _} -> Repo.rollback(:unauthorized)
     end
 
-    ns = namespace(agent_id)
-
-    {accepted, duplicates, changed} =
-      Enum.reduce(events, {[], [], MapSet.new()}, &ingest_event!(&1, &2, ns))
-
-    # Keep all per-event checks, signatures and producer advances sequential.
-    # Project each changed request once before acknowledging this atomic batch.
-    Enum.each(changed, &project!(ns, &1))
+    {fresh, duplicates} = Batch.classify!(ns, events)
 
     if status do
-      Repo.insert_all(
+      checked_insert!(
         "access_audit_agent_health",
         [%{agent_id: agent_id, status: status, received_at: DateTime.utc_now()}],
         on_conflict: {:replace, [:status, :received_at]},
@@ -104,25 +107,29 @@ defmodule SecretHub.Core.AccessAudit do
       )
     end
 
-    %{accepted: Enum.reverse(accepted), duplicates: Enum.reverse(duplicates)}
-  end
-
-  defp ingest_event!(event, {accepted, duplicates, changed}, ns) do
-    case persist!(ns, event) do
-      {:inserted, _} ->
-        {[event["event_id"] | accepted], duplicates, MapSet.put(changed, event["request_id"])}
-
-      {:duplicate, _} ->
-        {accepted, [event["event_id"] | duplicates], changed}
-    end
+    persist!(ns, fresh, [])
+    %{accepted: Enum.map(fresh, fn {event, _} -> event["event_id"] end), duplicates: duplicates}
   end
 
   @doc "Record a trusted server observation with generated identity and a locked persistent sequence."
-  def record_core(attrs) when is_map(attrs) do
+  def record_core(attrs) when is_map(attrs), do: record_core_with(attrs, [])
+  def record_core(_), do: {:error, :invalid_event}
+
+  @doc false
+  # The successful read's terminal observation and operation share an append.
+  # Keep the signed authorization decision ahead of any secret extraction.
+  def record_read_access(
+        %{phase: "core_access", operation: "credential_read"} = attrs,
+        %{event_type: "host_credential.read"} = operation
+      ) do
+    record_core_with(attrs, [operation])
+  end
+
+  defp record_core_with(attrs, operations) do
     safe_transaction(fn ->
-      lock!()
       attrs = string_keys!(attrs)
       ns = namespace(attrs["agent_id"])
+      lock!(ns)
       producer = Repo.get_by(Producer, namespace: ns, producer_id: @core_producer)
 
       event =
@@ -144,18 +151,24 @@ defmodule SecretHub.Core.AccessAudit do
         |> Map.put_new("cache_status", "none")
 
       case Event.validate(event, source: "core") do
-        {:ok, normalized} ->
-          {status, record} = persist!(ns, normalized)
-          if status == :inserted, do: project!(ns, normalized["request_id"])
-          record
-
-        {:error, reason} ->
-          Repo.rollback(reason)
+        {:ok, normalized} -> insert_core!(ns, normalized, operations)
+        {:error, reason} -> Repo.rollback(reason)
       end
     end)
   end
 
-  def record_core(_), do: {:error, :invalid_event}
+  defp insert_core!(ns, event, operations) do
+    case Batch.classify!(ns, [event]) do
+      {[_] = fresh, []} ->
+        [record] = persist!(ns, fresh, operations)
+        record
+
+      # The Core always assigns its next sequence under the namespace lock.
+      # A duplicate on that sequence implies inconsistent producer state.
+      _ ->
+        Repo.rollback(:event_conflict)
+    end
+  end
 
   defp validate_batch([], _, health) when is_map(health), do: {:ok, []}
 
@@ -237,107 +250,96 @@ defmodule SecretHub.Core.AccessAudit do
   defp health_optional_number?(value), do: health_number?(value)
   defp health_number?(value), do: is_integer(value) and value in 0..9_007_199_254_740_991
 
-  defp persist!(ns, event) do
-    canonical = Event.canonical(event)
+  defp persist!(_ns, [], []), do: []
 
-    case Retention.check_event(ns, event, canonical) do
-      {:duplicate, tombstone} -> {:duplicate, tombstone}
-      {:error, reason} -> Repo.rollback(reason)
-      :new -> persist_live!(ns, event, canonical)
+  defp persist!(ns, fresh, operations) do
+    rows = Enum.map(fresh, &observation(ns, &1))
+
+    # Do the namespace-local work first. Only the final append and the insert
+    # of its references require the global chain head, held until commit.
+    update_producers!(rows)
+    project!(ns, rows)
+
+    attrs = Enum.map(rows, &signed_attrs/1) ++ operations
+    logs = CredentialTimings.measure(:chain, fn -> append!(attrs) end)
+
+    linked =
+      Enum.zip_with(rows, logs, fn row, log ->
+        Map.merge(row, %{audit_log_id: log.id, audit_log_timestamp: log.timestamp})
+      end)
+
+    checked_insert!(Observation, linked, returning: true)
+  end
+
+  defp append!(attrs) do
+    case Audit.log_events(attrs) do
+      {:ok, logs} -> logs
+      {:error, _} -> Repo.rollback(:audit_unavailable)
     end
   end
 
-  defp persist_live!(ns, event, canonical) do
-    existing =
-      Repo.get_by(Observation,
-        namespace: ns,
-        producer_id: event["producer_id"],
-        event_id: event["event_id"]
-      )
+  defp observation(ns, {event, canonical}) do
+    {:ok, observed_at, _} = DateTime.from_iso8601(event["observed_at"])
 
-    cond do
-      existing && existing.canonical == canonical ->
-        {:duplicate, existing}
-
-      existing ->
-        Repo.rollback(:event_conflict)
-
-      Repo.get_by(Observation,
-        namespace: ns,
-        producer_id: event["producer_id"],
-        producer_sequence: event["producer_sequence"]
-      ) ->
-        Repo.rollback(:sequence_conflict)
-
-      true ->
-        insert!(ns, event, canonical)
-    end
+    %{
+      namespace: ns,
+      event_id: event["event_id"],
+      producer_id: event["producer_id"],
+      producer_sequence: event["producer_sequence"],
+      request_id: event["request_id"],
+      envelope: event,
+      canonical: canonical,
+      observed_at: DateTime.from_unix!(DateTime.to_unix(observed_at, :microsecond), :microsecond),
+      received_at: DateTime.utc_now()
+    }
   end
 
-  defp insert!(ns, event, canonical) do
-    count =
-      Repo.aggregate(
-        from(e in Observation,
-          where: e.namespace == ^ns and e.request_id == ^event["request_id"],
-          limit: @max_request_observations
-        ),
-        :count
-      )
-
-    if count >= @max_request_observations, do: Repo.rollback(:request_limit_exceeded)
-    received_at = DateTime.utc_now()
+  defp signed_attrs(row) do
+    event = row.envelope
 
     evidence = %{
-      "namespace" => ns,
-      "received_at" => DateTime.to_iso8601(received_at),
+      "namespace" => row.namespace,
+      "received_at" => DateTime.to_iso8601(row.received_at),
       "envelope" => event
     }
 
-    audit =
-      case Audit.log_event(%{
-             event_type: "access.observed",
-             hash_version: 2,
-             actor_type: event["source"],
-             actor_id: event["agent_id"] || "core",
-             secret_id: event["secret_id"],
-             access_granted: event["outcome"] == "success",
-             correlation_id: event["request_id"],
-             event_data: %{"access_audit" => evidence}
-           }) do
-        {:ok, log} -> log
-        {:error, _} -> Repo.rollback(:audit_unavailable)
-      end
-
-    {:ok, observed_at, _} = DateTime.from_iso8601(event["observed_at"])
-
-    observation =
-      Repo.insert!(%Observation{
-        namespace: ns,
-        event_id: event["event_id"],
-        producer_id: event["producer_id"],
-        producer_sequence: event["producer_sequence"],
-        request_id: event["request_id"],
-        envelope: event,
-        canonical: canonical,
-        observed_at: observed_at,
-        received_at: received_at,
-        audit_log_id: audit.id,
-        audit_log_timestamp: audit.timestamp
-      })
-
-    update_producer!(observation)
-    {:inserted, observation}
+    %{
+      event_type: "access.observed",
+      hash_version: 2,
+      actor_type: event["source"],
+      actor_id: event["agent_id"] || "core",
+      secret_id: event["secret_id"],
+      access_granted: event["outcome"] == "success",
+      correlation_id: row.request_id,
+      event_data: %{"access_audit" => evidence}
+    }
   end
 
-  defp update_producer!(observation) do
-    attrs = %{
-      namespace: observation.namespace,
-      producer_id: observation.producer_id,
-      last_sequence: observation.producer_sequence,
-      event_count: 1,
-      last_received_at: observation.received_at,
-      last_observed_at: observation.observed_at
-    }
+  defp checked_insert!(schema, rows, opts) do
+    count = length(rows)
+
+    case Repo.insert_all(schema, rows, opts) do
+      {^count, returned} -> returned
+      _ -> Repo.rollback(:audit_unavailable)
+    end
+  end
+
+  defp update_producers!(rows) do
+    attrs =
+      rows
+      |> Enum.group_by(& &1.producer_id)
+      |> Enum.map(fn {producer, observations} ->
+        last = List.last(observations)
+
+        %{
+          namespace: last.namespace,
+          producer_id: producer,
+          last_sequence: Enum.max(Enum.map(observations, & &1.producer_sequence)),
+          event_count: length(observations),
+          last_received_at: last.received_at,
+          last_observed_at: Enum.max(Enum.map(observations, & &1.observed_at), DateTime)
+        }
+      end)
 
     query =
       from(p in Producer,
@@ -346,38 +348,66 @@ defmodule SecretHub.Core.AccessAudit do
             last_sequence: fragment("GREATEST(?, EXCLUDED.last_sequence)", p.last_sequence),
             last_observed_at:
               fragment("GREATEST(?, EXCLUDED.last_observed_at)", p.last_observed_at),
-            last_received_at: ^observation.received_at
-          ],
-          inc: [event_count: 1]
+            last_received_at: fragment("EXCLUDED.last_received_at"),
+            event_count: fragment("? + EXCLUDED.event_count", p.event_count)
+          ]
         ]
       )
 
-    Repo.insert_all(Producer, [attrs],
+    checked_insert!(Producer, attrs,
       on_conflict: query,
       conflict_target: [:namespace, :producer_id]
     )
   end
 
   @doc false
-  def project_retained!(ns, request_id), do: project!(ns, request_id)
+  def project_retained!(ns, request_id), do: project_group!(ns, [{request_id, []}])
 
-  defp project!(ns, request_id) do
-    observations =
-      Repo.all(
-        from(e in Observation,
-          where: e.namespace == ^ns and e.request_id == ^request_id,
-          order_by: [asc: e.observed_at, asc: e.producer_sequence, asc: e.event_id],
-          select: map(e, [:observed_at, :received_at, :envelope]),
-          limit: @max_request_observations
-        )
+  defp project!(ns, rows) do
+    rows
+    |> Enum.group_by(& &1.request_id)
+    |> Enum.chunk_every(8)
+    |> Enum.each(&project_group!(ns, &1))
+  end
+
+  # Use the same order as the persisted timeline. Limit simultaneous history
+  # materialization to eight bounded requests, including in mixed v1/v3 batches.
+  defp project_group!(ns, group) do
+    ids = Enum.map(group, &elem(&1, 0))
+    limit = length(ids) * Batch.max_request_observations() + 1
+
+    existing =
+      from(e in Observation,
+        where: e.namespace == ^ns and e.request_id in ^ids,
+        select: map(e, [:request_id, :observed_at, :received_at, :envelope]),
+        limit: ^limit
       )
+      |> Repo.all()
+      |> Enum.group_by(& &1.request_id)
 
-    attrs = projection_attrs(ns, request_id, observations)
+    group
+    |> Enum.map(fn {id, fresh} ->
+      events = fresh ++ Map.get(existing, id, [])
 
-    Repo.insert_all(Request, [attrs],
-      on_conflict: {:replace, Map.keys(attrs) -- [:namespace, :request_id]},
-      conflict_target: [:namespace, :request_id]
-    )
+      if length(events) not in 1..Batch.max_request_observations(),
+        do: Repo.rollback(:request_limit_exceeded)
+
+      projection_attrs(ns, id, Enum.sort_by(events, &event_order/1))
+    end)
+    # Older deployments lack the workload columns. Only write those fields
+    # for requests that have workload observations.
+    |> Enum.group_by(&Map.has_key?(&1, :principal_type))
+    |> Enum.each(fn {_, [first | _] = attrs} ->
+      checked_insert!(Request, attrs,
+        on_conflict: {:replace, Map.keys(first) -- [:namespace, :request_id]},
+        conflict_target: [:namespace, :request_id]
+      )
+    end)
+  end
+
+  defp event_order(row) do
+    {DateTime.to_unix(row.observed_at, :microsecond), row.envelope["producer_sequence"],
+     row.envelope["event_id"]}
   end
 
   defp projection_attrs(ns, request_id, observations) do
@@ -536,11 +566,20 @@ defmodule SecretHub.Core.AccessAudit do
   defp namespace(agent_id) when is_binary(agent_id), do: "agent:" <> agent_id
   defp namespace(_), do: Repo.rollback(:invalid_event)
 
-  defp lock!,
-    do:
-      Repo.query!("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))", [@lock],
-        telemetry_options: [qualification: :access_lock]
-      )
+  # Maintenance and older releases take the exclusive side of this barrier.
+  # The two-int namespace lock uses PostgreSQL's disjoint advisory key space.
+  # A hash collision can only serialize unrelated namespaces.
+  defp lock!(ns) do
+    Repo.query!("SELECT pg_advisory_xact_lock_shared(hashtextextended($1::text, 0))", [@lock],
+      telemetry_options: [qualification: :access_lock]
+    )
+
+    Repo.query!(
+      "SELECT pg_advisory_xact_lock(hashtext($1::text), hashtext($2::text))",
+      [@lock, ns],
+      telemetry_options: [qualification: :namespace_lock]
+    )
+  end
 
   defp default(map, key, value), do: if(is_nil(map[key]), do: Map.put(map, key, value), else: map)
 

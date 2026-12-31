@@ -82,48 +82,14 @@ defmodule SecretHub.Core.AccessAudit.Retention do
     :exit, _ -> {:error, :storage_unavailable}
   end
 
-  # Called under the same access lock as ingestion and pruning.
-  def check_event(namespace, event, canonical) do
-    existing =
-      Repo.one(
-        from(t in tombstone_query(),
-          where:
-            t.namespace == ^namespace and t.producer_id == type(^event["producer_id"], Ecto.UUID) and
-              t.event_id == type(^event["event_id"], Ecto.UUID)
-        )
-      )
-
-    verify_existing!(existing)
-    classify_event(existing, namespace, event, canonical)
-  end
-
-  defp classify_event(nil, namespace, event, _canonical) do
-    cond do
-      sequence_exists?(namespace, event) -> {:error, :sequence_conflict}
-      expired?(namespace, event["request_id"]) -> {:error, :outside_retention}
-      true -> :new
-    end
-  end
-
-  defp classify_event(existing, _namespace, _event, canonical) do
-    if existing.canonical_digest == digest(canonical),
-      do: {:duplicate, existing},
-      else: {:error, :event_conflict}
-  end
-
-  defp verify_existing!(nil), do: :ok
-
-  defp verify_existing!(existing) do
-    checkpoint =
-      Repo.one(
-        from(c in @checkpoints,
-          where: c.sequence_number == ^existing.audit_sequence_number,
-          select: c.checkpoint
-        )
-      )
-
-    unless verify_checkpoint(checkpoint) == :ok and tombstone_matches?(existing, checkpoint),
+  # The batch query fetches each retained identity and its checkpoint together.
+  @doc false
+  def verify_replay!(tombstone, checkpoint, canonical) do
+    unless verify_checkpoint(checkpoint) == :ok and tombstone_matches?(tombstone, checkpoint),
       do: Repo.rollback(:audit_unavailable)
+
+    if tombstone.canonical_digest != digest(canonical), do: Repo.rollback(:event_conflict)
+    :ok
   end
 
   # The caller supplies a sequence-ordered cursor inside a transaction.
@@ -509,16 +475,6 @@ defmodule SecretHub.Core.AccessAudit.Retention do
 
   defp insert_chunks(table, rows),
     do: rows |> Enum.chunk_every(500) |> Enum.each(&Repo.insert_all(table, &1))
-
-  defp sequence_exists?(namespace, event),
-    do:
-      Repo.exists?(
-        from(t in @events,
-          where:
-            t.namespace == ^namespace and t.producer_id == type(^event["producer_id"], Ecto.UUID) and
-              t.producer_sequence == ^event["producer_sequence"]
-        )
-      )
 
   defp expired?(namespace, id),
     do:

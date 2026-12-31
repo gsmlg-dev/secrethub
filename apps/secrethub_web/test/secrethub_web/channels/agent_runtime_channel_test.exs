@@ -358,6 +358,35 @@ defmodule SecretHub.Web.AgentRuntimeChannelTest do
     leave(socket)
   end
 
+  test "saturated audit admission permits an unacknowledged upload to be retried" do
+    %{cert_der: cert_der} = issue_valid_agent_certificate!()
+
+    assert {:ok, socket} =
+             connect(AgentTrustedSocket, %{}, connect_info: %{peer_data: %{ssl_cert: cert_der}})
+
+    assert {:ok, _, socket} =
+             subscribe_and_join(socket, AgentRuntimeChannel, "agent:runtime", %{
+               "runtime_capabilities" => ["access_audit_v1"]
+             })
+
+    event = audit_event()
+    id = event["event_id"]
+
+    assert :held =
+             AccessAudit.IngestionGate.run(fn ->
+               ref = push(socket, "audit:batch", %{"events" => [event]})
+               assert_reply(ref, :error, %{reason: "audit_unavailable"}, 2_000)
+
+               ref = push(socket, "agent:heartbeat", %{})
+               assert_reply(ref, :ok, %{status: "alive"}, 2_000)
+               :held
+             end)
+
+    ref = push(socket, "audit:batch", %{"events" => [event]})
+    assert_reply(ref, :ok, %{accepted: [^id], duplicates: []}, 2_000)
+    leave(socket)
+  end
+
   test "legacy peers cannot upload without negotiating the audit schema" do
     %{cert_der: cert_der} = issue_valid_agent_certificate!()
 

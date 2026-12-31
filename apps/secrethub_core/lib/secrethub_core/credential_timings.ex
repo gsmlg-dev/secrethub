@@ -10,7 +10,7 @@ defmodule SecretHub.Core.CredentialTimings do
 
   @stages ~w(read principal identity policies decision effect observation chain
              query queue access_lock append_lock batch batch_query batch_queue
-             batch_access_lock batch_append_lock)a
+             batch_access_lock batch_append_lock batch_admission namespace_lock batch_namespace_lock)a
   @slots @stages |> Enum.with_index() |> Map.new(fn {stage, i} -> {stage, 3 * i + 1} end)
   @scope {__MODULE__, :scope}
 
@@ -41,6 +41,13 @@ defmodule SecretHub.Core.CredentialTimings do
           {stage, :counters.get(counters, i), :counters.get(counters, i + 1),
            :counters.get(counters, i + 2)}
         end
+    end
+  end
+
+  def admission(fun) do
+    case :persistent_term.get(__MODULE__, nil) do
+      nil -> fun.()
+      counters -> timed(counters, :batch_admission, fun)
     end
   end
 
@@ -104,6 +111,8 @@ defmodule SecretHub.Core.CredentialTimings do
 
   defp lock_call(counters, scope, options, duration) do
     case {scope, options} do
+      {:read, [qualification: :namespace_lock]} -> add(counters, :namespace_lock, duration)
+      {:batch, [qualification: :namespace_lock]} -> add(counters, :batch_namespace_lock, duration)
       {:read, [qualification: :access_lock]} -> add(counters, :access_lock, duration)
       {:read, [qualification: :append_lock]} -> add(counters, :append_lock, duration)
       {:batch, [qualification: :access_lock]} -> add(counters, :batch_access_lock, duration)

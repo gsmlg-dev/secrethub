@@ -2,6 +2,7 @@ defmodule SecretHub.Core.ApplicationTest do
   use ExUnit.Case, async: false
 
   alias SecretHub.Core.{
+    AccessAudit.IngestionGate,
     Agents.ConnectionManager,
     Application,
     Cache,
@@ -38,14 +39,18 @@ defmodule SecretHub.Core.ApplicationTest do
       Elixir.Application.put_env(:secrethub_core, :env, env)
 
       assert Enum.map(Application.children(), &child_id/1) ==
-               [Cache, Task.Supervisor | @runtime_children]
+               [Cache, IngestionGate, Task.Supervisor | @runtime_children]
     end
   end
 
   test "excludes database-backed children in test runtime" do
     Elixir.Application.put_env(:secrethub_core, :env, :test)
 
-    assert Enum.map(Application.children(), &child_id/1) == [Cache, Task.Supervisor]
+    assert Enum.map(Application.children(), &child_id/1) == [
+             Cache,
+             IngestionGate,
+             Task.Supervisor
+           ]
   end
 
   test "nil bootstrap environment excludes database-backed children" do
@@ -53,7 +58,7 @@ defmodule SecretHub.Core.ApplicationTest do
 
     child_ids = Enum.map(Application.children(), &child_id/1)
 
-    assert child_ids == [Cache, Task.Supervisor]
+    assert child_ids == [Cache, IngestionGate, Task.Supervisor]
     Enum.each(@runtime_children, &refute(&1 in child_ids))
   end
 

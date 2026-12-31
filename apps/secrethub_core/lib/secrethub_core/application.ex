@@ -35,6 +35,7 @@ defmodule SecretHub.Core.Application do
   defp cache_children do
     [
       SecretHub.Core.Cache,
+      SecretHub.Core.AccessAudit.IngestionGate,
       {Task.Supervisor, name: SecretHub.Core.HumanAccess.BackendSupervisor, max_children: 40}
     ]
   end

@@ -109,44 +109,99 @@ defmodule SecretHub.Core.Audit do
     end
   end
 
-  @max_retries 10
-  defp do_log_event(event_attrs, retry_count, signing_key) do
-    # Only the head position and digest are needed while the append lock
-    # is held. Avoid loading or decoding the previous event's entire envelope.
-    last_entry =
-      Repo.one(
-        from(a in AuditLog,
-          order_by: [desc: a.sequence_number],
-          limit: 1,
-          select: %{sequence_number: a.sequence_number, current_hash: a.current_hash}
-        )
+  @doc """
+  Append a bounded list of events atomically and return the persisted entries in
+  input order. Each event passes the ordinary changeset checks and links to the
+  signature chain in sequence. The append lock lasts until the outer transaction
+  commits, including when a caller also persists related observations.
+  """
+  @spec log_events([map()]) :: {:ok, [AuditLog.t()]} | {:error, term()}
+  def log_events(events) when is_list(events) and length(events) in 1..100 do
+    with {:ok, signing_key} <- SigningKeys.active(Application.get_all_env(:secrethub_core)) do
+      Repo.transaction(fn ->
+        acquire_append_lock!()
+        {rows, _} = Enum.map_reduce(events, append_head(), &batch_row!(&1, &2, signing_key))
+        insert_batch!(rows)
+      end)
+    end
+  end
+
+  def log_events(_), do: {:error, :invalid_batch}
+
+  # Partition routing need not preserve RETURNING order. Fail closed even
+  # if a database trigger silently suppresses one of the inserts.
+  defp insert_batch!(rows) do
+    count = length(rows)
+
+    case Repo.insert_all(AuditLog, rows, returning: true) do
+      {^count, logs} -> Enum.sort_by(logs, & &1.sequence_number)
+      _ -> Repo.rollback(:incomplete_append)
+    end
+  end
+
+  defp batch_row!(attrs, head, signing_key) when is_map(attrs) do
+    unless Enum.all?(Map.keys(attrs), &is_atom/1), do: Repo.rollback(:invalid_batch)
+
+    case signed_changeset(attrs, head, signing_key) do
+      {:ok, changeset} ->
+        # insert_all/3 skips schema defaults. Keep both versions explicit,
+        # even if casting omitted an unchanged default from the changeset.
+        row =
+          changeset.changes
+          |> Map.put(:hash_version, Ecto.Changeset.get_field(changeset, :hash_version))
+          |> Map.put(:signature_version, signing_key.version)
+
+        {row, row}
+
+      {:error, reason} ->
+        Repo.rollback(reason)
+    end
+  end
+
+  defp batch_row!(_, _, _), do: Repo.rollback(:invalid_batch)
+
+  defp append_head do
+    Repo.one(
+      from(a in AuditLog,
+        order_by: [desc: a.sequence_number],
+        limit: 1,
+        select: %{sequence_number: a.sequence_number, current_hash: a.current_hash}
       )
+    ) || %{sequence_number: 0, current_hash: "GENESIS"}
+  end
 
-    # Generate sequence number and hash chain
-    sequence_number = if last_entry, do: last_entry.sequence_number + 1, else: 1
-    previous_hash = if last_entry, do: last_entry.current_hash, else: "GENESIS"
+  defp signed_changeset(event_attrs, head, signing_key) do
+    timestamp = DateTime.utc_now() |> DateTime.truncate(:second)
 
-    # Prepare audit log entry
     attrs =
       event_attrs
       |> Map.put(:event_id, Ecto.UUID.generate())
-      |> Map.put(:sequence_number, sequence_number)
-      |> Map.put(:timestamp, DateTime.utc_now() |> DateTime.truncate(:second))
-      |> Map.put(:previous_hash, previous_hash)
+      |> Map.put(:sequence_number, head.sequence_number + 1)
+      |> Map.put(:timestamp, timestamp)
+      |> Map.put(:previous_hash, head.current_hash)
       |> Map.put(:signature_version, signing_key.version)
       |> Map.put(:signing_key_id, signing_key.id)
-      |> Map.put(:correlation_id, Map.get(event_attrs, :correlation_id, Ecto.UUID.generate()))
-      |> Map.put(:created_at, DateTime.utc_now() |> DateTime.truncate(:second))
+      |> Map.put_new_lazy(:correlation_id, &Ecto.UUID.generate/0)
+      |> Map.put(:created_at, timestamp)
 
     with {:ok, changeset} <- validate_and_normalize_attrs(attrs) do
       audit_log = Ecto.Changeset.apply_changes(changeset)
       current_hash = calculate_entry_hash(audit_log)
       signature = sign_entry(%{audit_log | current_hash: current_hash}, signing_key.secret)
 
-      changeset
-      |> Ecto.Changeset.put_change(:current_hash, current_hash)
-      |> Ecto.Changeset.put_change(:signature, signature)
-      |> Repo.insert()
+      signed =
+        changeset
+        |> Ecto.Changeset.put_change(:current_hash, current_hash)
+        |> Ecto.Changeset.put_change(:signature, signature)
+
+      {:ok, signed}
+    end
+  end
+
+  @max_retries 10
+  defp do_log_event(event_attrs, retry_count, signing_key) do
+    with {:ok, signed} <- signed_changeset(event_attrs, append_head(), signing_key) do
+      Repo.insert(signed)
     end
     |> case do
       {:ok, log} = result ->

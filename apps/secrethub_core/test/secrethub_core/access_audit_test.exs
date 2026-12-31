@@ -43,6 +43,89 @@ defmodule SecretHub.Core.AccessAuditTest do
     }
   end
 
+  test "concurrent retries commit once and different producers retain their own high water marks",
+       ctx do
+    a = event(ctx, 5, "admitted")
+    b = event(ctx, 2, "admitted")
+    c = event(%{ctx | producer: Ecto.UUID.generate()}, 5, "admitted")
+    batch = [a, b, c]
+    ids = Enum.map(batch, & &1["event_id"])
+    parent = self()
+
+    tasks =
+      for _ <- 1..4 do
+        Task.async(fn ->
+          Repo.put_dynamic_repo(:runtime_authorization_fixture)
+          send(parent, :ready)
+
+          receive do
+            :submit -> AccessAudit.ingest(ctx.identity, batch)
+          end
+        end)
+      end
+
+    for _ <- tasks, do: assert_receive(:ready, 2_000)
+    Enum.each(tasks, &send(&1.pid, :submit))
+    results = Task.await_many(tasks, 10_000)
+
+    assert Enum.frequencies(results) == %{
+             {:ok, %{accepted: ids, duplicates: []}} => 1,
+             {:ok, %{accepted: [], duplicates: ids}} => 3
+           }
+
+    assert Repo.aggregate(Observation, :count) == 3
+    assert Repo.aggregate(Request, :count) == 3
+    assert Repo.aggregate(AuditLog, :count) == 3
+    assert Repo.get_by!(Producer, producer_id: ctx.producer).event_count == 2
+    assert Repo.get_by!(Producer, producer_id: ctx.producer).last_sequence == 5
+    assert Repo.get_by!(Producer, producer_id: c["producer_id"]).event_count == 1
+    assert {:ok, :valid} = Audit.verify_chain()
+  end
+
+  test "an idle namespace writer excludes maintenance but lets unrelated writers commit", ctx do
+    ns = "agent:" <> ctx.identity.agent_id
+
+    Repo.transaction(fn ->
+      assert {:ok, _} =
+               AccessAudit.ingest(ctx.identity, [], %{
+                 "pending_events" => 0,
+                 "pending_bytes" => 0,
+                 "quarantined_events" => 0,
+                 "oldest_pending_at" => nil,
+                 "journal_status" => "healthy"
+               })
+
+      task =
+        Task.async(fn ->
+          Repo.put_dynamic_repo(:runtime_authorization_fixture)
+
+          Repo.transaction(fn ->
+            Repo.query!("SET LOCAL lock_timeout = '2s'")
+            key = "secrethub:access-audit:v1"
+
+            assert [[false, false]] =
+                     Repo.query!(
+                       """
+                       SELECT pg_try_advisory_xact_lock(hashtextextended($1::text, 0)),
+                              pg_try_advisory_xact_lock(hashtext($1::text), hashtext($2::text))
+                       """,
+                       [key, ns]
+                     ).rows
+
+            AccessAudit.record_core(%{
+              agent_id: "another-agent",
+              outcome: :denied,
+              reason_code: :permission_denied
+            })
+          end)
+        end)
+
+      assert {:ok, {:ok, %Observation{}}} = Task.await(task, 5_000)
+    end)
+
+    assert {:ok, :valid} = Audit.verify_chain()
+  end
+
   test "100 accepted operations retain 60 success 20 denied 10 error 10 incomplete independent of phases and retries",
        ctx do
     for n <- 1..100 do

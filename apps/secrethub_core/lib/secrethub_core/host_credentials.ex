@@ -98,46 +98,43 @@ defmodule SecretHub.Core.HostCredentials do
           current_principal(principal)
         end)
 
-      decision =
-        with :ok <- authorized do
-          policies =
-            CredentialTimings.measure(:policies, fn ->
-              RuntimeAuthorization.subject_policies("agent:" <> principal.agent_id)
-            end)
-
-          CredentialTimings.measure(:decision, fn ->
-            decide(%{principal: principal, policies: policies}, operation, request)
-          end)
-        end
+      decision = authorize(authorized, principal, operation, request)
 
       decision_event =
         CredentialTimings.measure(:observation, fn ->
           observe!(principal, operation, evidence(decision), context)
         end)
 
-      case decision do
-        {:ok, plan} ->
-          result = CredentialTimings.measure(:effect, fn -> perform!(principal, plan) end)
-
-          CredentialTimings.measure(:observation, fn ->
-            observe!(principal, operation, access_evidence(plan, decision_event), context)
-          end)
-
-          CredentialTimings.measure(:chain, fn ->
-            chain!(principal, operation, {:ok, result}, plan)
-          end)
-
-          {:ok, Map.put(result, "audit_event_id", decision_event.event_id)}
-
-        {:error, reason} ->
-          chain!(principal, operation, {:error, reason}, nil)
-          {:error, reason}
-      end
+      apply_decision(principal, operation, decision, decision_event, context)
     end)
     |> case do
       {:ok, result} -> result
       {:error, reason} -> failed(principal, operation, reason, context)
     end
+  end
+
+  defp authorize(authorized, principal, operation, request) do
+    with :ok <- authorized do
+      policies =
+        CredentialTimings.measure(:policies, fn ->
+          RuntimeAuthorization.subject_policies("agent:" <> principal.agent_id)
+        end)
+
+      CredentialTimings.measure(:decision, fn ->
+        decide(%{principal: principal, policies: policies}, operation, request)
+      end)
+    end
+  end
+
+  defp apply_decision(principal, operation, {:ok, plan}, decision, context) do
+    result = CredentialTimings.measure(:effect, fn -> perform!(principal, plan) end)
+    record_success!(principal, operation, plan, decision, context, result)
+    {:ok, Map.put(result, "audit_event_id", decision.event_id)}
+  end
+
+  defp apply_decision(principal, operation, {:error, _} = error, _decision, _context) do
+    chain!(principal, operation, error, nil)
+    error
   end
 
   # Writers serialize through the global epoch; readers share it. Entity rows
@@ -705,7 +702,31 @@ defmodule SecretHub.Core.HostCredentials do
   defp outcome(reason) when reason in @denied, do: "denied"
   defp outcome(_), do: "error"
 
+  # A read still requires a persisted grant before extraction. Once successful,
+  # its access evidence and the operation can share one checked append.
+  defp record_success!(principal, "credential_read" = op, plan, decision, ctx, result) do
+    CredentialTimings.measure(:observation, fn ->
+      observation = observation_attrs(principal, op, access_evidence(plan, decision), ctx)
+      chain = chain_attrs(principal, op, {:ok, result}, plan)
+      checked!(AccessAudit.record_read_access(observation, chain))
+    end)
+  end
+
+  defp record_success!(principal, op, plan, decision, ctx, result) do
+    observe!(principal, op, access_evidence(plan, decision), ctx)
+    chain!(principal, op, {:ok, result}, plan)
+  end
+
   defp observe!(principal, operation, attrs, context) do
+    observation_attrs(principal, operation, attrs, context)
+    |> AccessAudit.record_core()
+    |> checked!()
+  end
+
+  defp checked!({:ok, observation}), do: observation
+  defp checked!({:error, _}), do: Repo.rollback(:audit_unavailable)
+
+  defp observation_attrs(principal, operation, attrs, context) do
     %{
       schema_version: 2,
       request_id: context.request_id,
@@ -718,21 +739,20 @@ defmodule SecretHub.Core.HostCredentials do
       duration_us: max(System.monotonic_time(:microsecond) - context.started, 0)
     }
     |> Map.merge(attrs)
-    |> AccessAudit.record_core()
-    |> case do
-      {:ok, observation} -> observation
-      {:error, _} -> Repo.rollback(:audit_unavailable)
-    end
   end
 
   defp chain!(principal, operation, outcome, plan) do
+    checked!(Audit.log_event(chain_attrs(principal, operation, outcome, plan)))
+  end
+
+  defp chain_attrs(principal, operation, outcome, plan) do
     {granted, status} =
       case outcome do
         {:ok, result} -> {true, result["status"]}
         {:error, reason} -> {false, Event.reason(reason, 2)}
       end
 
-    attrs = %{
+    %{
       event_type: Map.fetch!(@chain_events, operation),
       actor_type: "agent",
       actor_id: principal.agent_public_id,
@@ -745,11 +765,6 @@ defmodule SecretHub.Core.HostCredentials do
         result: status
       }
     }
-
-    case Audit.log_event(attrs) do
-      {:ok, _} -> :ok
-      _ -> Repo.rollback(:audit_unavailable)
-    end
   end
 
   # Invalid requests and aborted effects still leave committed evidence.

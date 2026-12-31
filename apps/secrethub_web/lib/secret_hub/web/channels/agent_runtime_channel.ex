@@ -8,6 +8,7 @@ defmodule SecretHub.Web.AgentRuntimeChannel do
   require Logger
 
   alias SecretHub.Core.AccessAudit
+  alias SecretHub.Core.AccessAudit.IngestionGate
   alias SecretHub.Core.Agents
   alias SecretHub.Core.Agents.CertificateRenewal
   alias SecretHub.Core.Agents.ConnectionManager
@@ -168,21 +169,15 @@ defmodule SecretHub.Web.AgentRuntimeChannel do
   end
 
   def handle_in("audit:batch", payload, socket) do
-    with_runtime_authorized(socket, fn ->
-      cond do
-        "access_audit_v1" not in (socket.assigns[:runtime_capabilities] || []) ->
-          {:reply, {:error, %{reason: "unsupported_schema"}}, socket}
+    result =
+      IngestionGate.run(fn ->
+        with_runtime_authorized(socket, fn -> authorized_audit_batch(socket, payload) end)
+      end)
 
-        not is_map(payload) or Enum.any?(Map.keys(payload), &(&1 not in ["events", "health"])) ->
-          {:reply, {:error, %{reason: "invalid_event"}}, socket}
-
-        not workload_capable?(socket) and workload_audit?(payload) ->
-          {:reply, {:error, %{reason: "unsupported_schema"}}, socket}
-
-        true ->
-          CredentialTimings.run(:batch, fn -> audit_batch_reply(socket, payload) end)
-      end
-    end)
+    case result do
+      :busy -> audit_failure(socket, :audit_unavailable)
+      response -> response
+    end
   rescue
     error ->
       # Exception messages can contain request data; expose only the bounded
@@ -801,6 +796,22 @@ defmodule SecretHub.Web.AgentRuntimeChannel do
 
   defp audit_correlation(_), do: audit_correlation(%{})
 
+  defp authorized_audit_batch(socket, payload) do
+    cond do
+      "access_audit_v1" not in (socket.assigns[:runtime_capabilities] || []) ->
+        {:reply, {:error, %{reason: "unsupported_schema"}}, socket}
+
+      not is_map(payload) or Enum.any?(Map.keys(payload), &(&1 not in ["events", "health"])) ->
+        {:reply, {:error, %{reason: "invalid_event"}}, socket}
+
+      not workload_capable?(socket) and workload_audit?(payload) ->
+        {:reply, {:error, %{reason: "unsupported_schema"}}, socket}
+
+      true ->
+        CredentialTimings.run(:batch, fn -> audit_batch_reply(socket, payload) end)
+    end
+  end
+
   defp audit_batch_reply(socket, payload) do
     identity = %{
       agent_id: socket.assigns.agent_id,
@@ -818,16 +829,20 @@ defmodule SecretHub.Web.AgentRuntimeChannel do
         {:reply, {:ok, acknowledgement}, socket}
 
       {:error, reason} ->
-        disposition = audit_error(reason)
-
-        Telemetry.emit(:ingestion_result, %{count: 1}, %{
-          source: "core",
-          outcome: "error",
-          reason_code: disposition
-        })
-
-        {:reply, {:error, %{reason: disposition}}, socket}
+        audit_failure(socket, reason)
     end
+  end
+
+  defp audit_failure(socket, reason) do
+    disposition = audit_error(reason)
+
+    Telemetry.emit(:ingestion_result, %{count: 1}, %{
+      source: "core",
+      outcome: "error",
+      reason_code: disposition
+    })
+
+    {:reply, {:error, %{reason: disposition}}, socket}
   end
 
   defp workload_capable?(socket),

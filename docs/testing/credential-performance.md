@@ -57,10 +57,11 @@ Only constant stage names and numbers are exported.
 | Agent `journal`, `send`, `finish` | Durable admission, attempt and intent, socket send, then terminal record |
 | Core `read` | Phoenix channel handling through reply construction, including runtime authorization |
 | Core `principal`, `identity`, `policies`, `decision` | Identity resolution, locked revalidation, policy load and policy plus source checks |
-| Core `effect`, `observation`, `chain` | Credential extraction, two signed Core observations, additional signed operation |
+| Core `effect`, `observation`, `chain` | Credential extraction, two Core observation writes, both signed appends (including the operation) |
 | Core `query`, `queue` | Ecto query execution and pool checkout times in the read process |
-| Core `access_lock`, `append_lock` | SQL time for transaction-level advisory lock calls, including client round trips |
+| Core `access_lock`, `namespace_lock`, `append_lock` | SQL time for the shared maintenance barrier, exclusive namespace lock and global chain lock, including round trips |
 | Core `batch` and `batch_*` | Agent journal uploads, including health-only batches, measured separately from reads |
+| Core `batch_admission` | Time waiting for upload admission before borrowing a database connection, including busy attempts |
 
 The driver subtracts Core snapshots around each phase. Divide a stage's
 `*_us` by its `*_count` for mean time per call, or by `read_count` for total
@@ -85,8 +86,22 @@ and require service to recover. Above journal capacity a request can be
 rejected even on a healthy connection. Never relax the admission, identity,
 policy, durable delivery or signing checks to reach a throughput target.
 
-Repeated observations within one Agent batch retain their individual
-signatures, sequence and duplicate checks. The projection for each changed
-request is updated once inside that same transaction before acknowledgement.
-The chain head query selects only sequence and digest. Core still revalidates
-the live identity under the same locks on every read.
+Each Core node admits one Agent journal upload at a time. Up to 32 callers
+can wait in FIFO order for at most 500 ms before database checkout. A busy
+response leaves the journal pending for retry. This deadline only covers
+admission. The Agent submits at most 32 events per call. When a backlog
+remains and every submitted event was acknowledged, it retries after 50 ms.
+Partial acknowledgements and failures cannot trigger this fast path.
+
+Writers take a shared maintenance lock and an exclusive namespace lock.
+Retention, rebuild and older writers still take the exclusive maintenance
+lock. Within an upload, Core classifies retries in order, aggregates producer
+updates and projects each changed request once. Each event retains its own
+sequence and signature on the single global chain. Core locks the chain head
+for a bounded append and checks the number of inserted rows before returning
+any acknowledgement.
+
+For a successful host read, Core revalidates identity and writes the signed
+decision before credential extraction. The second append signs the access
+observation and the operation separately. All three records share the read
+transaction. An incomplete append aborts it and prevents delivery.

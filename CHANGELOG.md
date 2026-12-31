@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Batch signed audit appends and Agent replay checks, serialize access
+  projections per namespace and bound upload contention before database
+  checkout. Keep individual signatures, transactional read auditing and
+  explicit journal acknowledgements. See [credential performance](docs/testing/credential-performance.md).
+
 - Remove the Agent's blocking accept loop from credential dispatch. Reduce
   repeated identity and audit projection queries. Add optional
   [credential timings and load tests](docs/testing/credential-performance.md)

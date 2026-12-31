@@ -73,11 +73,12 @@ class QualificationTest(unittest.TestCase):
             before = qualification.profile(Mock(return_value="100"))
         self.assertNotIn('hidden_count', before)
         after = {k: v + 1 for k, v in before.items()}
-        after.update(observation_count=12, access_lock_count=12, append_lock_count=13)
+        after.update(observation_count=12, access_lock_count=12, namespace_lock_count=12,
+                     chain_count=12, append_lock_count=12)
         with patch.object(qualification, 'record') as report, \
                 patch.object(qualification, 'profile', return_value=after):
             qualification.finish_profile(None, before, 'burst')
-            self.assertEqual(report.call_args.kwargs['append_lock_count'], 3)
+            self.assertEqual(report.call_args.kwargs['append_lock_count'], 2)
             after['access_lock_count'] = 11
             with self.assertRaises(CheckFailed):
                 qualification.finish_profile(None, before, 'burst')
