@@ -41,6 +41,11 @@ defmodule SecretHub.Agent.AccessAudit.Journal do
   def batch_through(version, server \\ __MODULE__) when version in [2, 3],
     do: call(server, {:batch_through, version})
 
+  @doc false
+  def upload_due?(limit, quiet_ms, server) do
+    call(server, {:upload_due, limit, quiet_ms}) == true
+  end
+
   def acknowledge(ids, server \\ __MODULE__), do: call(server, {:acknowledge, ids})
   def quarantine(ids, reason, server \\ __MODULE__), do: call(server, {:quarantine, ids, reason})
 
@@ -74,6 +79,7 @@ defmodule SecretHub.Agent.AccessAudit.Journal do
       producer_id: nil,
       pending: %{},
       pending_since: %{},
+      last_append_ms: System.monotonic_time(:millisecond),
       quarantine: %{},
       reservations: %{},
       status: :healthy,
@@ -263,6 +269,14 @@ defmodule SecretHub.Agent.AccessAudit.Journal do
     {:reply, {:ok, bounded_batch(compatible), blocked != []}, state}
   end
 
+  # The reporter can check for a full batch or the end of a burst without
+  # walking pending events, copying envelopes or computing network health.
+  def handle_call({:upload_due, limit, quiet_ms}, _from, state) do
+    count = map_size(state.pending)
+    quiet = System.monotonic_time(:millisecond) - state.last_append_ms
+    {:reply, count >= limit or (count > 0 and quiet >= quiet_ms), state}
+  end
+
   def handle_call({:acknowledge, []}, _from, state), do: {:reply, :ok, state}
 
   def handle_call({:acknowledge, ids}, _from, state) do
@@ -397,12 +411,14 @@ defmodule SecretHub.Agent.AccessAudit.Journal do
   end
 
   defp enqueue_written(event, state) do
+    now = System.monotonic_time(:millisecond)
+
     %{
       state
       | sequence: event["producer_sequence"],
+        last_append_ms: now,
         pending: Map.put(state.pending, event["event_id"], event),
-        pending_since:
-          Map.put(state.pending_since, event["event_id"], System.monotonic_time(:millisecond))
+        pending_since: Map.put(state.pending_since, event["event_id"], now)
     }
   end
 

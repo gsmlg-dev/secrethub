@@ -44,6 +44,34 @@ defmodule SecretHub.Core.AccessAudit.Batch do
   def classify!(_namespace, []), do: {[], []}
 
   def classify!(namespace, events) do
+    rows = probe!(namespace, events)
+    classify_rows!(namespace, events, rows)
+  end
+
+  # A server-generated grant and access must both be new. The caller owns
+  # the namespace until commit. Only the two producer keys and the request
+  # are reserved here. The terminal evidence is still observed after the read.
+  def reserve_read!(ns, %{"event_id" => grant_id} = grant, access_id) do
+    next = %{
+      grant
+      | "event_id" => access_id,
+        "producer_sequence" => grant["producer_sequence"] + 1
+    }
+
+    case probe!(ns, [grant, next]) do
+      [
+        [nil, _, _, _, _, false, false, nil, false, n],
+        [nil, _, _, _, _, false, false, nil, false, n]
+      ]
+      when n + 2 <= @max_request_observations and access_id != grant_id ->
+        n
+
+      _ ->
+        Repo.rollback(:audit_unavailable)
+    end
+  end
+
+  defp probe!(namespace, events) do
     params = [
       namespace,
       Enum.map(events, &Ecto.UUID.dump!(&1["producer_id"])),
@@ -56,6 +84,10 @@ defmodule SecretHub.Core.AccessAudit.Batch do
     rows = Repo.query!(@probe, params, cache_statement: "access_audit_replay_v1").rows
     if length(rows) != length(events), do: Repo.rollback(:audit_unavailable)
 
+    rows
+  end
+
+  defp classify_rows!(namespace, events, rows) do
     # Mirror sequential insertion for conflicts and duplicates within the
     # same batch. Only newly admitted rows consume a request slot.
     initial = %{

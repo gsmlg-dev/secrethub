@@ -66,7 +66,7 @@ defmodule SecretHub.Core.AccessAudit.IngestionGateTest do
     end
 
     assert :done = IngestionGate.run(fn -> :done end, gate, 1_000)
-    assert %{owner: nil, waiting: []} = :sys.get_state(gate)
+    assert %{owners: [], waiting: []} = :sys.get_state(gate)
     assert {:monitors, []} = Process.info(gate, :monitors)
   end
 
@@ -86,6 +86,25 @@ defmodule SecretHub.Core.AccessAudit.IngestionGateTest do
 
     assert :done = IngestionGate.run(fn -> :done end, gate, 1_000)
     assert :busy = IngestionGate.run(fn -> flunk("missing gate") end, :missing_upload_gate)
+  end
+
+  test "multiple read slots are independent of the upload gate", %{gate: uploads} do
+    reads =
+      start_supervised!(Supervisor.child_spec({IngestionGate, name: nil, slots: 2}, id: :reads))
+
+    a = hold(reads)
+    b = hold(reads)
+    assert_receive {:running, ^a}, 1_000
+    assert_receive {:running, ^b}, 1_000
+    c = hold(reads)
+    await_waiters(reads, 1)
+    assert :ok = IngestionGate.run(fn -> :ok end, uploads, 1_000)
+    refute_received {:running, ^c}
+    Process.exit(a, :kill)
+    assert_receive {:running, ^c}, 1_000
+    assert length(:sys.get_state(reads).owners) == 2
+    send(b, :release)
+    send(c, :release)
   end
 
   defp hold(gate) do

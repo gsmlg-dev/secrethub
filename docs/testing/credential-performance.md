@@ -40,6 +40,34 @@ drain. Watch for refused reads and missed slots. A shorter fixed-size burst
 can end between periodic audit uploads. Repeat runs at equal duration and
 inspect outstanding journal events before using the results to plan capacity.
 
+### Same-host comparison
+
+Include both `[fleet-matrix]` and `[fleet-repeat]` on a main push. For manual
+dispatch select 32 extra Agents, enable `repeat_on_host` and use at most 300
+paced seconds. After the ordinary restart test, all 32 extra Agents stay
+connected on one runner. The driver changes the active subset each round.
+
+| Round | Active Agent counts in execution order |
+| --- | --- |
+| 1 | 8, 16, 32 |
+| 2 | 16, 32, 8 |
+| 3 | 32, 8, 16 |
+
+Each size runs a 512-read burst and a paced window. Compare all three
+`fleet_repeat_<round>_<size>_<kind>` records and their matching Core deltas.
+Report the range as well as the median. The slow-read counts use unrounded
+durations of at least 100 ms and 1 s. Check affected streams, worst per-stream
+p95 and minimum completed reads to identify uneven service. Pooling the three
+windows can hide an outlier. The per-window drain time includes polling.
+
+The driver matches each host's complete decisions and deliveries to the
+actual number of successful reads, including warm-ups. It checks the same
+per-host totals again on the restored database before Core starts. With push
+defaults and no missed slots, the 32-Agent job must reconcile 9,128 reads
+including its initial workload. The report stores only aggregate counts.
+This experiment shares hardware and growing tables across rounds. Use
+the separate continuous test for steady-state claims.
+
 ## Where time is spent
 
 The release fixture enables `SECRET_HUB_CORE_CREDENTIAL_TIMINGS=1` and, on
@@ -56,6 +84,8 @@ Only constant stage names and numbers are exported.
 | Agent `upstream` | Connection call including queueing, WebSocket transport, Core and response |
 | Agent `journal`, `send`, `finish` | Durable admission, attempt and intent, socket send, then terminal record |
 | Core `read` | Phoenix channel handling through reply construction, including runtime authorization |
+| Core `read_admission` | Waiting for a read slot before any database checkout |
+| Core `append_window` | First successful append lock call's return through end of read, including commit and reply construction. An approximation of time holding the lock |
 | Core `principal`, `identity`, `policies`, `decision` | Identity resolution, locked revalidation, policy load and policy plus source checks |
 | Core `effect`, `observation`, `chain` | Credential extraction, two Core observation writes, both signed appends (including the operation) |
 | Core `query`, `queue` | Ecto query execution and pool checkout times in the read process |
@@ -86,12 +116,22 @@ and require service to recover. Above journal capacity a request can be
 rejected even on a healthy connection. Never relax the admission, identity,
 policy, durable delivery or signing checks to reach a throughput target.
 
+Each Core node has a separate FIFO for Agent credential reads. Up to
+`min(4, max(1, pool_size - 2))` reads run concurrently. Up to 64 more
+can wait four seconds before checkout. An admission failure returns an
+unavailable response. Other traffic can still use the database pool.
+
 Each Core node admits one Agent journal upload at a time. Up to 32 callers
 can wait in FIFO order for at most 75 ms before database checkout. A busy
 response leaves the journal pending for retry. This deadline only covers
 admission. The Agent submits at most 32 events per call. When a backlog
 remains and every submitted event was acknowledged, it retries after 50 ms.
 Partial acknowledgements and failures cannot trigger this fast path.
+With the default five-second heartbeat the Agent checks local backlog
+every 250 ms after a full acknowledgement. It can send earlier with 32
+events or 1.25 seconds of quiet. Pending uploads that receive `audit_busy`
+retry with jitter capped at 800 ms. Transport failures keep the longer
+backoff.
 
 Writers take a shared maintenance lock and an exclusive namespace lock.
 Retention, rebuild and older writers still take the exclusive maintenance
@@ -104,5 +144,7 @@ any acknowledgement.
 For a successful host read, Core revalidates identity and writes the signed
 decision before credential extraction. The second append signs the access
 observation and the operation separately. Both observations share the same
-namespace lock. The producer advances by two and the request projection is
+namespace lock. A single replay probe checks that both generated IDs,
+both producer sequences and two request slots are available before extraction.
+The producer advances by two and the request projection is
 updated once, with the signed decision already visible in this transaction. An incomplete append aborts it and prevents delivery.

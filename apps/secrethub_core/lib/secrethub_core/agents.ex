@@ -676,8 +676,18 @@ defmodule SecretHub.Core.Agents do
   end
 
   defp runtime_agent_and_certificate(agent_id, certificate_id) do
-    case {Repo.get_by(Agent, agent_id: agent_id), Repo.get(Certificate, certificate_id)} do
-      {nil, _certificate} -> {:error, :agent_not_found}
+    # Resolve both records in one snapshot. Join on the presented ID so a
+    # different existing certificate still reaches the binding check below.
+    query =
+      from(a in Agent,
+        left_join: c in Certificate,
+        on: c.id == ^certificate_id,
+        where: a.agent_id == ^agent_id,
+        select: {a, c}
+      )
+
+    case Repo.one(query) do
+      nil -> {:error, :agent_not_found}
       {_agent, nil} -> {:error, :certificate_not_found}
       {%Agent{} = agent, %Certificate{} = certificate} -> {:ok, agent, certificate}
     end

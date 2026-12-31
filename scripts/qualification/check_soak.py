@@ -11,12 +11,79 @@ def expect(valid):
         raise ValueError('Incomplete or inconsistent soak evidence')
 
 
+def _check_window(core, fleet, size):
+    reads = fleet['reads']
+    expect(fleet['agents'] == size and reads >= size)
+    expect(core['read_count'] == reads + size)  # one connection warmup per participant
+    expect(core['query_count'] > 0 and core['access_lock_count'] > 0)
+    expect(fleet['seconds'] > 0 and fleet['reads_per_second'] > 0 and fleet['drain_seconds'] >= 0)
+    expect(0 <= fleet['p50_ms'] <= fleet['p95_ms'] <= fleet['p99_ms'] <= fleet['p100_ms'])
+    expect(0 <= fleet['stream_max_p95_ms'] <= fleet['p100_ms'])
+    slow = fleet['slow_reads_100ms']
+    streams = fleet['slow_streams_100ms']
+    expect(0 <= fleet['slow_reads_1000ms'] <= slow <= reads)
+    expect(0 <= streams <= min(slow, size) and slow <= streams * fleet['max_stream_reads'])
+    expect(0 < size * fleet['min_stream_reads'] <= reads <= size * fleet['max_stream_reads'])
+
+
+def _check_repeats(names, by_name, total):
+    # The ordinary matrix is still independently verifiable. Reject partial,
+    # duplicated or reordered experiments even when checked outside CI.
+    events = [name for name in names if name.startswith(('fleet_repeat_', 'core_repeat_'))]
+    requested = os.getenv('SH_FLEET_REPEATS')
+    expect(requested in (None, '0', '3'))
+    if not events:
+        expect(requested != '3')
+        return
+    expect(requested != '0' and by_name['fleet_audit']['agents'] == 32)
+    expect('fleet_repeat_audit' in by_name and 'fleet_sustained' in by_name)
+    summary = by_name['fleet_repeat_audit']
+    seconds, interval = summary['paced_seconds'], summary['interval_ms']
+    expect(summary['agents'] == 32 and summary['rounds'] == 3)
+    expect(1 <= seconds <= 1800 and 100 <= interval <= min(10000, seconds * 1000))
+    expect(int(os.getenv('SH_FLEET_SECONDS', str(seconds))) == seconds)
+    expect(int(os.getenv('SH_FLEET_INTERVAL_MS', str(interval))) == interval)
+    expect(by_name['fleet_sustained']['interval_ms'] == interval)
+    expected = []
+    measured = warmups = scheduled = missed = 0
+    for number, sizes in enumerate(((8, 16, 32), (16, 32, 8), (32, 8, 16)), 1):
+        for size in sizes:
+            for kind in ('burst', 'paced'):
+                key = f'repeat_{number}_{size}_{kind}'
+                core, fleet = 'core_' + key, 'fleet_' + key
+                expected.extend([core, fleet])
+                expect(core in by_name and fleet in by_name)
+                row = by_name[fleet]
+                _check_window(by_name[core], row, size)
+                if kind == 'burst':
+                    expect(row['reads'] == 512)
+                    expect(row['min_stream_reads'] == row['max_stream_reads'] == 512 // size)
+                else:
+                    slots = math.ceil(seconds * 1000 * size / interval)
+                    expect(row['seconds'] >= seconds and row['interval_ms'] == interval)
+                    expect(row['scheduled_reads'] == slots and row['missed_reads'] >= 0)
+                    expect(row['reads'] + row['missed_reads'] == slots)
+                    expect(row['max_stream_reads'] <= math.ceil(slots / size))
+                    scheduled += slots
+                    missed += row['missed_reads']
+                measured += row['reads']
+                warmups += size
+                expect(row['cumulative_confirmed_reads'] == total + measured + warmups)
+    expect(events == expected + ['fleet_repeat_audit'])
+    expect(names.index('fleet_audit') < names.index(events[0]))
+    expect(names.index(events[-1]) < names.index('backup'))
+    expect(summary['measured_reads'] == measured and summary['warmup_reads'] == warmups)
+    expect(summary['scheduled_reads'] == scheduled and summary['missed_reads'] == missed)
+    expect(summary['confirmed_reads'] == measured + warmups)
+    expect(summary['cumulative_confirmed_reads'] == total + measured + warmups)
+
+
 def check(path, seconds, rollback=False):
     expect(60 <= seconds <= 259200 and path.stat().st_size <= 4 * 1024 * 1024)
     rows = [json.loads(line) for line in path.read_text(encoding='ascii').splitlines()]
     expect(len(rows) > 0)
     for row in rows:
-        expect(isinstance(row, dict) and 'event' in row)
+        expect(isinstance(row, dict) and isinstance(row.get('event'), str))
         expect(all(type(v) in (int, float) and math.isfinite(v)
                    for k, v in row.items() if k != 'event'))
     names = [r['event'] for r in rows]
@@ -54,6 +121,13 @@ def check(path, seconds, rollback=False):
         expect(paced['seconds'] >= int(os.getenv('SH_FLEET_SECONDS', '0')))
         total += paced['reads'] + size
     expect(by_name['fleet_audit']['confirmed_reads'] == total)
+    _check_repeats(names, by_name, total)
+    restored = by_name['database_restored']
+    # Historical non-repeat reports have no per-Agent restore evidence.
+    if ('SH_FLEET_REPEATS' in os.environ or 'fleet_repeat_audit' in by_name
+            or 'fleet_agents' in restored or 'fleet_confirmed_reads' in restored):
+        cumulative = by_name.get('fleet_repeat_audit', {}).get('cumulative_confirmed_reads', total)
+        expect(restored.get('fleet_agents') == size and restored.get('fleet_confirmed_reads') == cumulative)
     if 'SH_FLEET_AGENTS' in os.environ:
         expect(size == int(os.environ['SH_FLEET_AGENTS']))
         expect(measured == size * int(os.getenv('SH_FLEET_REQUESTS', str(measured // size))))

@@ -8,6 +8,9 @@ defmodule SecretHub.Agent.AccessAudit.Reporter do
   # Keep a hot journal moving without monopolizing the shared channel.
   @upload_limit 32
   @drain_interval 50
+  @heartbeat 5_000
+  @check_interval 250
+  @quiet_interval 1_250
 
   def start_link(opts \\ []),
     do: GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
@@ -22,16 +25,33 @@ defmodule SecretHub.Agent.AccessAudit.Reporter do
        submit: Keyword.get(opts, :submit, &Connection.submit_audit_batch/1),
        kubernetes_audit_capable?:
          Keyword.get(opts, :kubernetes_audit_capable?, &Connection.kubernetes_audit_capable?/0),
-       interval: Keyword.get(opts, :interval, 5_000),
+       interval: Keyword.get(opts, :interval, @heartbeat),
+       deadline: nil,
+       busy_retries: 0,
        retries: 0
      }}
   end
 
   @impl true
-  def handle_info(:upload, state) do
+  def handle_info(:timeout, %{deadline: deadline} = state) when is_integer(deadline) do
+    if System.monotonic_time(:millisecond) >= deadline or
+         Journal.upload_due?(@upload_limit, @quiet_interval, state.journal) do
+      report(state)
+    else
+      wait_for_events(state)
+    end
+  end
+
+  def handle_info(message, state) when message in [:timeout, :upload], do: report(state)
+
+  @impl true
+  def format_status(status),
+    do: status |> Map.put(:state, :redacted) |> Map.put(:message, :redacted)
+
+  defp report(state) do
     started = System.monotonic_time(:microsecond)
 
-    {result, drain?} = upload(state, Journal.batch_through(peer_version(state), state.journal))
+    {result, mode} = upload(state, Journal.batch_through(peer_version(state), state.journal))
 
     Telemetry.emit(
       :upload_result,
@@ -39,22 +59,36 @@ defmodule SecretHub.Agent.AccessAudit.Reporter do
       %{source: "agent", outcome: if(result == :ok, do: "success", else: "error")}
     )
 
-    retries = if result == :ok, do: 0, else: min(state.retries + 1, 10)
-
-    delay =
-      cond do
-        retries > 0 -> backoff(retries)
-        drain? -> min(state.interval, @drain_interval)
-        true -> state.interval
-      end
-
-    Process.send_after(self(), :upload, delay)
-    {:noreply, %{state | retries: retries}}
+    schedule(%{state | deadline: nil}, mode)
   end
 
-  @impl true
-  def format_status(status),
-    do: status |> Map.put(:state, :redacted) |> Map.put(:message, :redacted)
+  # GenServer timeouts leave just one wakeup, even after an explicit :upload.
+  # A steady trickle cannot move the heartbeat deadline. Explicit long
+  # intervals are used by manually driven consumers and remain fixed.
+  defp schedule(%{interval: @heartbeat} = state, :watch) do
+    deadline = System.monotonic_time(:millisecond) + @heartbeat
+    wait_for_events(%{state | retries: 0, busy_retries: 0, deadline: deadline})
+  end
+
+  defp schedule(state, :busy) do
+    retries = min(state.busy_retries + 1, 3)
+    {:noreply, %{state | retries: 0, busy_retries: retries}, busy_backoff(retries)}
+  end
+
+  defp schedule(state, :error) do
+    retries = min(state.retries + 1, 10)
+    {:noreply, %{state | retries: retries, busy_retries: 0}, backoff(retries)}
+  end
+
+  defp schedule(state, mode) do
+    delay = if mode == :drain, do: min(state.interval, @drain_interval), else: state.interval
+    {:noreply, %{state | retries: 0, busy_retries: 0}, delay}
+  end
+
+  defp wait_for_events(state) do
+    remaining = max(0, state.deadline - System.monotonic_time(:millisecond))
+    {:noreply, state, min(@check_interval, remaining)}
+  end
 
   defp upload(state, {:ok, pending, blocked?}) do
     events = Enum.take(pending, @upload_limit)
@@ -71,10 +105,30 @@ defmodule SecretHub.Agent.AccessAudit.Reporter do
       end
 
     Journal.reporting_status(status, state.journal)
-    {result, length(pending) > @upload_limit and fully_acknowledged?(reply, events, result)}
+    {result, next_mode(result, reply, events, length(pending), blocked?)}
   end
 
-  defp upload(_state, error), do: {error, false}
+  defp upload(_state, error), do: {error, :error}
+
+  # Busy heartbeats need no expedited network retry. Continue to observe
+  # newly arrived work, but do not poll a backlog the peer cannot handle.
+  defp next_mode({:error, :audit_busy}, _, [], _, false), do: :watch
+  defp next_mode({:error, :audit_busy}, _, [], _, true), do: :idle
+  defp next_mode({:error, :audit_busy}, _, _, _, _), do: :busy
+  defp next_mode({:error, _}, _, _, _, _), do: :error
+
+  # handle_reply/3 has already checked membership and uniqueness. A partial
+  # or empty acknowledgement must not drive an immediate replay loop.
+  defp next_mode(:ok, {:ok, %{"accepted" => a, "duplicates" => d}}, events, count, blocked?) do
+    cond do
+      length(a) + length(d) != length(events) -> :idle
+      count > @upload_limit -> :drain
+      blocked? -> :idle
+      true -> :watch
+    end
+  end
+
+  defp next_mode(:ok, _, _, _, _), do: :idle
 
   defp peer_version(state) do
     if state.kubernetes_audit_capable?.() == true, do: 3, else: 2
@@ -91,13 +145,6 @@ defmodule SecretHub.Agent.AccessAudit.Reporter do
   catch
     _, _ -> {:error, :audit_unavailable}
   end
-
-  # handle_reply/3 has already checked membership and uniqueness. A partial
-  # or empty acknowledgement must not drive an immediate replay loop.
-  defp fully_acknowledged?({:ok, %{"accepted" => a, "duplicates" => d}}, events, :ok),
-    do: length(a) + length(d) == length(events)
-
-  defp fully_acknowledged?(_, _, _), do: false
 
   defp handle_reply({:ok, %{"accepted" => accepted, "duplicates" => duplicates}}, events, journal)
        when is_list(accepted) and is_list(duplicates) do
@@ -118,7 +165,15 @@ defmodule SecretHub.Agent.AccessAudit.Reporter do
     Journal.quarantine(Enum.map(events, & &1["event_id"]), reason, journal)
   end
 
+  defp handle_reply({:error, %{"reason" => "audit_busy"}}, _, _), do: {:error, :audit_busy}
   defp handle_reply(_, _, _), do: {:error, :audit_unavailable}
+
+  # Admission pressure is transient. Desynchronize retries across Agents
+  # without letting a few busy replies cause a minute of journal lag.
+  defp busy_backoff(retries) do
+    base = 100 * Integer.pow(2, retries - 1)
+    base + :rand.uniform(base)
+  end
 
   defp backoff(retries) do
     cap = min(1_000 * Integer.pow(2, retries), 60_000)

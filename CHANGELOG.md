@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Schedule credential reads separately from journal uploads before database
+  checkout. Reduce SQL during signed reads and retry busy uploads with jitter.
+  Add [same-host load comparisons](docs/testing/credential-performance.md)
+  and verify per-Agent read totals again after database restore.
+
 - Batch signed audit appends and Agent replay checks, serialize access
   projections per namespace and bound upload contention before database
   checkout. Keep individual signatures, transactional read auditing and

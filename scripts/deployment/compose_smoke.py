@@ -173,7 +173,7 @@ def exercise(root):
         require(recovery.issue_read(compose) == expected)
 
     recovery.recover(root, compose, wait_for, check_management, unseal, shares, expected,
-                     agent_id, check_policy)
+                     agent_id, check_policy, lambda: fleet.verify_restored(compose, report))
 
 
 def standalone(root, name):

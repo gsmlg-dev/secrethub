@@ -149,7 +149,11 @@ def _stream(agent, barrier, stop, started, index, count, seconds, interval_ms):
                     pipe.kill()
 
 
-def _workload(pool, agents, count, seconds=0, interval_ms=1000):
+def _percentile_ms(times, p):
+    return round(1000 * times[math.ceil(p * len(times) / 100) - 1], 2)
+
+
+def _workload(pool, agents, count, seconds=0, interval_ms=1000, diagnostics=False):
     size = len(agents)
     started = []
     barrier = threading.Barrier(size, action=lambda: started.append(time.monotonic()))
@@ -175,8 +179,15 @@ def _workload(pool, agents, count, seconds=0, interval_ms=1000):
     require(duration > 0 and min(completed) > 0)
     metrics = {'reads': len(times), 'seconds': round(duration, 3),
                'reads_per_second': round(len(times) / duration, 2),
-               **{f'p{p}_ms': round(1000 * times[math.ceil(p * len(times) / 100) - 1], 2)
-                  for p in (50, 95, 99, 100)}}
+               **{f'p{p}_ms': _percentile_ms(times, p) for p in (50, 95, 99, 100)}}
+    if diagnostics:
+        # Count slow reads before rounding. Compare streams without emitting any
+        # host identifier or losing the slowest participant in a pooled percentile.
+        metrics.update(slow_reads_100ms=sum(t >= 0.1 for t in times),
+                       slow_reads_1000ms=sum(t >= 1 for t in times),
+                       slow_streams_100ms=sum(max(s) >= 0.1 for _, s in results),
+                       stream_max_p95_ms=max(_percentile_ms(sorted(s), 95) for _, s in results),
+                       min_stream_reads=min(completed), max_stream_reads=max(completed))
     if seconds:
         scheduled = _scheduled(seconds, interval_ms, size)
         require(scheduled >= len(times))
@@ -202,6 +213,38 @@ def _drained(compose, expected):
         f'fleet-agent-{i}|{n}' for i, n in enumerate(expected))
 
 
+def verify_restored(compose, report):
+    # Use the pre-backup counts in enrollment order, never counts derived from
+    # the replacement database itself. No writers are live at this point.
+    expected = report['expected_reads']
+    require(len(expected) == report['additional_agents'] and _drained(compose, expected))
+    return sum(expected)
+
+
+def _repeat(measure, expected_reads, seconds, interval_ms):
+    # Leave every Agent online. Rotate both the order of the three loads and
+    # the active identities so each size appears first, second and last once.
+    previous = sum(expected_reads)
+    measured = warmups = scheduled = missed = 0
+    for round_number, sizes in enumerate(((8, 16, 32), (16, 32, 8), (32, 8, 16)), 1):
+        offset = 8 * (round_number - 1)
+        for size in sizes:
+            indices = [(offset + i) % 32 for i in range(size)]
+            for kind, duration in [('burst', 0), ('paced', seconds)]:
+                key = f'repeat_{round_number}_{size}_{kind}'
+                result = measure(key, key, duration, indices)
+                measured += result['reads']
+                warmups += size
+                if duration:
+                    scheduled += result['scheduled_reads']
+                    missed += result['missed_reads']
+    confirmed = sum(expected_reads) - previous
+    require(confirmed == measured + warmups)
+    record('fleet_repeat_audit', agents=32, rounds=3, paced_seconds=seconds, interval_ms=interval_ms,
+           measured_reads=measured, warmup_reads=warmups, scheduled_reads=scheduled, missed_reads=missed,
+           confirmed_reads=confirmed, cumulative_confirmed_reads=sum(expected_reads))
+
+
 def exercise(root, compose, wait_for, harness, operator, client):
     """Enroll, load and restart additional Agents, leaving the primary online."""
     project = os.environ['COMPOSE_PROJECT_NAME']
@@ -209,9 +252,11 @@ def exercise(root, compose, wait_for, harness, operator, client):
     size = int(os.getenv('SH_FLEET_AGENTS', '2'))
     count = int(os.getenv('SH_FLEET_REQUESTS', '32'))
     seconds = int(os.getenv('SH_FLEET_SECONDS', '0'))
+    repeats = os.getenv('SH_FLEET_REPEATS', '0')
     interval_ms = int(os.getenv('SH_FLEET_INTERVAL_MS', '1000' if seconds <= 3600 else '10000'))
     require(2 <= size <= 32 and 1 <= count <= 1000 and 0 <= seconds <= 259200)
     require(100 <= interval_ms <= 10000)
+    require(repeats == '0' or (repeats == '3' and size == 32 and 1 <= seconds <= 1800))
     # Bound exact percentile storage to 32,768 doubles per Agent.
     require(not seconds or interval_ms <= seconds * 1000 <= 32768 * interval_ms)
     print(f'Enroll {size} additional Agents with independent identities and grants', flush=True)
@@ -249,19 +294,29 @@ def exercise(root, compose, wait_for, harness, operator, client):
         print('Exercise concurrent reads with identical selectors and per-Agent values', flush=True)
         report = {'additional_agents': size}
         expected_reads = [1] * size  # one successful readiness read per Agent
-        timeout = 120 + 2 * count + 5 * size
 
-        def measure(key, phase, duration=0):
+        def measure(key, phase, duration=0, indices=None):
+            repeating = indices is not None
+            if not repeating:
+                indices = range(size)
+            participants = [agents[i] for i in indices]
+            per_agent = 512 // len(indices) if repeating else count
             before = qualification.profile(compose)
-            metrics, completed = _workload(pool, agents, count, duration, interval_ms)
+            metrics, completed = _workload(pool, participants, per_agent, duration, interval_ms,
+                                           diagnostics=repeating)
             qualification.finish_profile(compose, before, phase)
-            for index, reads in enumerate(completed):
+            for index, reads in zip(indices, completed, strict=True):
                 expected_reads[index] += reads + 1  # per-connection warmup
             drain_start = time.monotonic()
+            # Verify cumulative per-host totals, including idle participants.
+            timeout = 120 + 2 * per_agent + 5 * size
             wait_for(lambda: _drained(compose, expected_reads), timeout=timeout)
             metrics['drain_seconds'] = round(time.monotonic() - drain_start, 3)
+            if repeating:
+                metrics['cumulative_confirmed_reads'] = sum(expected_reads)
             report[key] = metrics
-            record('fleet_' + key, agents=size, **metrics)
+            record('fleet_' + key, agents=len(indices), **metrics)
+            return metrics
 
         measure('before_restart', 'burst')
         if seconds:
@@ -284,5 +339,9 @@ def exercise(root, compose, wait_for, harness, operator, client):
         measure('after_restart', 'restarted')
         qualification.agent_profile(containers[0], 'restarted')
         record('fleet_audit', agents=size, confirmed_reads=sum(expected_reads))
+        if repeats == '3':
+            _repeat(measure, expected_reads, seconds, interval_ms)
+            require(_online(client) == expected)
+        report['expected_reads'] = tuple(expected_reads)
     wait_for(lambda: _online(client) == initial)
     return report

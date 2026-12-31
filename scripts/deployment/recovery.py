@@ -214,7 +214,8 @@ def damaged_identity(root, project):
     require([key for key, passed in reports[0]['checks'].items() if not passed] == ['identity'])
 
 
-def recover(root, compose, wait_for, check_management, unseal, shares, expected, agent_id, check_policy):
+def recover(root, compose, wait_for, check_management, unseal, shares, expected,
+            agent_id, check_policy, check_fleet):
     original = os.environ['COMPOSE_PROJECT_NAME']
     require(re.fullmatch('secrethub-prelaunch-[0-9a-f]{12}', original))
     replacement = original + '-restored'
@@ -268,8 +269,10 @@ secrets:
                 raise AssertionError('Restored state mismatch in ' + table)
         report = json.loads((root / 'backup/latest-restore.json').read_text())
         require(report['status'] == 'database_restored')
+        confirmed = check_fleet()
         record('database_restored', seconds=elapsed(restore_start),
-               import_seconds=report['duration_seconds'], checked_anchors=len(anchor))
+               import_seconds=report['duration_seconds'], checked_anchors=len(anchor),
+               fleet_agents=len(agents.splitlines()) - 1, fleet_confirmed_reads=confirmed)
         print('Audit key rotation rejects missing history before serving', flush=True)
         verify(False)
         replacement_file = root / 'populated-history'

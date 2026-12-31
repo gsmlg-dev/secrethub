@@ -110,7 +110,9 @@ defmodule SecretHub.Core.HostCredentialsTest do
 
     assert {:ok, %{"value" => "fixture-value"}} =
              CredentialTimings.run(:read, fn ->
-               call(ctx.a, "credential_get", git_lookup("alice"))
+               AccessAudit.IngestionGate.read(fn ->
+                 call(ctx.a, "credential_get", git_lookup("alice"))
+               end)
              end)
 
     first = CredentialTimings.snapshot()
@@ -127,6 +129,8 @@ defmodule SecretHub.Core.HostCredentialsTest do
              access_lock: 1,
              namespace_lock: 1,
              append_lock: 2,
+             read_admission: 1,
+             append_window: 1,
              batch: 0
            } = counts
 

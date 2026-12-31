@@ -856,6 +856,21 @@ defmodule SecretHub.Core.PKI.ManagedCertificatesTest do
     assert {:error, :unknown_managed_material} = Managed.check_delivery(output.id)
     assert_received :delivery_query
     refute_received :delivery_query
+
+    assert {:ok, %{id: plain_id}} = Managed.fetch_credential_source(plain)
+    assert plain.id == plain_id
+    assert_received :delivery_query
+    refute_received :delivery_query
+    assert {:ok, _, _} = Secrets.read_credential_source(plain)
+    assert {:error, :unknown_managed_material} = Secrets.read_credential_source(output)
+
+    for changed <- [
+          %{plain | id: Ecto.UUID.generate()},
+          %{plain | version: plain.version + 1},
+          %{plain | secret_path: output.secret_path}
+        ] do
+      assert {:error, :secret_not_found} = Secrets.read_credential_source(changed)
+    end
   end
 
   def delivery_query(_, _, _, owner) when owner == self(), do: send(owner, :delivery_query)
@@ -877,8 +892,10 @@ defmodule SecretHub.Core.PKI.ManagedCertificatesTest do
     assert {:ok, _} = Managed.export_version(second.id)
     assert :ok = Managed.check_delivery(second.output_secret_id)
     {:ok, secret} = Secrets.get_secret(second.output_secret_id)
+    assert {:ok, _, ^secret} = Secrets.read_credential_source(secret)
     before = Repo.get!(SecretHub.Shared.Schemas.SecretPathRevision, secret.secret_path).revision
     {:ok, _} = Managed.request_revocation(second.id)
+    assert {:error, :certificate_quarantined} = Secrets.read_credential_source(secret)
     assert {:error, :certificate_quarantined} = Managed.check_delivery(secret.id)
     assert {:error, :certificate_quarantined} = Secrets.read_decrypted(secret.secret_path)
 

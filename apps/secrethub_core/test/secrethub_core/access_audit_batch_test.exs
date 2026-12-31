@@ -43,6 +43,48 @@ defmodule SecretHub.Core.AccessAuditBatchTest do
   test "missing checkpoint cannot acknowledge replay even if a tombstone digest matches" do
     a = event(Ecto.UUID.generate(), 1)
 
+    tombstone(a)
+    assert {:error, :audit_unavailable} = classify([a])
+    assert {[{^a, _}], []} = Batch.classify!("agent:other", [a])
+  end
+
+  test "a read checks both sequence slots before the grant is signed" do
+    grant = event(Ecto.UUID.generate(), 1)
+    terminal_id = Ecto.UUID.generate()
+    assert {:ok, 0} = reserve(grant, terminal_id)
+    assert {:error, :audit_unavailable} = reserve(grant, grant["event_id"])
+    tombstone(event(grant["producer_id"], 2))
+    assert {:error, :audit_unavailable} = reserve(grant, terminal_id)
+  end
+
+  test "the grant and terminal must both fit in the request budget" do
+    grant = event(Ecto.UUID.generate(), 1)
+    request = Ecto.UUID.dump!(grant["request_id"])
+    other = Ecto.UUID.dump!(Ecto.UUID.generate())
+
+    fill = fn first, last ->
+      Repo.query!(
+        """
+        INSERT INTO access_audit_events
+          (namespace, event_id, producer_id, producer_sequence, request_id, envelope,
+           canonical, observed_at, received_at, audit_log_id, audit_log_timestamp)
+        SELECT 'agent:batch', gen_random_uuid(), $1, n, $2, '{}', '{}', now(), now(), n, now()
+        FROM generate_series($3::int, $4::int) n
+        """,
+        [other, request, first, last]
+      )
+    end
+
+    fill.(1, 998)
+    assert {:ok, 998} = reserve(grant, Ecto.UUID.generate())
+    fill.(999, 999)
+    assert {:error, :audit_unavailable} = reserve(grant, Ecto.UUID.generate())
+  end
+
+  defp reserve(grant, id),
+    do: Repo.transaction(fn -> Batch.reserve_read!("agent:batch", grant, id) end)
+
+  defp tombstone(a) do
     Repo.insert_all("access_audit_event_tombstones", [
       %{
         namespace: "agent:batch",
@@ -55,9 +97,6 @@ defmodule SecretHub.Core.AccessAuditBatchTest do
         audit_sequence_number: 999_999
       }
     ])
-
-    assert {:error, :audit_unavailable} = classify([a])
-    assert {[{^a, _}], []} = Batch.classify!("agent:other", [a])
   end
 
   def query(_, _, _, owner) when owner == self(), do: send(owner, :probe)

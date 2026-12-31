@@ -31,6 +31,14 @@ class QualificationTest(unittest.TestCase):
             self.assertEqual(json.loads(report.read_text())['reads'], 12)
             self.assertNotIn('sensitive', report.read_text())
 
+    def test_repeat_record_names_are_bounded(self):
+        with patch.dict(os.environ, SH_QUALIFICATION_REPORT=''), contextlib.redirect_stdout(io.StringIO()):
+            for event in ['core_repeat_1_8_burst', 'fleet_repeat_3_32_paced']:
+                qualification.record(event, reads=8)
+            for event in ['core_repeat_1_1_burst', 'fleet_repeat_4_8_paced', 'foo_72']:
+                with self.assertRaises(CheckFailed):
+                    qualification.record(event, reads=8)
+
     def test_metrics_exclude_unrecognized_labels_and_require_live_agents(self):
         samples = ['beam_processes', 'beam_ports', 'beam_ets_tables', 'beam_memory_bytes{kind="ets"}',
                    'beam_memory_bytes{kind="total"}', 'agents_connected', 'agent_registry_available',

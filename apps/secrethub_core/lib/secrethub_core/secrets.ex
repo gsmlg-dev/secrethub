@@ -436,8 +436,19 @@ defmodule SecretHub.Core.Secrets do
   @spec read_decrypted(String.t()) :: {:ok, map(), Secret.t()} | {:error, term()}
   def read_decrypted(secret_path) do
     with {:ok, secret} <- get_secret_by_path(secret_path),
-         :ok <- ManagedCertificates.check_delivery(secret.id, secret.version),
-         {:ok, master_key} <- SealState.get_master_key(),
+         :ok <- ManagedCertificates.check_delivery(secret.id, secret.version) do
+      decrypt_current(secret)
+    end
+  end
+
+  @doc false
+  def read_credential_source(%Secret{} = source) do
+    with {:ok, secret} <- ManagedCertificates.fetch_credential_source(source),
+         do: decrypt_current(secret)
+  end
+
+  defp decrypt_current(secret) do
+    with {:ok, master_key} <- SealState.get_master_key(),
          {:ok, decrypted_data} <- decrypt_secret_data(secret.encrypted_data, master_key) do
       {:ok, decrypted_data, secret}
     end

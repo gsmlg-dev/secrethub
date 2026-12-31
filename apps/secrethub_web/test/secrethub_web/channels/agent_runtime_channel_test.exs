@@ -70,9 +70,9 @@ defmodule SecretHub.Web.AgentRuntimeChannelTest do
 
     refute "kubernetes_read_v1" in capabilities
 
-    assert_reply push(socket, "secret:read_workload", %{}), :error, %{
+    assert_reply(push(socket, "secret:read_workload", %{}), :error, %{
       reason: "capability_unavailable"
-    }
+    })
   end
 
   test "v3 audit cannot be submitted on an access-audit-only connection" do
@@ -86,9 +86,11 @@ defmodule SecretHub.Web.AgentRuntimeChannelTest do
                "runtime_capabilities" => ["access_audit_v1"]
              })
 
-    assert_reply push(socket, "audit:batch", %{"events" => [%{"schema_version" => 3}]}),
-                 :error,
-                 %{reason: "unsupported_schema"}
+    assert_reply(
+      push(socket, "audit:batch", %{"events" => [%{"schema_version" => 3}]}),
+      :error,
+      %{reason: "unsupported_schema"}
+    )
   end
 
   test "a migrated Core with typed authorization negotiates workload reads and rejects malformed claims" do
@@ -103,10 +105,12 @@ defmodule SecretHub.Web.AgentRuntimeChannelTest do
                "runtime_capabilities" => ["access_audit_v1", "kubernetes_read_v1"]
              })
 
-    assert_reply push(socket, "secret:read_workload", %{"jwt" => "ignored-test-token"}),
-                 :error,
-                 %{reason: "invalid_workload"},
-                 2_000
+    assert_reply(
+      push(socket, "secret:read_workload", %{"jwt" => "ignored-test-token"}),
+      :error,
+      %{reason: "invalid_workload"},
+      2_000
+    )
   end
 
   test "launch profile refuses lease renewal after verifying runtime certificate identity" do
@@ -375,7 +379,7 @@ defmodule SecretHub.Web.AgentRuntimeChannelTest do
     assert :held =
              AccessAudit.IngestionGate.run(fn ->
                ref = push(socket, "audit:batch", %{"events" => [event]})
-               assert_reply(ref, :error, %{reason: "audit_unavailable"}, 2_000)
+               assert_reply(ref, :error, %{reason: "audit_busy"}, 2_000)
 
                ref = push(socket, "agent:heartbeat", %{})
                assert_reply(ref, :ok, %{status: "alive"}, 2_000)

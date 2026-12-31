@@ -175,7 +175,7 @@ defmodule SecretHub.Web.AgentRuntimeChannel do
       end)
 
     case result do
-      :busy -> audit_failure(socket, :audit_unavailable)
+      :busy -> audit_failure(socket, :audit_busy)
       response -> response
     end
   rescue
@@ -233,7 +233,7 @@ defmodule SecretHub.Web.AgentRuntimeChannel do
       end)
     end
 
-    if operation == "get", do: CredentialTimings.run(:read, handler), else: handler.()
+    if operation == "get", do: run_credential_read(handler, socket), else: handler.()
   rescue
     _ -> {:reply, {:error, %{reason: "UNAVAILABLE"}}, socket}
   end
@@ -856,9 +856,17 @@ defmodule SecretHub.Web.AgentRuntimeChannel do
 
   defp workload_audit?(_), do: false
 
+  defp run_credential_read(handler, socket) do
+    case CredentialTimings.run(:read, fn -> IngestionGate.read(handler) end) do
+      :busy -> {:reply, {:error, %{reason: "UNAVAILABLE"}}, socket}
+      response -> response
+    end
+  end
+
   defp audit_error(reason) when reason in [:event_conflict, :sequence_conflict],
     do: "event_conflict"
 
+  defp audit_error(:audit_busy), do: "audit_busy"
   defp audit_error(:outside_retention), do: "outside_retention"
 
   defp audit_error(reason) when reason in [:storage_unavailable, :audit_unavailable],

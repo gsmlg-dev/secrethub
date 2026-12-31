@@ -4,6 +4,7 @@ defmodule SecretHub.Core.Application do
   use Application
   require Logger
 
+  alias SecretHub.Core.AccessAudit.IngestionGate
   alias SecretHub.Core.CredentialTimings
   alias SecretHub.Core.Operator.Push
   alias SecretHub.Core.Shutdown
@@ -35,7 +36,8 @@ defmodule SecretHub.Core.Application do
   defp cache_children do
     [
       SecretHub.Core.Cache,
-      SecretHub.Core.AccessAudit.IngestionGate,
+      IngestionGate,
+      IngestionGate.read_child(),
       {Task.Supervisor, name: SecretHub.Core.HumanAccess.BackendSupervisor, max_children: 40}
     ]
   end

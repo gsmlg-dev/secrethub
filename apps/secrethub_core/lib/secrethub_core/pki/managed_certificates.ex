@@ -519,6 +519,41 @@ defmodule SecretHub.Core.PKI.ManagedCertificates do
     end
   end
 
+  @doc false
+  # Resolve the static Secret again after the signed grant. Both the current
+  # certificate and the exact material must be deliverable in the same snapshot.
+  def fetch_credential_source(%Secret{id: id, secret_path: path, version: version}) do
+    query =
+      from(s in Secret,
+        left_join: m in ManagedCertificate,
+        on: m.output_secret_id == s.id,
+        left_join: current in ManagedCertificateVersion,
+        on: current.id == m.current_version_id,
+        left_join: exact in ManagedCertificateVersion,
+        on: exact.output_secret_id == s.id and exact.secret_version_number == s.version,
+        where:
+          s.id == ^id and s.secret_path == ^path and s.version == ^version and
+            s.secret_type == :static,
+        select:
+          {s, m.id, struct(current, [:id, :quarantined_at, :not_after]),
+           struct(exact, [:id, :quarantined_at, :not_after])}
+      )
+
+    case Repo.one(query) do
+      nil ->
+        {:error, :secret_not_found}
+
+      {secret, owner, current, exact} ->
+        with :ok <- material_available(owner, current),
+             :ok <- material_available(owner, exact),
+             do: {:ok, secret}
+    end
+  end
+
+  defp material_available(nil, nil), do: :ok
+  defp material_available(_, nil), do: {:error, :unknown_managed_material}
+  defp material_available(_, version), do: available(version)
+
   def owned_output?(id),
     do: Repo.exists?(from(m in ManagedCertificate, where: m.output_secret_id == ^id))
 

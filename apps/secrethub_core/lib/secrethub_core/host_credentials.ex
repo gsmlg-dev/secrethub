@@ -608,9 +608,8 @@ defmodule SecretHub.Core.HostCredentials do
 
   # Decrypted values never leave this module except in a granted read result.
   defp extract(binding, %{secret: secret}) do
-    with :ok <- ManagedCertificates.check_delivery(secret.id),
-         {:ok, data, %Secret{id: id}} when id == secret.id <-
-           Secrets.read_decrypted(secret.secret_path),
+    with {:ok, data, %Secret{id: id}} when id == secret.id <-
+           Secrets.read_credential_source(secret),
          value when is_binary(value) <- Map.get(data, binding.value_field),
          {:ok, username} <- username(binding, data),
          :ok <- validate_username_identity(binding, username) do

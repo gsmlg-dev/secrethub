@@ -14,7 +14,7 @@ from issue_runtime import management
 def record(event, **numbers):
     # Keep one bounded record per interval. Never serialize HTTP, SQL, client
     # responses, environment or exceptions into build logs or artifacts.
-    require(re.fullmatch(r'[a-z_]+', event))
+    require(re.fullmatch(r'[a-z_]+|(?:core|fleet)_repeat_[1-3]_(?:8|16|32)_(?:burst|paced)', event))
     require(all(re.fullmatch(r'[a-z0-9_]+', name) and type(value) in (int, float)
                 for name, value in numbers.items()))
     line = json.dumps(dict(event=event, timestamp=int(time.time()), **numbers),
@@ -60,7 +60,7 @@ def scrape(client):
 CORE_STAGES = ('read', 'principal', 'identity', 'policies', 'decision', 'effect',
                'observation', 'chain', 'query', 'queue', 'access_lock', 'append_lock',
                'batch', 'batch_query', 'batch_queue', 'batch_access_lock', 'batch_append_lock', 'batch_admission',
-               'namespace_lock', 'batch_namespace_lock')
+               'namespace_lock', 'batch_namespace_lock', 'read_admission', 'append_window')
 TIMING_NAMES = {'calls': 'count', 'duration_microseconds': 'us', 'slow_calls': 'slow'}
 AGENT_STAGES = ('queue', 'handler', 'journal', 'upstream', 'send', 'finish')
 
@@ -114,7 +114,7 @@ def finish_profile(compose, before, phase):
     # an additional host-credential audit entry inside the transaction.
     reads = delta['read_count']
     require(all(delta[key + '_count'] == reads for key in
-                ('principal', 'identity', 'policies', 'decision', 'effect')))
+                ('principal', 'identity', 'policies', 'decision', 'effect', 'read_admission', 'append_window')))
     require(delta['observation_count'] == 2 * reads)
     # The decision precedes extraction. Access evidence shares the second append
     # with host_credential.read. Both observations share the transaction's namespace lock.

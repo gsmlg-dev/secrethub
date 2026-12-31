@@ -114,7 +114,8 @@ defmodule SecretHub.Core.AccessAudit do
   @doc "Record a trusted server observation with generated identity and a locked persistent sequence."
   def record_core(attrs) when is_map(attrs) do
     safe_transaction(fn ->
-      {ns, row} = prepare_core!(attrs)
+      {ns, event} = prepare_core!(attrs)
+      row = classify_core!(ns, event)
       [record] = persist_rows!(ns, [row])
       record
     end)
@@ -126,6 +127,7 @@ defmodule SecretHub.Core.AccessAudit do
   # Only HostCredentials calls this inside its read transaction. Persist the
   # signed grant before invoking the effect. Keep both sequence allocations
   # under the same namespace lock, and update the producer and projection once.
+  # The read callback must not append other observations in this namespace.
   def with_credential_read!(
         %{operation: "credential_read", phase: "core_decision", outcome: "success"} = grant,
         read
@@ -133,16 +135,25 @@ defmodule SecretHub.Core.AccessAudit do
       when is_function(read, 1) do
     true = Repo.in_transaction?()
 
-    decision =
-      read_observation!(fn ->
-        {_ns, row} = prepare_core!(grant)
-        [record] = append_rows!([row], [])
-        record
-      end)
+    {decision, access_id, prior} = read_observation!(fn -> start_read!(grant) end)
 
     {access, operation, result} = read.(decision)
-    read_observation!(fn -> finish_read!(decision, access, operation) end)
+
+    read_observation!(fn ->
+      finish_read!(decision, Map.put(access, :event_id, access_id), operation, prior)
+    end)
+
     result
+  end
+
+  defp start_read!(grant) do
+    {ns, event} = prepare_core!(grant)
+    access_id = Ecto.UUID.generate()
+    count = Batch.reserve_read!(ns, event, access_id)
+    prior = if count == 0, do: %{}, else: history(ns, [event["request_id"]])
+    row = observation(ns, {event, Event.canonical(event)})
+    [record] = append_rows!([row], [])
+    {record, access_id, prior}
   end
 
   defp read_observation!(fun) do
@@ -157,7 +168,8 @@ defmodule SecretHub.Core.AccessAudit do
   defp finish_read!(
          decision,
          %{phase: "core_access", operation: "credential_read"} = access,
-         %{event_type: "host_credential.read"} = operation
+         %{event_type: "host_credential.read"} = operation,
+         prior
        ) do
     ns = decision.namespace
 
@@ -166,10 +178,10 @@ defmodule SecretHub.Core.AccessAudit do
              access.core_event_id == decision.event_id,
            do: Repo.rollback(:invalid_event)
 
-    row = core_row!(ns, string_keys!(access), decision.producer_sequence + 1)
-    # The first row is now visible to both the request limit and projection.
+    event = core_event!(string_keys!(access), decision.producer_sequence + 1)
+    row = observation(ns, {event, Event.canonical(event)})
     update_producers!([decision, row])
-    project!(ns, [row])
+    write_projections!(ns, [{decision.request_id, [decision, row]}], prior)
     append_rows!([row], [operation])
     :ok
   end
@@ -180,10 +192,10 @@ defmodule SecretHub.Core.AccessAudit do
     lock!(ns)
     producer = Repo.get_by(Producer, namespace: ns, producer_id: @core_producer)
     sequence = if producer, do: producer.last_sequence + 1, else: 1
-    {ns, core_row!(ns, attrs, sequence)}
+    {ns, core_event!(attrs, sequence)}
   end
 
-  defp core_row!(ns, attrs, sequence) do
+  defp core_event!(attrs, sequence) do
     event =
       attrs
       |> Map.put("source", "core")
@@ -203,7 +215,7 @@ defmodule SecretHub.Core.AccessAudit do
       |> Map.put_new("cache_status", "none")
 
     case Event.validate(event, source: "core") do
-      {:ok, normalized} -> classify_core!(ns, normalized)
+      {:ok, normalized} -> normalized
       {:error, reason} -> Repo.rollback(reason)
     end
   end
@@ -423,17 +435,22 @@ defmodule SecretHub.Core.AccessAudit do
   # materialization to eight bounded requests, including in mixed v1/v3 batches.
   defp project_group!(ns, group) do
     ids = Enum.map(group, &elem(&1, 0))
+    write_projections!(ns, group, history(ns, ids))
+  end
+
+  defp history(ns, ids) do
     limit = length(ids) * Batch.max_request_observations() + 1
 
-    existing =
-      from(e in Observation,
-        where: e.namespace == ^ns and e.request_id in ^ids,
-        select: map(e, [:request_id, :observed_at, :received_at, :envelope]),
-        limit: ^limit
-      )
-      |> Repo.all()
-      |> Enum.group_by(& &1.request_id)
+    from(e in Observation,
+      where: e.namespace == ^ns and e.request_id in ^ids,
+      select: map(e, [:request_id, :observed_at, :received_at, :envelope]),
+      limit: ^limit
+    )
+    |> Repo.all()
+    |> Enum.group_by(& &1.request_id)
+  end
 
+  defp write_projections!(ns, group, existing) do
     group
     |> Enum.map(fn {id, fresh} ->
       events = fresh ++ Map.get(existing, id, [])

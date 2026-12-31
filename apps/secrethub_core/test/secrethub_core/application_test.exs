@@ -7,6 +7,7 @@ defmodule SecretHub.Core.ApplicationTest do
     Application,
     Cache,
     ClusterState,
+    CredentialReadGate,
     LeaseManager,
     Repo,
     Vault.SealState,
@@ -39,7 +40,7 @@ defmodule SecretHub.Core.ApplicationTest do
       Elixir.Application.put_env(:secrethub_core, :env, env)
 
       assert Enum.map(Application.children(), &child_id/1) ==
-               [Cache, IngestionGate, Task.Supervisor | @runtime_children]
+               [Cache, IngestionGate, CredentialReadGate, Task.Supervisor | @runtime_children]
     end
   end
 
@@ -49,6 +50,7 @@ defmodule SecretHub.Core.ApplicationTest do
     assert Enum.map(Application.children(), &child_id/1) == [
              Cache,
              IngestionGate,
+             CredentialReadGate,
              Task.Supervisor
            ]
   end
@@ -58,7 +60,7 @@ defmodule SecretHub.Core.ApplicationTest do
 
     child_ids = Enum.map(Application.children(), &child_id/1)
 
-    assert child_ids == [Cache, IngestionGate, Task.Supervisor]
+    assert child_ids == [Cache, IngestionGate, CredentialReadGate, Task.Supervisor]
     Enum.each(@runtime_children, &refute(&1 in child_ids))
   end
 

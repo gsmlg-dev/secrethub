@@ -10,9 +10,11 @@ defmodule SecretHub.Core.CredentialTimings do
 
   @stages ~w(read principal identity policies decision effect observation chain
              query queue access_lock append_lock batch batch_query batch_queue
-             batch_access_lock batch_append_lock batch_admission namespace_lock batch_namespace_lock)a
+             batch_access_lock batch_append_lock batch_admission namespace_lock batch_namespace_lock
+             read_admission append_window)a
   @slots @stages |> Enum.with_index() |> Map.new(fn {stage, i} -> {stage, 3 * i + 1} end)
   @scope {__MODULE__, :scope}
+  @append_start {__MODULE__, :append_start}
 
   @doc false
   def install do
@@ -44,10 +46,10 @@ defmodule SecretHub.Core.CredentialTimings do
     end
   end
 
-  def admission(fun) do
+  def admission(stage, fun) when stage in [:read_admission, :batch_admission] do
     case :persistent_term.get(__MODULE__, nil) do
       nil -> fun.()
-      counters -> timed(counters, :batch_admission, fun)
+      counters -> timed(counters, stage, fun)
     end
   end
 
@@ -60,10 +62,16 @@ defmodule SecretHub.Core.CredentialTimings do
 
   defp scoped(counters, scope, fun) do
     previous = Process.put(@scope, {scope, counters})
+    old_start = Process.delete(@append_start)
 
     try do
       timed(counters, scope, fun)
     after
+      if start = Process.delete(@append_start) do
+        add(counters, :append_window, System.monotonic_time() - start)
+      end
+
+      if old_start, do: Process.put(@append_start, old_start)
       if previous, do: Process.put(@scope, previous), else: Process.delete(@scope)
     end
   end
@@ -111,13 +119,29 @@ defmodule SecretHub.Core.CredentialTimings do
 
   defp lock_call(counters, scope, options, duration) do
     case {scope, options} do
-      {:read, [qualification: :namespace_lock]} -> add(counters, :namespace_lock, duration)
-      {:batch, [qualification: :namespace_lock]} -> add(counters, :batch_namespace_lock, duration)
-      {:read, [qualification: :access_lock]} -> add(counters, :access_lock, duration)
-      {:read, [qualification: :append_lock]} -> add(counters, :append_lock, duration)
-      {:batch, [qualification: :access_lock]} -> add(counters, :batch_access_lock, duration)
-      {:batch, [qualification: :append_lock]} -> add(counters, :batch_append_lock, duration)
-      _ -> :ok
+      {:read, [qualification: :namespace_lock]} ->
+        add(counters, :namespace_lock, duration)
+
+      {:batch, [qualification: :namespace_lock]} ->
+        add(counters, :batch_namespace_lock, duration)
+
+      {:read, [qualification: :access_lock]} ->
+        add(counters, :access_lock, duration)
+
+      {:read, [qualification: :append_lock]} ->
+        # From the first lock call's return to the channel result, including
+        # commit and reply construction, excluding the initial lock wait.
+        unless Process.get(@append_start), do: Process.put(@append_start, System.monotonic_time())
+        add(counters, :append_lock, duration)
+
+      {:batch, [qualification: :access_lock]} ->
+        add(counters, :batch_access_lock, duration)
+
+      {:batch, [qualification: :append_lock]} ->
+        add(counters, :batch_append_lock, duration)
+
+      _ ->
+        :ok
     end
   end
 

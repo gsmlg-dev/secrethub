@@ -1,6 +1,6 @@
 defmodule SecretHub.Core.AccessAudit.IngestionGate do
   @moduledoc """
-  Admit one Agent upload per Core node before it can borrow a database connection.
+  Bound Agent work before database checkout, using separate read and upload queues.
 
   Only callers and monitor references enter the bounded FIFO. The caller runs
   its own authorization, transaction and acknowledgement. The database locks
@@ -9,10 +9,25 @@ defmodule SecretHub.Core.AccessAudit.IngestionGate do
   """
   use GenServer
   alias SecretHub.Core.CredentialTimings
+  alias SecretHub.Core.Repo
 
   # The same runtime channel also handles online reads while the Agent retries busy uploads.
   @wait_ms 75
   @max_waiters 32
+  @read_server SecretHub.Core.CredentialReadGate
+
+  # Overlap identity and policy queries while one read owns the signature chain.
+  # Leave pool capacity for uploads and other APIs where possible.
+  def read_child do
+    pool = Keyword.get(Repo.config(), :pool_size, 10)
+    slots = min(4, max(1, pool - 2))
+
+    Supervisor.child_spec({__MODULE__, name: @read_server, slots: slots, max_waiters: 64},
+      id: @read_server
+    )
+  end
+
+  def read(fun), do: run(fun, @read_server, 4_000)
 
   def start_link(opts) do
     GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
@@ -22,12 +37,14 @@ defmodule SecretHub.Core.AccessAudit.IngestionGate do
   def run(fun, server \\ __MODULE__, timeout \\ @wait_ms) when is_function(fun, 0) do
     case GenServer.whereis(server) do
       nil -> :busy
-      pid -> with_slot(pid, make_ref(), timeout, fun)
+      pid -> with_slot(pid, make_ref(), timeout, fun, server)
     end
   end
 
-  defp with_slot(pid, token, timeout, fun) do
-    case CredentialTimings.admission(fn -> acquire(pid, token, timeout) end) do
+  defp with_slot(pid, token, timeout, fun, server) do
+    stage = if server == @read_server, do: :read_admission, else: :batch_admission
+
+    case CredentialTimings.admission(stage, fn -> acquire(pid, token, timeout) end) do
       :ok -> fun.()
       :busy -> :busy
     end
@@ -47,12 +64,18 @@ defmodule SecretHub.Core.AccessAudit.IngestionGate do
 
   @impl true
   def init(opts) do
-    {:ok, %{owner: nil, waiting: [], limit: Keyword.get(opts, :max_waiters, @max_waiters)}}
+    {:ok,
+     %{
+       owners: [],
+       slots: Keyword.get(opts, :slots, 1),
+       waiting: [],
+       limit: Keyword.get(opts, :max_waiters, @max_waiters)
+     }}
   end
 
   @impl true
   def handle_call({:acquire, token}, {pid, _} = from, state) do
-    if state.owner != nil and length(state.waiting) >= state.limit do
+    if length(state.owners) >= state.slots and length(state.waiting) >= state.limit do
       {:reply, :busy, state}
     else
       entry = %{from: from, token: token, monitor: Process.monitor(pid)}
@@ -70,22 +93,17 @@ defmodule SecretHub.Core.AccessAudit.IngestionGate do
     {:noreply, remove(state, &(&1.monitor == ref))}
   end
 
-  defp remove(%{owner: nil} = state, _match), do: state
-
   defp remove(state, match) do
-    if match.(state.owner) do
-      Process.demonitor(state.owner.monitor, [:flush])
-      grant(%{state | owner: nil})
-    else
-      {removed, remaining} = Enum.split_with(state.waiting, match)
-      Enum.each(removed, &Process.demonitor(&1.monitor, [:flush]))
-      %{state | waiting: remaining}
-    end
+    {owned, owners} = Enum.split_with(state.owners, match)
+    {queued, waiting} = Enum.split_with(state.waiting, match)
+    Enum.each(owned ++ queued, &Process.demonitor(&1.monitor, [:flush]))
+    grant(%{state | owners: owners, waiting: waiting})
   end
 
-  defp grant(%{owner: nil, waiting: [entry | rest]} = state) do
+  defp grant(%{waiting: [entry | rest], owners: owners, slots: slots} = state)
+       when length(owners) < slots do
     GenServer.reply(entry.from, :ok)
-    %{state | owner: entry, waiting: rest}
+    %{state | owners: [entry | owners], waiting: rest}
   end
 
   defp grant(state), do: state
