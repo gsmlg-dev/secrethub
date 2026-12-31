@@ -87,7 +87,7 @@ rejected even on a healthy connection. Never relax the admission, identity,
 policy, durable delivery or signing checks to reach a throughput target.
 
 Each Core node admits one Agent journal upload at a time. Up to 32 callers
-can wait in FIFO order for at most 500 ms before database checkout. A busy
+can wait in FIFO order for at most 75 ms before database checkout. A busy
 response leaves the journal pending for retry. This deadline only covers
 admission. The Agent submits at most 32 events per call. When a backlog
 remains and every submitted event was acknowledged, it retries after 50 ms.
@@ -103,5 +103,6 @@ any acknowledgement.
 
 For a successful host read, Core revalidates identity and writes the signed
 decision before credential extraction. The second append signs the access
-observation and the operation separately. All three records share the read
-transaction. An incomplete append aborts it and prevents delivery.
+observation and the operation separately. Both observations share the same
+namespace lock. The producer advances by two and the request projection is
+updated once, with the signed decision already visible in this transaction. An incomplete append aborts it and prevents delivery.

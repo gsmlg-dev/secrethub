@@ -100,12 +100,7 @@ defmodule SecretHub.Core.HostCredentials do
 
       decision = authorize(authorized, principal, operation, request)
 
-      decision_event =
-        CredentialTimings.measure(:observation, fn ->
-          observe!(principal, operation, evidence(decision), context)
-        end)
-
-      apply_decision(principal, operation, decision, decision_event, context)
+      apply_decision(principal, operation, decision, context)
     end)
     |> case do
       {:ok, result} -> result
@@ -126,13 +121,27 @@ defmodule SecretHub.Core.HostCredentials do
     end
   end
 
-  defp apply_decision(principal, operation, {:ok, plan}, decision, context) do
+  defp apply_decision(principal, "credential_read" = op, {:ok, plan} = grant, ctx) do
+    attrs = observation_attrs(principal, op, evidence(grant), ctx)
+
+    AccessAudit.with_credential_read!(attrs, fn decision ->
+      result = CredentialTimings.measure(:effect, fn -> perform!(principal, plan) end)
+      access = observation_attrs(principal, op, access_evidence(plan, decision), ctx)
+      chain = chain_attrs(principal, op, {:ok, result}, plan)
+      {access, chain, {:ok, Map.put(result, "audit_event_id", decision.event_id)}}
+    end)
+  end
+
+  defp apply_decision(principal, operation, {:ok, plan} = grant, context) do
+    decision = observe!(principal, operation, evidence(grant), context)
     result = CredentialTimings.measure(:effect, fn -> perform!(principal, plan) end)
-    record_success!(principal, operation, plan, decision, context, result)
+    observe!(principal, operation, access_evidence(plan, decision), context)
+    chain!(principal, operation, {:ok, result}, plan)
     {:ok, Map.put(result, "audit_event_id", decision.event_id)}
   end
 
-  defp apply_decision(principal, operation, {:error, _} = error, _decision, _context) do
+  defp apply_decision(principal, operation, {:error, _} = error, context) do
+    observe!(principal, operation, evidence(error), context)
     chain!(principal, operation, error, nil)
     error
   end
@@ -701,21 +710,6 @@ defmodule SecretHub.Core.HostCredentials do
 
   defp outcome(reason) when reason in @denied, do: "denied"
   defp outcome(_), do: "error"
-
-  # A read still requires a persisted grant before extraction. Once successful,
-  # its access evidence and the operation can share one checked append.
-  defp record_success!(principal, "credential_read" = op, plan, decision, ctx, result) do
-    CredentialTimings.measure(:observation, fn ->
-      observation = observation_attrs(principal, op, access_evidence(plan, decision), ctx)
-      chain = chain_attrs(principal, op, {:ok, result}, plan)
-      checked!(AccessAudit.record_read_access(observation, chain))
-    end)
-  end
-
-  defp record_success!(principal, op, plan, decision, ctx, result) do
-    observe!(principal, op, access_evidence(plan, decision), ctx)
-    chain!(principal, op, {:ok, result}, plan)
-  end
 
   defp observe!(principal, operation, attrs, context) do
     observation_attrs(principal, operation, attrs, context)

@@ -16,7 +16,7 @@ defmodule SecretHub.Core.AccessAudit.IngestionGateTest do
     await_waiters(gate, 1)
     second = hold(gate)
     await_waiters(gate, 2)
-    assert :busy = IngestionGate.run(fn -> flunk("overloaded callback") end, gate)
+    assert :busy = IngestionGate.run(fn -> flunk("overloaded callback") end, gate, 1_000)
     refute_received {:running, _}
 
     send(owner, :release)
@@ -25,7 +25,7 @@ defmodule SecretHub.Core.AccessAudit.IngestionGateTest do
     send(first, :release)
     assert_receive {:running, ^second}, 1_000
     send(second, :release)
-    assert :done = IngestionGate.run(fn -> :done end, gate)
+    assert :done = IngestionGate.run(fn -> :done end, gate, 1_000)
   end
 
   test "removes a dead waiter and releases a dead owner's permit", %{gate: gate} do
@@ -41,7 +41,7 @@ defmodule SecretHub.Core.AccessAudit.IngestionGateTest do
     Process.exit(owner, :kill)
     assert_receive {:running, ^successor}, 1_000
     send(successor, :release)
-    assert :done = IngestionGate.run(fn -> :done end, gate)
+    assert :done = IngestionGate.run(fn -> :done end, gate, 1_000)
   end
 
   test "expired waiters immediately free queue space even when their channel stays alive", %{
@@ -49,11 +49,11 @@ defmodule SecretHub.Core.AccessAudit.IngestionGateTest do
   } do
     owner = hold(gate)
     assert_receive {:running, ^owner}, 1_000
-    assert :busy = IngestionGate.run(fn -> flunk("expired upload") end, gate, 10)
+    assert :busy = IngestionGate.run(fn -> flunk("expired upload") end, gate)
     await_waiters(gate, 0)
     assert {:monitors, [{:process, ^owner}]} = Process.info(gate, :monitors)
     send(owner, :release)
-    assert :done = IngestionGate.run(fn -> :done end, gate)
+    assert :done = IngestionGate.run(fn -> :done end, gate, 1_000)
   end
 
   test "a timed-out caller can retry even after a late grant", %{gate: gate} do
@@ -65,7 +65,7 @@ defmodule SecretHub.Core.AccessAudit.IngestionGateTest do
       :sys.resume(gate)
     end
 
-    assert :done = IngestionGate.run(fn -> :done end, gate)
+    assert :done = IngestionGate.run(fn -> :done end, gate, 1_000)
     assert %{owner: nil, waiting: []} = :sys.get_state(gate)
     assert {:monitors, []} = Process.info(gate, :monitors)
   end
@@ -79,11 +79,12 @@ defmodule SecretHub.Core.AccessAudit.IngestionGateTest do
           assert self() == caller
           raise "failure"
         end,
-        gate
+        gate,
+        1_000
       )
     end
 
-    assert :done = IngestionGate.run(fn -> :done end, gate)
+    assert :done = IngestionGate.run(fn -> :done end, gate, 1_000)
     assert :busy = IngestionGate.run(fn -> flunk("missing gate") end, :missing_upload_gate)
   end
 

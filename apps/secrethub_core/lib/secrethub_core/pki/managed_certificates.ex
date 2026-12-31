@@ -487,22 +487,30 @@ defmodule SecretHub.Core.PKI.ManagedCertificates do
 
   def available(%ManagedCertificateVersion{}), do: {:error, :certificate_quarantined}
 
-  def check_delivery(secret_id, material_version \\ nil) do
+  def check_delivery(secret_id, material_version \\ nil)
+
+  def check_delivery(secret_id, material_version) when material_version in [nil, false] do
+    query =
+      from(m in ManagedCertificate,
+        left_join: v in ManagedCertificateVersion,
+        on: m.current_version_id == v.id,
+        where: m.output_secret_id == ^secret_id,
+        select: {m.id, struct(v, [:id, :quarantined_at, :not_after])}
+      )
+
+    case Repo.one(query) do
+      nil -> :ok
+      {_, nil} -> {:error, :unknown_managed_material}
+      {_, version} -> available(version)
+    end
+  end
+
+  def check_delivery(secret_id, material_version) do
     version =
-      if material_version do
-        Repo.get_by(ManagedCertificateVersion,
-          output_secret_id: secret_id,
-          secret_version_number: material_version
-        )
-      else
-        Repo.one(
-          from(v in ManagedCertificateVersion,
-            join: m in ManagedCertificate,
-            on: m.current_version_id == v.id,
-            where: m.output_secret_id == ^secret_id
-          )
-        )
-      end
+      Repo.get_by(ManagedCertificateVersion,
+        output_secret_id: secret_id,
+        secret_version_number: material_version
+      )
 
     cond do
       version -> available(version)

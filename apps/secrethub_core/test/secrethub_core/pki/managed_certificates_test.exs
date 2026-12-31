@@ -839,6 +839,28 @@ defmodule SecretHub.Core.PKI.ManagedCertificatesTest do
     assert Repo.get!(ManagedCertificate, resource.id).current_version_id == nil
   end
 
+  test "current delivery distinguishes unowned secrets from managed outputs without a version" do
+    plain = credential("test.delivery.plain")
+    output = credential("test.delivery.managed")
+    {:ok, resource} = resource()
+    Repo.update!(Ecto.Changeset.change(resource, output_secret_id: output.id))
+
+    id = make_ref()
+    query = Keyword.fetch!(Repo.config(), :telemetry_prefix) ++ [:query]
+    :ok = :telemetry.attach(id, query, &__MODULE__.delivery_query/4, self())
+    on_exit(fn -> :telemetry.detach(id) end)
+
+    assert :ok = Managed.check_delivery(plain.id)
+    assert_received :delivery_query
+    refute_received :delivery_query
+    assert {:error, :unknown_managed_material} = Managed.check_delivery(output.id)
+    assert_received :delivery_query
+    refute_received :delivery_query
+  end
+
+  def delivery_query(_, _, _, owner) when owner == self(), do: send(owner, :delivery_query)
+  def delivery_query(_, _, _, _), do: :ok
+
   test "quarantine gates the resolved generation and advances the normal cache revision" do
     {:ok, resource} = resource()
     {o1, _, opts} = ready_order(resource, "one")

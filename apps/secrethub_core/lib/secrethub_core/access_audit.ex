@@ -107,61 +107,111 @@ defmodule SecretHub.Core.AccessAudit do
       )
     end
 
-    persist!(ns, fresh, [])
+    persist_rows!(ns, Enum.map(fresh, &observation(ns, &1)))
     %{accepted: Enum.map(fresh, fn {event, _} -> event["event_id"] end), duplicates: duplicates}
   end
 
   @doc "Record a trusted server observation with generated identity and a locked persistent sequence."
-  def record_core(attrs) when is_map(attrs), do: record_core_with(attrs, [])
+  def record_core(attrs) when is_map(attrs) do
+    safe_transaction(fn ->
+      {ns, row} = prepare_core!(attrs)
+      [record] = persist_rows!(ns, [row])
+      record
+    end)
+  end
+
   def record_core(_), do: {:error, :invalid_event}
 
   @doc false
-  # The successful read's terminal observation and operation share an append.
-  # Keep the signed authorization decision ahead of any secret extraction.
-  def record_read_access(
-        %{phase: "core_access", operation: "credential_read"} = attrs,
-        %{event_type: "host_credential.read"} = operation
-      ) do
-    record_core_with(attrs, [operation])
+  # Only HostCredentials calls this inside its read transaction. Persist the
+  # signed grant before invoking the effect. Keep both sequence allocations
+  # under the same namespace lock, and update the producer and projection once.
+  def with_credential_read!(
+        %{operation: "credential_read", phase: "core_decision", outcome: "success"} = grant,
+        read
+      )
+      when is_function(read, 1) do
+    true = Repo.in_transaction?()
+
+    decision =
+      read_observation!(fn ->
+        {_ns, row} = prepare_core!(grant)
+        [record] = append_rows!([row], [])
+        record
+      end)
+
+    {access, operation, result} = read.(decision)
+    read_observation!(fn -> finish_read!(decision, access, operation) end)
+    result
   end
 
-  defp record_core_with(attrs, operations) do
-    safe_transaction(fn ->
-      attrs = string_keys!(attrs)
-      ns = namespace(attrs["agent_id"])
-      lock!(ns)
-      producer = Repo.get_by(Producer, namespace: ns, producer_id: @core_producer)
-
-      event =
-        attrs
-        |> Map.put("source", "core")
-        |> Map.put("producer_id", @core_producer)
-        |> Map.put("producer_sequence", if(producer, do: producer.last_sequence + 1, else: 1))
-        |> Map.put_new("schema_version", 1)
-        |> default("event_id", Ecto.UUID.generate())
-        |> default("request_id", Ecto.UUID.generate())
-        |> default("attempt_id", Ecto.UUID.generate())
-        |> default("observed_at", DateTime.to_iso8601(DateTime.utc_now()))
-        |> Map.put_new("phase", "core_decision")
-        |> Map.put_new("identity_status", "unverified")
-        |> Map.put_new("attribution", "none")
-        |> Map.put_new("operation", "read")
-        |> Map.put_new("outcome", "error")
-        |> Map.put_new("reason_code", "internal_error")
-        |> Map.put_new("cache_status", "none")
-
-      case Event.validate(event, source: "core") do
-        {:ok, normalized} -> insert_core!(ns, normalized, operations)
-        {:error, reason} -> Repo.rollback(reason)
+  defp read_observation!(fun) do
+    CredentialTimings.measure(:observation, fn ->
+      case safe_transaction(fun) do
+        {:ok, value} -> value
+        {:error, _} -> Repo.rollback(:audit_unavailable)
       end
     end)
   end
 
-  defp insert_core!(ns, event, operations) do
+  defp finish_read!(
+         decision,
+         %{phase: "core_access", operation: "credential_read"} = access,
+         %{event_type: "host_credential.read"} = operation
+       ) do
+    ns = decision.namespace
+
+    unless namespace(access.agent_id) == ns and access.request_id == decision.request_id and
+             access.attempt_id == decision.envelope["attempt_id"] and
+             access.core_event_id == decision.event_id,
+           do: Repo.rollback(:invalid_event)
+
+    row = core_row!(ns, string_keys!(access), decision.producer_sequence + 1)
+    # The first row is now visible to both the request limit and projection.
+    update_producers!([decision, row])
+    project!(ns, [row])
+    append_rows!([row], [operation])
+    :ok
+  end
+
+  defp prepare_core!(attrs) do
+    attrs = string_keys!(attrs)
+    ns = namespace(attrs["agent_id"])
+    lock!(ns)
+    producer = Repo.get_by(Producer, namespace: ns, producer_id: @core_producer)
+    sequence = if producer, do: producer.last_sequence + 1, else: 1
+    {ns, core_row!(ns, attrs, sequence)}
+  end
+
+  defp core_row!(ns, attrs, sequence) do
+    event =
+      attrs
+      |> Map.put("source", "core")
+      |> Map.put("producer_id", @core_producer)
+      |> Map.put("producer_sequence", sequence)
+      |> Map.put_new("schema_version", 1)
+      |> default("event_id", Ecto.UUID.generate())
+      |> default("request_id", Ecto.UUID.generate())
+      |> default("attempt_id", Ecto.UUID.generate())
+      |> default("observed_at", DateTime.to_iso8601(DateTime.utc_now()))
+      |> Map.put_new("phase", "core_decision")
+      |> Map.put_new("identity_status", "unverified")
+      |> Map.put_new("attribution", "none")
+      |> Map.put_new("operation", "read")
+      |> Map.put_new("outcome", "error")
+      |> Map.put_new("reason_code", "internal_error")
+      |> Map.put_new("cache_status", "none")
+
+    case Event.validate(event, source: "core") do
+      {:ok, normalized} -> classify_core!(ns, normalized)
+      {:error, reason} -> Repo.rollback(reason)
+    end
+  end
+
+  defp classify_core!(ns, event) do
     case Batch.classify!(ns, [event]) do
-      {[_] = fresh, []} ->
-        [record] = persist!(ns, fresh, operations)
-        record
+      {[fresh], []} ->
+        observation(ns, fresh)
 
       # The Core always assigns its next sequence under the namespace lock.
       # A duplicate on that sequence implies inconsistent producer state.
@@ -250,16 +300,15 @@ defmodule SecretHub.Core.AccessAudit do
   defp health_optional_number?(value), do: health_number?(value)
   defp health_number?(value), do: is_integer(value) and value in 0..9_007_199_254_740_991
 
-  defp persist!(_ns, [], []), do: []
+  defp persist_rows!(_ns, []), do: []
 
-  defp persist!(ns, fresh, operations) do
-    rows = Enum.map(fresh, &observation(ns, &1))
-
-    # Do the namespace-local work first. Only the final append and the insert
-    # of its references require the global chain head, held until commit.
+  defp persist_rows!(ns, rows) do
     update_producers!(rows)
     project!(ns, rows)
+    append_rows!(rows, [])
+  end
 
+  defp append_rows!(rows, operations) do
     attrs = Enum.map(rows, &signed_attrs/1) ++ operations
     logs = CredentialTimings.measure(:chain, fn -> append!(attrs) end)
 

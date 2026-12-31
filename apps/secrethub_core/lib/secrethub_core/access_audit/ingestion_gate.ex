@@ -10,7 +10,8 @@ defmodule SecretHub.Core.AccessAudit.IngestionGate do
   use GenServer
   alias SecretHub.Core.CredentialTimings
 
-  @wait_ms 500
+  # The same runtime channel also handles online reads while the Agent retries busy uploads.
+  @wait_ms 75
   @max_waiters 32
 
   def start_link(opts) do

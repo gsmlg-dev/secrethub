@@ -124,8 +124,8 @@ defmodule SecretHub.Core.HostCredentialsTest do
              observation: 2,
              effect: 1,
              chain: 2,
-             access_lock: 2,
-             namespace_lock: 2,
+             access_lock: 1,
+             namespace_lock: 1,
              append_lock: 2,
              batch: 0
            } = counts
@@ -767,6 +767,41 @@ defmodule SecretHub.Core.HostCredentialsTest do
       assert {:ok, %{"username" => "deploy", "value" => "new-token"}} =
                call(ctx.a, "credential_get", ctx.registry)
     end
+  end
+
+  test "two read attempts project their grants and accesses once per request", ctx do
+    grant!(ctx.a, ~w(credential_read credential_write))
+    {:ok, _} = call(ctx.a, "credential_put", git("alice", "fixture-value"))
+    ns = "agent:" <> ctx.a.public_id
+    before = Repo.get_by!(AccessAudit.Producer, namespace: ns)
+    request = Ecto.UUID.generate()
+
+    for _ <- 1..2 do
+      correlation = %{request_id: request, attempt_id: Ecto.UUID.generate()}
+
+      assert {:ok, %{"audit_event_id" => decision_id}} =
+               HostCredentials.execute(
+                 ctx.a.principal,
+                 "credential_get",
+                 git_lookup("alice"),
+                 correlation
+               )
+
+      [access, decision | _] = observations(ctx.a)
+      assert decision["event_id"] == decision_id
+      assert access["core_event_id"] == decision_id
+      assert access["producer_sequence"] == decision["producer_sequence"] + 1
+    end
+
+    producer = Repo.get!(AccessAudit.Producer, before.id)
+    assert producer.event_count == before.event_count + 4
+    assert producer.last_sequence == before.last_sequence + 4
+    projection = Repo.get_by!(AccessAudit.Request, namespace: ns, request_id: request)
+    assert projection.attempts == 2
+    assert projection.core_outcome == "success"
+    assert projection.incomplete
+    refute projection.contradictory
+    assert {:ok, :valid} = Audit.verify_chain()
   end
 
   test "a failed final signed read rolls back the decision, projection and producer", ctx do

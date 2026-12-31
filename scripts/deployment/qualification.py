@@ -115,10 +115,10 @@ def finish_profile(compose, before, phase):
     reads = delta['read_count']
     require(all(delta[key + '_count'] == reads for key in
                 ('principal', 'identity', 'policies', 'decision', 'effect')))
-    require(delta['observation_count'] == 2 * reads and delta['access_lock_count'] == 2 * reads)
+    require(delta['observation_count'] == 2 * reads)
     # The decision precedes extraction. Access evidence shares the second append
-    # with host_credential.read. Both observations use a namespace lock in the same transaction.
-    require(delta['namespace_lock_count'] == 2 * reads)
+    # with host_credential.read. Both observations share the transaction's namespace lock.
+    require(delta['access_lock_count'] == delta['namespace_lock_count'] == reads)
     require(delta['append_lock_count'] == delta['chain_count'] == 2 * reads)
     record('core_' + phase, **delta)
 
